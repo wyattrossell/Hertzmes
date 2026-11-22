@@ -1,0 +1,11 @@
+OpenRotator.ino belongs in this folder, exactly as supplied (do not edit it).
+
+The file had not been received when Hertzmes's Open Rotator support was written, so
+it is not here yet. Once it is:
+
+  - Open firmware\OpenRotator\OpenRotator.ino in the Arduino IDE to flash the controller.
+    (The Arduino IDE needs the folder and the file to have the same name.)
+  - Hertzmes reads the line   #define FW_VERSION "x.y.z"   from it at start-up and tells
+    you when a connected controller is running something older.
+
+This text file can be deleted once the firmware is in place; the Arduino IDE ignores it.

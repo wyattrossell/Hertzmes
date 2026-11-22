@@ -1,0 +1,32 @@
+"""Application entry point."""
+
+from __future__ import annotations
+
+import sys
+
+from PySide6.QtWidgets import QApplication
+
+from .ui.context import Ctx
+from .ui.main_window import MainWindow
+
+
+def main(argv=None) -> int:
+    app = QApplication(sys.argv if argv is None else argv)
+    app.setApplicationName("Hertzmes")
+    app.setStyle("Fusion")
+    ctx = Ctx()
+    win = MainWindow(ctx)
+    app.aboutToQuit.connect(ctx.shutdown)     # always unkey and release ports on exit
+    win.resize(1024, 640)
+    if ctx.settings.get("fullscreen"):
+        win.showFullScreen()
+    else:
+        win.show()
+    last = ctx.presets.get(ctx.settings.get("last_preset") or "")
+    if last:
+        ctx.rig.connect_preset(last)
+    ctx.time.apply_startup()                  # restore the chosen time source
+    rotor_cfg = ctx.settings.get("rotor")
+    if rotor_cfg.get("type", "none") != "none":
+        ctx.rotor.connect_rotor(rotor_cfg)
+    return app.exec()

@@ -1,0 +1,102 @@
+"""Common rig abstractions shared by every CAT driver."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
+
+
+class Mode(str, Enum):
+    LSB = "LSB"
+    USB = "USB"
+    CW = "CW"
+    CWR = "CW-R"
+    AM = "AM"
+    FM = "FM"
+    RTTY = "RTTY"
+    RTTYR = "RTTY-R"
+    DATA_U = "DATA-U"
+    DATA_L = "DATA-L"
+    DATA_FM = "DATA-FM"
+
+
+@dataclass
+class RigState:
+    freq: int = 0                 # Hz, VFO A
+    mode: Mode | None = None
+    ptt: bool = False
+    smeter: float | None = None   # S-units; 9.0 = S9, 11.0 = S9+20 dB
+    split: bool = False           # radio transmits on its other VFO, not on `freq`
+
+
+class RigError(Exception):
+    """CAT link or protocol failure."""
+
+
+class Rig(ABC):
+    """One connected transceiver. Calls block and are made from the rig worker thread."""
+
+    #: True when the radio can be keyed by a CAT command.
+    cat_ptt = True
+    #: True when poll() reliably says whether the radio itself is transmitting (checked on
+    #: real hardware), so a transmit command that the radio accepted but did not act on
+    #: can be noticed straight away. Otherwise that is only noticed once the radio has
+    #: been seen to report transmit during this connection.
+    ptt_readback = False
+
+    @abstractmethod
+    def open(self) -> None: ...
+
+    @abstractmethod
+    def close(self) -> None: ...
+
+    @abstractmethod
+    def poll(self) -> RigState: ...
+
+    @abstractmethod
+    def set_freq(self, hz: int) -> None: ...
+
+    @abstractmethod
+    def set_mode(self, mode: Mode) -> None: ...
+
+    @abstractmethod
+    def set_ptt(self, on: bool) -> None: ...
+
+    def set_line(self, line: str, on: bool) -> None:
+        """Drive RTS/DTR on the CAT port (hardware PTT sharing the CAT cable)."""
+        raise RigError("this connection has no RTS/DTR lines")
+
+
+class TransportRig(Rig):
+    """Base for drivers that talk over a byte Transport (serial or TCP)."""
+
+    def __init__(self, open_transport, model=None):
+        self._open_transport = open_transport
+        self.model = model
+        self.t = None
+
+    def open(self) -> None:
+        self.t = self._open_transport()
+        try:
+            self.poll()          # prove the link before reporting "connected"
+        except RigError:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self.t is not None:
+            self.t.close()
+            self.t = None
+
+    def set_line(self, line: str, on: bool) -> None:
+        if self.t is None:
+            raise RigError("not connected")
+        self.t.set_line(line, on)
+
+
+def s_from_scale(raw: float, s9: float, full: float) -> float:
+    """Map a raw meter reading to S-units given the raw values for S9 and S9+60 dB."""
+    if raw <= s9:
+        return max(0.0, raw / s9 * 9.0)
+    return 9.0 + min(1.0, (raw - s9) / (full - s9)) * 6.0

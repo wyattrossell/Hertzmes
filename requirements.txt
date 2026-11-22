@@ -1,0 +1,7 @@
+PySide6-Essentials>=6.6
+pyserial>=3.5
+cryptography>=42
+numpy>=1.26
+sgp4>=2.23
+sounddevice>=0.4.6
+pytest>=8

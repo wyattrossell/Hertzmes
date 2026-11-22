@@ -1,0 +1,8 @@
+Test vectors copied unchanged from lzhuf/testdata of wl2k-go
+(https://github.com/la5nta/wl2k-go), MIT licence,
+Copyright (c) 2014-2017 Martin Hebnes Pedersen (LA5NTA).
+
+  gettysburg.txt        plain text
+  LPE5NXDVLVSQ.b2f      a Winlink message with a JPEG attachment
+  *.lzh                 the same files compressed by the reference encoder
+                        (B2 format: crc16 + length + LZHUF stream)

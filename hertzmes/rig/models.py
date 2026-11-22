@@ -1,0 +1,145 @@
+"""Radio model database.
+
+protocol:
+  icom          Icom CI-V
+  yaesu         Yaesu "new CAT" ASCII (FT-991A, FT-891, FT-710, FTDX...)
+  yaesu_legacy  Yaesu 5-byte binary (FT-817/818/857/897)
+  kenwood       Kenwood ASCII
+  elecraft      Elecraft (Kenwood-style ASCII)
+  hamlib        Anything else, via a running Hamlib rigctld
+  sim           Built-in simulator (no hardware)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class RadioModel:
+    id: str
+    maker: str
+    name: str
+    protocol: str
+    baud: int = 9600
+    civ: int = 0              # Icom default CI-V address
+    id_code: str = ""         # reply to "ID;" (Kenwood/Yaesu)
+    data_mode: bool = True    # has a separate DATA flag/mode over CAT
+    cat_ptt: bool = True
+    coverage: str = "HF"
+
+    @property
+    def label(self) -> str:
+        return f"{self.maker} {self.name}"
+
+
+def _icom(name, civ, baud=19200, coverage="HF/6m", data_mode=True, cat_ptt=True):
+    mid = "icom-" + name.lower().replace(" ", "").replace("-", "")
+    return RadioModel(mid, "Icom", name, "icom", baud, civ, "", data_mode, cat_ptt, coverage)
+
+
+def _yaesu(name, id_code, baud=38400, coverage="HF/6m"):
+    mid = "yaesu-" + name.lower().replace(" ", "").replace("-", "")
+    return RadioModel(mid, "Yaesu", name, "yaesu", baud, 0, id_code, True, True, coverage)
+
+
+def _kenwood(name, id_code, baud=9600, data_mode=False, coverage="HF/6m"):
+    mid = "kenwood-" + name.lower().replace(" ", "").replace("-", "")
+    return RadioModel(mid, "Kenwood", name, "kenwood", baud, 0, id_code, data_mode, True, coverage)
+
+
+MODELS: list[RadioModel] = [
+    # ---- Icom (CI-V) ----
+    _icom("IC-7300", 0x94, 115200),
+    _icom("IC-7300MK2", 0xB6, 115200),
+    _icom("IC-705", 0xA4, 115200, "HF/VHF/UHF"),
+    _icom("IC-7100", 0x88, 19200, "HF/VHF/UHF"),
+    _icom("IC-9700", 0xA2, 115200, "VHF/UHF/23cm"),
+    _icom("IC-7610", 0x98, 115200),
+    _icom("IC-7851", 0x8E, 115200),
+    _icom("IC-7760", 0xB2, 115200),
+    _icom("IC-905", 0xAC, 115200, "VHF/UHF/SHF"),
+    _icom("IC-7600", 0x7A, 19200),
+    _icom("IC-7700", 0x74, 19200),
+    _icom("IC-7410", 0x80, 19200),
+    _icom("IC-9100", 0x7C, 19200, "HF/VHF/UHF"),
+    _icom("IC-7200", 0x76, 19200),
+    _icom("IC-7000", 0x70, 19200, "HF/VHF/UHF", data_mode=False),
+    _icom("IC-746PRO", 0x66, 19200, "HF/6m/2m", data_mode=False),
+    _icom("IC-756PROIII", 0x6E, 19200, data_mode=False),
+    _icom("IC-718", 0x5E, 19200, "HF", data_mode=False, cat_ptt=False),
+    _icom("IC-706MKIIG", 0x58, 19200, "HF/VHF/UHF", data_mode=False, cat_ptt=False),
+    # ---- Yaesu new CAT ----
+    _yaesu("FT-991A", "0670", 38400, "HF/VHF/UHF"),
+    _yaesu("FT-991", "0570", 38400, "HF/VHF/UHF"),
+    _yaesu("FT-891", "0650", 38400),
+    _yaesu("FT-710", "0800", 38400),
+    _yaesu("FTDX10", "0761", 38400),
+    _yaesu("FTDX101D", "0681", 38400),
+    _yaesu("FTDX101MP", "0682", 38400),
+    _yaesu("FTDX3000", "0460", 38400),
+    _yaesu("FTDX1200", "0583", 38400),
+    _yaesu("FTDX5000", "0362", 38400),
+    _yaesu("FT-950", "0310", 38400),
+    _yaesu("FT-450D", "0244", 38400),
+    _yaesu("FT-450", "0241", 38400),
+    _yaesu("FT-2000", "0251", 38400),
+    # ---- Yaesu legacy 5-byte ----
+    RadioModel("yaesu-ft817", "Yaesu", "FT-817/818", "yaesu_legacy", 9600, coverage="HF/VHF/UHF"),
+    RadioModel("yaesu-ft857", "Yaesu", "FT-857D", "yaesu_legacy", 9600, coverage="HF/VHF/UHF"),
+    RadioModel("yaesu-ft897", "Yaesu", "FT-897D", "yaesu_legacy", 9600, coverage="HF/VHF/UHF"),
+    # ---- Kenwood ----
+    _kenwood("TS-590S", "021", 115200, data_mode=True),
+    _kenwood("TS-590SG", "023", 115200, data_mode=True),
+    _kenwood("TS-890S", "024", 115200, data_mode=True),
+    _kenwood("TS-990S", "022", 115200, data_mode=True),
+    _kenwood("TS-2000", "019", 9600, coverage="HF/VHF/UHF"),
+    _kenwood("TS-480", "020", 9600),
+    # ---- Elecraft ----
+    RadioModel("elecraft-k3", "Elecraft", "K3/K3S", "elecraft", 38400, id_code="017"),
+    RadioModel("elecraft-kx3", "Elecraft", "KX3", "elecraft", 38400, id_code="017"),
+    RadioModel("elecraft-kx2", "Elecraft", "KX2", "elecraft", 38400, id_code="017"),
+    RadioModel("elecraft-k4", "Elecraft", "K4", "elecraft", 115200, id_code="017"),
+    # ---- QRP Labs (TS-480 style CAT over the radio's own USB serial port) ----
+    RadioModel("qrplabs-qmx", "QRP Labs", "QMX / QMX+", "qrplabs", 115200, data_mode=False),
+    RadioModel("qrplabs-qdx", "QRP Labs", "QDX", "qrplabs", 115200, data_mode=False),
+    # ---- Xiegu (CI-V over the radio's own USB serial port; answers at the IC-705's address) ----
+    RadioModel("xiegu-x6100", "Xiegu", "X6100", "icom", 19200, 0xA4, coverage="HF/6m"),
+    # ---- generic / other ----
+    RadioModel("generic-icom", "Generic", "Icom CI-V", "icom", 19200, 0x94),
+    RadioModel("generic-yaesu", "Generic", "Yaesu new CAT", "yaesu", 38400),
+    RadioModel("generic-kenwood", "Generic", "Kenwood", "kenwood", 9600, data_mode=False),
+    RadioModel("hamlib", "Generic", "Hamlib rigctld (any radio)", "hamlib", 0, coverage="any"),
+    RadioModel("sim", "Generic", "Simulator (no radio)", "sim", 0, coverage="any"),
+]
+
+BY_ID = {m.id: m for m in MODELS}
+
+
+def get(model_id: str) -> RadioModel:
+    try:
+        return BY_ID[model_id]
+    except KeyError:
+        raise KeyError(f"unknown radio model {model_id!r}") from None
+
+
+def makers() -> list[str]:
+    seen: list[str] = []
+    for m in MODELS:
+        if m.maker not in seen:
+            seen.append(m.maker)
+    return seen
+
+
+def by_civ(addr: int) -> RadioModel | None:
+    for m in MODELS:
+        if m.protocol == "icom" and m.civ == addr and m.maker == "Icom":
+            return m
+    return None
+
+
+def by_id_code(code: str) -> RadioModel | None:
+    for m in MODELS:
+        if m.id_code == code and m.maker != "Generic":
+            return m
+    return None

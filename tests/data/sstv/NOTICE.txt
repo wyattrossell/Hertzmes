@@ -1,0 +1,3 @@
+Martin_M2.wav was generated with PySSTV (https://github.com/dnet/pySSTV, MIT licence)
+from the test card in tests/test_sstv.py, at 12 kHz. It is used as an independent
+encoder to check the decoder against. PySSTV sends Martin M2 at 160 pixels wide.

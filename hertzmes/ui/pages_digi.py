@@ -1,0 +1,771 @@
+"""DIGI page: waterfall plus FT8/FT4, JS8 and the PSK31/RTTY keyboard modes."""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QTextCursor
+from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QListWidget,
+                               QListWidgetItem, QPlainTextEdit, QSizePolicy, QStackedWidget,
+                               QVBoxLayout, QWidget)
+
+from .. import secure, simband, timesync
+from ..dsp import FS
+from ..ft8 import codec, decoder
+from ..logbook import Qso
+from ..ft8.qso import STATE_NAMES, Sequencer, base_call, parse
+from ..modem import psk31, rtty
+from .waterfall import Waterfall
+from .widgets import TouchCombo, button, label, restyle, touch_scroll
+
+MODES = ["FT8", "FT4", "JS8", "PSK31", "RTTY", "SSTV"]
+LOW_TONE_MODES = ("FT8", "FT4", "JS8")     # frequency names the lowest tone, not the centre
+SEND_LABEL = {"clear": "SEND", "sign": "SEND SIGNED", "encrypt": "SEND ENCRYPTED"}
+KEYBOARD = {
+    "PSK31": (psk31.Psk31Rx, psk31.modulate, psk31.BANDWIDTH),
+    "RTTY": (rtty.RttyRx, rtty.modulate, rtty.BANDWIDTH),
+}
+
+
+# ==========================================================================
+class KeyboardPanel(QWidget):
+    """Type-and-read operation for PSK31 and RTTY."""
+
+    rxText = Signal(str)             # emitted from the audio thread
+
+    def __init__(self, page):
+        super().__init__()
+        self.page, self.ctx = page, page.ctx
+        self.mode = "PSK31"
+        self.rx = psk31.Psk31Rx(page.freq)
+        self._lock = threading.Lock()
+        self._line = ""
+
+        self.afc = button("AFC", checkable=True)
+        self.afc.setChecked(True)
+        self.afc.toggled.connect(lambda on: setattr(self.rx, "afc", on))
+        self.sql = button("SQUELCH", checkable=True)
+        self.sql.setChecked(True)
+        self.sql.toggled.connect(lambda on: setattr(self.rx, "squelch", on))
+        self.rev = button("REVERSE", checkable=True)
+        self.rev.toggled.connect(lambda on: setattr(self.rx, "reverse", on))
+
+        self.rx_view = QPlainTextEdit()
+        self.rx_view.setReadOnly(True)
+        self.rx_view.setMaximumBlockCount(600)
+        self.rx_view.setPlaceholderText("Received text appears here. Tap a signal on the "
+                                        "waterfall to tune it.")
+        self.tx_edit = QLineEdit()
+        self.tx_edit.setPlaceholderText("Message to send")
+        self.tx_edit.returnPressed.connect(self.send)
+        self.send_btn = button("SEND", "primary", on_click=self.send)
+        self.send_btn.setMinimumWidth(170)
+        txrow = QHBoxLayout()
+        txrow.setSpacing(6)
+        txrow.addWidget(self.tx_edit, 1)
+        txrow.addWidget(self.send_btn)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(button("CQ", on_click=lambda: self.macro(
+            "CQ CQ CQ de {call} {call} {call} pse k")))
+        row.addWidget(button("ID", on_click=lambda: self.macro("de {call} {grid}")))
+        row.addWidget(button("73", on_click=lambda: self.macro("73 de {call} sk")))
+        row.addWidget(button("LOG", on_click=self.log_contact))
+        row.addWidget(button("TUNE", on_click=self.tune))
+        row.addWidget(self.afc)
+        row.addWidget(self.sql)
+        row.addWidget(self.rev)
+        row.addWidget(button("CLEAR", on_click=self.rx_view.clear))
+        self.stop_btn = button("STOP TX", "danger", on_click=page.stop_tx)
+        row.addWidget(self.stop_btn)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(self.rx_view, 1)
+        lay.addLayout(txrow)
+        lay.addLayout(row)
+
+        self.rxText.connect(self._append_rx)
+        self.ctx.protectionChanged.connect(self._protection)
+        self._protection()
+
+    # ---- mode ----------------------------------------------------------------
+    def activate(self, mode: str) -> None:
+        self.mode = mode
+        rx_cls, self._modulate, self.bandwidth = KEYBOARD[mode]
+        with self._lock:
+            self.rx = rx_cls(self.page.freq)
+            self.rx.afc = self.afc.isChecked()
+            self.rx.squelch = self.sql.isChecked()
+            self.rx.reverse = self.rev.isChecked()
+        self.afc.setVisible(mode == "PSK31")
+        self.rev.setVisible(mode == "RTTY")
+        self._line = ""
+
+    def deactivate(self) -> None:
+        pass
+
+    def resume(self) -> None:
+        pass
+
+    def set_freq(self, hz: float) -> None:
+        with self._lock:
+            self.rx.set_freq(hz)
+
+    def sink(self, block) -> None:               # audio thread
+        with self._lock:
+            text = self.rx.feed(block)
+        if text:
+            self.rxText.emit(text)
+
+    def status(self, peak_db: float) -> str:
+        state = "SIGNAL" if self.rx.dcd else "------"
+        afc = f"  AFC {self.rx.offset:+.1f}" if self.mode == "PSK31" else ""
+        return f"{state}  IN {peak_db:+4.0f} dB{afc}"
+
+    # ---- receive --------------------------------------------------------------
+    def write(self, text: str) -> None:
+        cur = self.rx_view.textCursor()
+        cur.movePosition(QTextCursor.End)
+        cur.insertText(text)
+        self.rx_view.setTextCursor(cur)
+        self.rx_view.ensureCursorVisible()
+
+    def write_line(self, text: str) -> None:
+        body = self.rx_view.toPlainText()
+        self.write(("" if not body or body.endswith("\n") else "\n") + text + "\n")
+
+    def _append_rx(self, text: str) -> None:
+        self.write(text)
+        self._line += text
+        while "\n" in self._line:
+            line, self._line = self._line.split("\n", 1)
+            finding = self.ctx.inspect(line)
+            if finding:
+                self._report(finding)
+        self._line = self._line[-2000:]
+
+    def _report(self, f: secure.Finding) -> None:
+        if f.opened:
+            when = time.strftime("%H:%MZ", time.gmtime(f.opened.timestamp))
+            tag = "DECRYPTED" if f.kind == "decrypted" else "AUTHENTIC"
+            stale = "  ** OUTSIDE 15 MIN WINDOW: POSSIBLE REPLAY **" if f.opened.stale else ""
+            self.write(f">> {tag} [{f.opened.key_name} {when}]{stale}: {f.text}\n")
+        else:
+            self.write(f">> {f.text.upper() if f.kind == 'failed' else f.text}\n")
+
+    # ---- transmit ---------------------------------------------------------------
+    def _protection(self) -> None:
+        mode = self.ctx.protect
+        self.send_btn.setText(SEND_LABEL[mode])
+        self.send_btn.setProperty("kind", "enc" if mode == "encrypt" else "primary")
+        restyle(self.send_btn)
+
+    def _wave(self, text: str):
+        kw = {"reverse": self.rev.isChecked()} if self.mode == "RTTY" else {}
+        return self._modulate("\n" + text + "\n", self.page.freq, self.page.amplitude(), **kw)
+
+    def send(self) -> None:
+        text = self.tx_edit.text().strip()
+        if not text:
+            return
+        try:
+            payload = self.ctx.protect_text(text)
+        except secure.SecureError as e:
+            self.ctx.error(str(e))
+            return
+        mode, key = self.ctx.protect, self.ctx.protect_key
+        if mode == "encrypt":
+            # lower case is far shorter in Varicode; RTTY is upper case only anyway
+            payload = payload.lower()
+            shown = f"[TX ENCRYPTED {key}] {text}"
+        elif mode == "sign":
+            shown = f"[TX SIGNED {key}] {text}"
+        else:
+            shown = f"[TX] {text}"
+        if self.page.transmit(self._wave(payload)):
+            self.write_line(shown)
+            self.tx_edit.clear()
+
+    def macro(self, template: str) -> None:
+        """Station identification is always sent in clear, whatever protection is armed."""
+        call = self.ctx.settings.get("callsign")
+        if not call:
+            self.ctx.error("Set your callsign in SETUP > STATION first.")
+            return
+        text = template.format(call=call, grid=self.ctx.settings.get("grid")).strip()
+        if self.page.transmit(self._wave(text)):
+            self.write_line(f"[TX] {text}")
+
+    def log_contact(self) -> None:
+        """Open the log form for the contact in progress (the operator fills in the call)."""
+        freq = self.ctx.rig.state.freq + (int(self.page.freq) if self.ctx.rig.state.freq else 0)
+        self.ctx.logger.propose(Qso("", freq, self.mode, "599", "599"), f"LOG {self.mode} CONTACT")
+
+    def tune(self) -> None:
+        if self.page.transmit(psk31.tone(self.page.freq, 5.0, self.page.amplitude())):
+            self.write_line("[TUNE 5 s]")
+
+    def tx_changed(self, active: bool) -> None:
+        self.send_btn.setEnabled(not active)
+
+
+# ==========================================================================
+class SlotClock(QWidget):
+    """Thin bar showing progress through the current transmit/receive period."""
+
+    def __init__(self, colors: dict):
+        super().__init__()
+        self.colors = colors
+        self.frac, self.tx, self.text = 0.0, False, ""
+        self.setFixedHeight(20)
+
+    def set(self, frac: float, tx: bool, text: str) -> None:
+        self.frac, self.tx, self.text = frac, tx, text
+        self.update()
+
+    def paintEvent(self, _):
+        c = self.colors
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(c["panel2"]))
+        p.fillRect(QRectF(0, 0, self.width() * self.frac, self.height()),
+                   QColor(c["tx"] if self.tx else c["sel"]))
+        f = QFont("Consolas")
+        f.setPixelSize(12)
+        f.setBold(True)
+        p.setFont(f)
+        p.setPen(QColor("#000000" if self.tx and self.frac > 0.5 else c["text"]))
+        p.drawText(self.rect(), Qt.AlignCenter, self.text)
+
+
+class SlotPanel(QWidget):
+    """FT8 / FT4: timed periods, a list of decodes, and automatic contact sequencing."""
+
+    decoded = Signal(object, int)            # list[Decode], slot index (from worker thread)
+
+    DECODE_LEAD = {"FT8": 1.4, "FT4": 1.3}   # start decoding this long before the period ends
+    TX_LATEST = {"FT8": 1.2, "FT4": 0.7}     # latest start that the far end can still decode
+
+    def __init__(self, page):
+        super().__init__()
+        self.page, self.ctx = page, page.ctx
+        self.proto = codec.FT8
+        self.hashes = codec.CallHash()
+        self.seq = Sequencer("", "")
+        self.tx_parity = 0
+        self._decoded_idx = -1
+        self._tx_idx = -1
+        self._decoding = False
+        self._logged = 0
+        self._pending_sent = False
+
+        self.list = QListWidget()
+        self.list.setObjectName("decodes")       # compact monospace rows (see theme.py)
+        touch_scroll(self.list)
+        self.list.currentItemChanged.connect(lambda *_: self._update())
+
+        self.dx_lbl = label("--", "value")
+        self.state_lbl = label("", "status")
+        self.next_lbl = label("", "note")
+        self.next_lbl.setWordWrap(True)
+        self.clock = SlotClock(self.ctx.colors)
+        self.answer_btn = button("ANSWER", "primary", on_click=self.answer_selected)
+        self.cq_btn = button("CALL CQ", on_click=self.call_cq)
+        self.tx_btn = button("TX OFF", checkable=True)
+        self.tx_btn.toggled.connect(self._tx_toggled)
+        self.halt_btn = button("HALT", "danger", on_click=self.halt)
+        side = QVBoxLayout()
+        side.setSpacing(6)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.addWidget(self.clock)
+        side.addWidget(self.dx_lbl)
+        side.addWidget(self.state_lbl)
+        side.addWidget(self.next_lbl, 1)
+        r1 = QHBoxLayout()
+        r1.setSpacing(6)
+        r1.addWidget(self.answer_btn)
+        r1.addWidget(self.cq_btn)
+        side.addLayout(r1)
+        r2 = QHBoxLayout()
+        r2.setSpacing(6)
+        r2.addWidget(self.tx_btn)
+        r2.addWidget(self.halt_btn)
+        side.addLayout(r2)
+        sw = QWidget()
+        sw.setLayout(side)
+        sw.setFixedWidth(236)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        lay.addWidget(self.list, 1)
+        lay.addWidget(sw)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(100)
+        self.timer.timeout.connect(self.tick)
+        self.decoded.connect(self._on_decoded)
+
+    # ---- mode -----------------------------------------------------------------
+    def activate(self, mode: str) -> None:
+        self.proto = codec.PROTOCOLS[mode]
+        self.bandwidth = self.proto.bandwidth
+        self.seq = Sequencer(self._mycall(), self.ctx.settings.get("grid"))
+        self._logged = 0
+        self.list.clear()
+        self._decoded_idx = self._tx_idx = -1
+        self.tx_btn.setChecked(False)
+        self.timer.start()
+        self._update()
+
+    def deactivate(self) -> None:
+        self.timer.stop()
+        self.tx_btn.setChecked(False)
+        self.seq.halt()
+
+    def resume(self) -> None:
+        self.timer.start()
+
+    def set_freq(self, hz: float) -> None:
+        pass
+
+    def sink(self, block) -> None:
+        pass                                     # slot modes decode from the engine's capture buffer
+
+    def status(self, peak_db: float) -> str:
+        return f"IN {peak_db:+4.0f} dB   TX {self.page.freq:.0f} Hz"
+
+    def tx_changed(self, active: bool) -> None:
+        if not active and self._pending_sent:
+            self._pending_sent = False
+            self.seq.sent()
+            self._after_change()
+
+    def _mycall(self) -> str:
+        return (self.ctx.settings.get("callsign") or "").upper()
+
+    # ---- operator actions -------------------------------------------------------
+    def _ready(self) -> bool:
+        if not self._mycall():
+            self.ctx.error("Set your callsign in SETUP > STATION first.")
+            return False
+        self.seq.mycall, self.seq.mygrid = self._mycall(), self.ctx.settings.get("grid")
+        return True
+
+    def _slot_now(self) -> tuple[int, float]:
+        now = timesync.now()
+        idx = math.floor(now / self.proto.slot)
+        return idx, now - idx * self.proto.slot
+
+    def call_cq(self) -> None:
+        if not self._ready():
+            return
+        self.seq.call_cq()
+        self.tx_parity = (self._slot_now()[0] + 1) % 2
+        self.tx_btn.setChecked(True)
+        self._update()
+
+    def answer_selected(self) -> None:
+        item = self.list.currentItem()
+        data = item.data(Qt.UserRole) if item else None
+        if not data:
+            self.ctx.error("Select a decoded station first.")
+            return
+        if not self._ready():
+            return
+        d, idx = data
+        p = parse(d.text)
+        if p is None or base_call(p.de) == base_call(self._mycall()):
+            self.ctx.error("That message has no callsign to answer.")
+            return
+        grid = p.extra if len(p.extra) == 4 and p.extra[:2].isalpha() and p.extra != "RR73" else ""
+        self.seq.answer(p.de, grid, d.snr)
+        self.seq.heard(d.text, d.snr)            # if they were already calling us, skip ahead
+        self.tx_parity = (idx + 1) % 2           # transmit in the periods they listen
+        self.page.set_freq(d.freq)
+        self.tx_btn.setChecked(True)
+        self._update()
+
+    def halt(self) -> None:
+        self.tx_btn.setChecked(False)
+        self.seq.halt()
+        self._pending_sent = False
+        self.page.stop_tx()
+        self._update()
+
+    def _tx_toggled(self, on: bool) -> None:
+        self.tx_btn.setText("TX ENABLED" if on else "TX OFF")
+        self._update()
+
+    # ---- timing --------------------------------------------------------------------
+    def tick(self) -> None:
+        audio = self.ctx.audio
+        idx, t_in = self._slot_now()
+        slot, name = self.proto.slot, self.proto.name
+        txing = audio.tx_active or self.page.tx_pending
+        self.clock.set(t_in / slot, txing, f"{'TX' if txing else 'RX'}  {t_in:4.1f} / {slot:g} s")
+        if not audio.running:
+            return
+        if (idx != self._decoded_idx and t_in >= slot - self.DECODE_LEAD[name]
+                and not self._decoding):
+            self._decoded_idx = idx
+            if idx != self._tx_idx:              # nothing to hear in our own transmit period
+                # the capture buffer is stamped with the computer's clock
+                samples = audio.capture(idx * slot - timesync.clock.offset, slot)
+                self._decoding = True
+                threading.Thread(target=self._decode, args=(samples, idx, self.proto),
+                                 daemon=True).start()
+        if (self.tx_btn.isChecked() and self.seq.active and idx % 2 == self.tx_parity
+                and idx != self._tx_idx and not self._decoding and not txing
+                and t_in < self.TX_LATEST[name]):
+            text = self.seq.next_tx()
+            if text:
+                self._transmit(text, idx, t_in)
+
+    def _decode(self, samples, idx, proto) -> None:      # worker thread
+        try:
+            result = decoder.decode(samples, proto, self.hashes)
+        except Exception as e:
+            self.ctx.audio.error.emit(f"decoder error: {e!r}")
+            result = []
+        self.decoded.emit(result, idx)
+
+    def _transmit(self, text: str, idx: int, t_in: float) -> None:
+        try:
+            try:
+                wave = codec.modulate(text, self.page.freq, self.proto, self.page.amplitude(),
+                                      self.hashes)
+            except codec.MessageError:
+                # A callsign that does not fit the standard format (special-event calls,
+                # long suffixes) leaves no room for the grid: send the message without it.
+                words = text.split()
+                if len(words) != 3 or not (len(words[2]) == 4 and words[2][:2].isalpha()
+                                           and words[2][2:].isdigit()):
+                    raise
+                text = " ".join(words[:2])
+                wave = codec.modulate(text, self.page.freq, self.proto, self.page.amplitude(),
+                                      self.hashes)
+        except codec.MessageError as e:
+            self.ctx.error(f"Cannot send '{text}': {e}")
+            self.halt()
+            return
+        lead = max(250, int((self.proto.tx_delay - t_in) * 1000))
+        self._tx_idx = idx
+        if not self.page.transmit(wave, lead_ms=lead):
+            self.tx_btn.setChecked(False)
+            return
+        self._pending_sent = True
+        if self.ctx.audio.sim and hasattr(self.ctx.audio.scene, "user_sent"):
+            self.ctx.audio.scene.user_sent(text)
+        self._add_row(f" TX          {text}", self.ctx.colors["tx"])
+        self._update()
+
+    # ---- decodes ---------------------------------------------------------------------
+    def _add_row(self, text: str, color: str | None = None, data=None, bold: bool = False):
+        item = QListWidgetItem(text)
+        if color:
+            item.setForeground(QColor(color))
+        if bold:
+            f = item.font()
+            f.setBold(True)
+            item.setFont(f)
+        if data is not None:
+            item.setData(Qt.UserRole, data)
+        else:
+            item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
+        at_end = self.list.currentRow() < 0
+        self.list.addItem(item)
+        while self.list.count() > 400:
+            self.list.takeItem(0)
+        if at_end:
+            self.list.scrollToBottom()
+
+    def _on_decoded(self, decodes, idx: int) -> None:
+        self._decoding = False
+        if idx != self._decoded_idx and not decodes:
+            return
+        self.ctx.time.note_dts([d.dt for d in decodes])
+        c = self.ctx.colors
+        stamp = time.strftime("%H:%M:%S", time.gmtime(idx * self.proto.slot))
+        self._add_row(f"---- {stamp}  {len(decodes)} decoded ----", c["dim"])
+        me = base_call(self._mycall())
+        for d in decodes:
+            p = parse(d.text)
+            to_me = bool(p and me and base_call(p.to) == me)
+            color = c["ok"] if to_me else (c["accent"] if p and p.is_cq else None)
+            self._add_row(f"{d.snr:+03d} {d.dt:+4.1f} {d.freq:4.0f}  {d.text}", color, (d, idx),
+                          bold=to_me)
+            self.seq.heard(d.text, d.snr)
+            if p and p.extra:                    # a locator in the message puts the station on the PROP map
+                self.ctx.heard.add(p.de, p.extra, d.snr, self.ctx.rig.state.freq, self.proto.name,
+                                   timesync.now())
+        self._after_change()
+
+    def _after_change(self) -> None:
+        while self._logged < len(self.seq.completed):
+            q = self.seq.completed[self._logged]
+            self._logged += 1
+            freq = self.ctx.rig.state.freq + int(self.page.freq)
+            self._add_row(f" COMPLETE    {q.call} {q.grid}  sent {q.sent}  rcvd {q.rcvd}",
+                          self.ctx.colors["ok"], bold=True)
+            # nothing is stored until the operator has checked it
+            self.ctx.logger.propose(Qso(q.call, freq, self.proto.name, q.sent, q.rcvd, q.grid))
+        if not self.seq.active and self.tx_btn.isChecked():
+            self.tx_btn.setChecked(False)
+        self._update()
+
+    def _update(self) -> None:
+        self.dx_lbl.setText(self.seq.dx_call or "--")
+        self.state_lbl.setText(STATE_NAMES[self.seq.state])
+        nxt = self.seq.next_tx()
+        if nxt and self.tx_btn.isChecked():
+            self.next_lbl.setText(f"NEXT TX ({'even' if self.tx_parity == 0 else 'odd'}):\n{nxt}")
+        elif nxt:
+            self.next_lbl.setText(f"READY (TX is off):\n{nxt}")
+        else:
+            self.next_lbl.setText("Select a station and tap ANSWER, or CALL CQ.")
+        self.answer_btn.setEnabled(bool(self.list.currentItem()
+                                        and self.list.currentItem().data(Qt.UserRole)))
+
+
+# ==========================================================================
+class DigiPage(QWidget):
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        mode = ctx.settings.get("digi_mode")
+        self.mode = mode if mode in MODES else "FT8"
+        self.freq = 1000.0
+        self._keyed = False
+        self.tx_pending = False
+        self._rows = 0
+        self._tx_t0 = 0.0
+
+        self.wf = Waterfall(ctx.colors, ctx.settings.get("theme"))
+        self.wf.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.wf.freqPicked.connect(self._picked)
+
+        self.mode_btns = {}
+        group = QButtonGroup(self)
+        ctl = QHBoxLayout()
+        ctl.setSpacing(6)
+        for m in MODES:
+            b = button(m, checkable=True)
+            b.setFixedWidth(58)
+            b.clicked.connect(lambda _=False, m=m: self.set_mode(m))
+            group.addButton(b)
+            self.mode_btns[m] = b
+            ctl.addWidget(b)
+        self.freq_lbl = label("", "value")
+        self.freq_lbl.setMinimumWidth(92)
+        ctl.addWidget(self.freq_lbl)
+        self.freq_widgets = [self.freq_lbl]      # hidden in modes with fixed tones (SSTV)
+        for text, step in (("-", -1), ("+", 1)):
+            b = button(text, on_click=lambda _=False, s=step: self.set_freq(self.freq + s * self._step()))
+            b.setFixedWidth(46)
+            ctl.addWidget(b)
+            self.freq_widgets.append(b)
+        self.sig_lbl = label("", "status")
+        ctl.addWidget(self.sig_lbl, 1)
+        self.level = TouchCombo()
+        for pct in (5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100):
+            self.level.addItem(f"TX {pct}%", pct)
+        self.level.select_data(ctx.settings.get("tx_level"))
+        self.level.setFixedWidth(104)
+        self.level.activated.connect(lambda _: ctx.set("tx_level", self.level.currentData()))
+        ctl.addWidget(self.level)
+
+        from .panel_js8 import Js8Panel          # imported here: it needs SlotClock from this module
+        from .panel_sstv import SstvPanel
+
+        self.kb = KeyboardPanel(self)
+        self.slot = SlotPanel(self)
+        self.js8 = Js8Panel(self)
+        self.sstv = SstvPanel(self)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.slot)
+        self.stack.addWidget(self.js8)
+        self.stack.addWidget(self.kb)
+        self.stack.addWidget(self.sstv)
+        self.panel = self.slot
+
+        self.status = label("", "note")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addWidget(self.wf, 2)
+        lay.addLayout(ctl)
+        lay.addWidget(self.stack, 3)
+        lay.addWidget(self.status)
+
+        ctx.audio.spectrum.connect(self._row)
+        ctx.audio.txChanged.connect(self._tx_changed)
+        ctx.audio.runningChanged.connect(self._audio_state)
+        ctx.rig.connectionChanged.connect(lambda *_: self._sync_audio())
+        ctx.settingsChanged.connect(self._setting)
+        self.set_mode(self.mode)
+        self._audio_state(False, "")
+
+    # ---- mode / frequency -------------------------------------------------------
+    def _is_slot(self) -> bool:
+        return self.mode in LOW_TONE_MODES
+
+    def _step(self) -> float:
+        return 50.0 if self._is_slot() else 5.0
+
+    def _panel_for(self, mode: str):
+        if mode == "SSTV":
+            return self.sstv
+        return self.js8 if mode == "JS8" else (self.slot if mode in codec.PROTOCOLS else self.kb)
+
+    def _scene(self):
+        return simband.scene_for(self.mode, self.ctx.settings.get("callsign") or "")
+
+    def set_mode(self, mode: str) -> None:
+        self.stop_tx()
+        self.panel.deactivate()
+        self.mode = mode
+        self.ctx.settings.set("digi_mode", mode)
+        self.mode_btns[mode].setChecked(True)
+        self.panel = self._panel_for(mode)
+        self.freq = float(self.ctx.settings.get("slot_freq" if self._is_slot() else "digi_freq"))
+        self.panel.activate(mode)
+        self.stack.setCurrentWidget(self.panel)
+        tunable = mode != "SSTV"                 # SSTV tones are fixed and the picture needs the room
+        self.wf.setVisible(tunable)
+        for w in self.freq_widgets:
+            w.setVisible(tunable)
+        self.wf.snap_enabled = not self._is_slot()
+        self._show_freq()
+        if self.ctx.audio.running and self.ctx.audio.sim:
+            self.ctx.audio.scene = self._scene()
+
+    def _picked(self, hz: float) -> None:
+        """Waterfall tap: keyboard modes centre on the signal, slot modes put the
+        lowest transmit tone so the signal is centred under the finger."""
+        self.set_freq(hz - self.panel.bandwidth / 2 if self._is_slot() else hz)
+
+    def set_freq(self, hz: float) -> None:
+        self.freq = float(min(2900, max(100, round(hz))))
+        self.panel.set_freq(self.freq)
+        self.ctx.settings.set("slot_freq" if self._is_slot() else "digi_freq", int(self.freq))
+        self._show_freq()
+
+    def _show_freq(self) -> None:
+        self.freq_lbl.setText(f"{self.freq:.0f} Hz")
+        bw = self.panel.bandwidth
+        self.wf.bandwidth = bw
+        self.wf.set_freq(self.freq + bw / 2 if self._is_slot() else self.freq)
+
+    def amplitude(self) -> float:
+        return 0.9 * int(self.ctx.settings.get("tx_level")) / 100
+
+    # ---- audio lifecycle: only runs while this page is on screen -------------------
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._sync_audio()
+        self.panel.resume()
+
+    def hideEvent(self, e):
+        self.stop_tx()
+        self.panel.deactivate()
+        self.ctx.audio.sink = None
+        self.ctx.audio.stop()
+        self._unkey()
+        super().hideEvent(e)
+
+    def _sync_audio(self):
+        if not self.isVisible():
+            return
+        rig, audio = self.ctx.rig, self.ctx.audio
+        if rig.connected and rig.preset:
+            p = rig.preset
+            sim = p.model.protocol == "sim"
+            audio.sink = self._sink
+            audio.scene = self._scene() if sim else None
+            audio.start(p.audio_in, p.audio_out, sim=sim)
+        else:
+            audio.sink = None
+            audio.stop()
+            self._audio_state(False, "")
+
+    def _sink(self, block):                      # audio thread
+        self.panel.sink(block)
+
+    def _audio_state(self, running, desc):
+        if running:
+            self.status.setText(f"Audio: {desc}")
+        elif self.ctx.rig.connected:
+            self.status.setText("Audio is not running. Check the audio devices for this "
+                                "radio in SETUP > RADIOS.")
+        else:
+            self.status.setText("Connect a radio on the RIG page to start audio.")
+            self.wf.clear()
+
+    def _setting(self, key):
+        if key == "theme":
+            self.wf.set_theme(self.ctx.colors, self.ctx.settings.get("theme"))
+            self.slot.clock.colors = self.ctx.colors
+            self.js8.clock.colors = self.ctx.colors
+
+    def _row(self, db, peak_db):
+        self.wf.add_row(db)
+        self._rows += 1
+        if (self._keyed and self.ctx.audio.tx_active and not self.ctx.rig.state.ptt
+                and time.monotonic() - self._tx_t0 > 1.5):
+            self._keyed = False                  # radio was unkeyed elsewhere (watchdog, link loss)
+            self.ctx.audio.abort_tx()
+        if self._rows % 4 == 0:
+            self.sig_lbl.setText(self.panel.status(peak_db))
+
+    # ---- transmit (shared by every mode) ----------------------------------------------
+    def transmit(self, samples, lead_ms: int = 250) -> bool:
+        """Key the radio, wait lead_ms, play samples, unkey. False if it cannot start."""
+        rig, audio = self.ctx.rig, self.ctx.audio
+        if not rig.connected or not audio.running:
+            self.ctx.error("Cannot transmit: connect a radio and wait for audio to start.")
+            return False
+        if audio.tx_active or self.tx_pending:
+            self.ctx.error("Already transmitting.")
+            return False
+        seconds = len(samples) / FS
+        if seconds > float(self.ctx.settings.get("tx_timeout_s")) - 2:
+            self.ctx.error(f"Message needs {seconds:.0f} s on air, longer than the TX "
+                           "watchdog allows. Shorten it or raise the watchdog in SETUP.")
+            return False
+        self.tx_pending = True
+        self._keyed = rig.preset.ptt != "none"          # VOX presets key from audio alone
+        if self._keyed:
+            rig.set_ptt(True)
+        QTimer.singleShot(lead_ms if self._keyed else 0, lambda: self._start_audio(samples))
+        return True
+
+    def _start_audio(self, samples):
+        if not self.tx_pending:                  # stopped before audio began
+            self._unkey()
+            return
+        self.tx_pending = False
+        if not self.ctx.audio.transmit(samples):
+            self._unkey()
+
+    def _tx_changed(self, active):
+        self._tx_t0 = time.monotonic()
+        self.panel.tx_changed(active)
+        if not active:
+            QTimer.singleShot(150, self._unkey)   # let the audio tail clear the transmitter
+
+    def _unkey(self):
+        if self._keyed and not self.ctx.audio.tx_active and not self.tx_pending:
+            self._keyed = False
+            self.ctx.rig.set_ptt(False)
+
+    def stop_tx(self):
+        self.tx_pending = False
+        self.ctx.audio.abort_tx()
+        if not self.ctx.audio.tx_active:
+            self._unkey()
