@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtWidgets import QApplication
 
-from .. import secure
+from .. import dxcc, secure, timesync, tracker, wsjtx
 from ..audio import AudioEngine
 from ..config import Settings
 from ..geo import grid_to_latlon
-from ..logbook import Logbook
+from ..logbook import Logbook, Qso
 from ..prop import HeardLog
 from ..rig.manager import RigManager
 from ..rig.presets import PresetStore
@@ -39,7 +40,25 @@ class Ctx(QObject):
         self.logger = LogCoordinator(self)
         self.time = TimeManager(self)
         self.audio = AudioEngine()
-        self.heard = HeardLog()              # stations decoded with a locator, for the PROP map
+        self.heard = HeardLog()              # every station decoded, for the PROP and GRID maps
+        for q in self.log.entries():         # a station worked before is placed by its logged locator
+            self.heard.learn(q.call, q.grid)
+        self.heard_me = HeardLog()           # stations that reported hearing this one (PSK Reporter)
+        self.wsjtx = wsjtx.Listener()        # what WSJT-X is decoding (started by apply_wsjtx)
+        self.wsjtx.heard.connect(self._wsjtx_heard)
+        self.wsjtx.logged.connect(self._wsjtx_logged)
+        # what the log already holds, and which stations heard are worth an alert
+        self.worked = tracker.Worked(dxcc.load())
+        self.alerts = tracker.Alerts(self.worked)
+        self._alert_queue: list = []
+        self._alert_timer = QTimer(self)
+        self._alert_timer.setSingleShot(True)
+        self._alert_timer.setInterval(1500)  # a slot's decodes arrive together: one banner for them all
+        self._alert_timer.timeout.connect(self._tell_alerts)
+        self.logger.changed.connect(self.reload_worked)
+        self.reload_worked()
+        self.apply_alerts()
+        self.heard.listeners.append(self._station_heard)
         self.audio.error.connect(self.error)
         # Transmit protection is never restored from disk: every session starts in CLEAR.
         self.protect = "clear"         # "clear" | "sign" | "encrypt"
@@ -62,6 +81,48 @@ class Ctx(QObject):
         elif key == "tx_timeout_s":
             self.rig.tx_timeout_s = value
         self.settingsChanged.emit(key)
+
+    # ---- stations heard by WSJT-X ------------------------------------------------
+    def _wsjtx_heard(self, h) -> None:       # arrives here on the GUI thread
+        self.heard.add(h.call, h.grid, h.snr, h.freq, h.mode, timesync.now(), "WSJT-X")
+
+    def _wsjtx_logged(self, q) -> None:
+        """A contact saved in WSJT-X is offered for this log too, through the usual popup."""
+        if self.settings.get("wsjtx_log"):
+            self.logger.propose(Qso(q.call, int(q.freq), q.mode, q.sent, q.rcvd, q.grid, q.name, q.comments,
+                                    int(q.ts or timesync.now())), "LOGGED IN WSJT-X: CHECK AND SAVE")
+
+    # ---- what is in the log, and alerts ------------------------------------------------
+    def reload_worked(self) -> None:
+        self.worked.load(self.log.entries())
+
+    def apply_alerts(self) -> None:
+        s = self.settings
+        self.alerts.new_grid = bool(s.get("grid_alert_grid"))
+        self.alerts.new_dxcc = bool(s.get("grid_alert_dxcc"))
+        self.alerts.set_watch(s.get("grid_watch") or "")
+
+    def _station_heard(self, spot) -> None:
+        due = self.alerts.check(spot, timesync.now())
+        if due:
+            self._alert_queue.extend(due)
+            if not self._alert_timer.isActive():
+                self._alert_timer.start()
+
+    def _tell_alerts(self) -> None:
+        due, self._alert_queue = self._alert_queue, []
+        if not due:
+            return
+        if self.settings.get("grid_alert_sound"):
+            QApplication.beep()
+        self.info(tracker.summarise(due))
+
+    def apply_wsjtx(self) -> None:
+        """Start or stop listening to WSJT-X as the settings say."""
+        if self.settings.get("wsjtx_feed"):
+            self.wsjtx.start(self.settings.get("wsjtx_addr") or wsjtx.DEFAULT_ADDRESS)
+        else:
+            self.wsjtx.stop()
 
     def observer(self) -> Observer | None:
         try:
@@ -112,6 +173,7 @@ class Ctx(QObject):
         return secure.sign(key, text)
 
     def shutdown(self) -> None:
+        self.wsjtx.stop()
         self.time.shutdown()
         self.audio.stop()
         self.rig.shutdown()

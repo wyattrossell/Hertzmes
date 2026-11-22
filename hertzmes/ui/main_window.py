@@ -16,6 +16,7 @@ from .. import __version__, timesync
 from . import theme
 from .osk import OnScreenKeyboard
 from .pages_digi import DigiPage
+from .pages_grid import GridPage
 from .pages_msg import MsgPage
 from .logging_ui import LogPage
 from .pages_ops import SecurePage
@@ -62,7 +63,10 @@ class MainWindow(QWidget):
         self.digi_page = DigiPage(ctx)
         pages = [("RIG", self.rig_page), ("DIGI", self.digi_page),
                  ("MSG", MsgPage(ctx))]
-        pages += [("LOG", LogPage(ctx)), ("PROP", PropPage(ctx)),
+        self.prop_page = PropPage(ctx)
+        self.grid_page = GridPage(ctx)
+        self.grid_page.pathRequested.connect(self._forecast_to)
+        pages += [("LOG", LogPage(ctx)), ("PROP", self.prop_page), ("GRID", self.grid_page),
                   ("SAT", SatPage(ctx)), ("ROTOR", RotorPage(ctx)),
                   ("SECURE", SecurePage(ctx)), ("SETUP", self.setup_page)]
         self.stack = QStackedWidget()
@@ -135,6 +139,11 @@ class MainWindow(QWidget):
         i = self.page_index[name]
         self.nav.button(i).setChecked(True)
         self.stack.setCurrentIndex(i)
+
+    def _forecast_to(self, grid: str) -> None:
+        """PATH on the GRID page: forecast the path to a station that was heard."""
+        self.prop_page.set_target(grid)
+        self.show_page("PROP")
 
     # ---- appearance -------------------------------------------------------------
     def _kbd_toggled(self, on):

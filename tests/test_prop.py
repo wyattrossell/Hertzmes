@@ -210,13 +210,14 @@ def test_heard_log():
     log.add("K1ABC", "FN42", -3, 14_074_000, "FT8", now - 10)          # same station, same band: replaced
     log.add("<JA1XYZ>", "PM95", -18, 14_074_000, "FT8", now - 20)
     log.add("G4AAA", "IO91", -12, 7_074_000, "FT8", now - 5000)
-    log.add("W1AW", "RR73", 0, 14_074_000, "FT8", now)                 # not a locator
-    log.add("W1AW", "", 0, 14_074_000, "FT8", now)
-    log.add("W1AW", "ZZ99", 0, 14_074_000, "FT8", now)
-    assert sorted(s.call for s in log.recent(now)) == ["JA1XYZ", "K1ABC"]
+    log.add("W1AW", "RR73", 0, 14_074_000, "FT8", now - 15)            # not a locator: heard, but not placed
+    log.add("W1AW", "", 0, 14_074_000, "FT8", now - 15)
+    log.add("W1AW", "ZZ99", 0, 14_074_000, "FT8", now - 15)
+    assert sorted(s.call for s in log.recent(now)) == ["JA1XYZ", "K1ABC"]         # what the maps draw
+    assert sorted(s.call for s in log.recent(now, located=False)) == ["JA1XYZ", "K1ABC", "W1AW"]
     assert [s.snr for s in log.recent(now) if s.call == "K1ABC"] == [-3]
     assert [s.call for s in log.recent(now, 7200, "40m")] == ["G4AAA"]
-    log.prune(now + 6 * 3600 - 15)
+    log.prune(now + 6 * 3600 - 12)
     assert [s.call for s in log.spots.values()] == ["K1ABC"]
 
 

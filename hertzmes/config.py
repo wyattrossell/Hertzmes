@@ -86,6 +86,17 @@ DEFAULTS: dict[str, Any] = {
     "prop_target": "",       # far end of the forecast path (grid)
     "prop_power": 100,       # watts assumed by the forecast
     "prop_long": False,      # forecast the long way round the globe instead of the short
+    "wsjtx_feed": True,      # GRID page: also show what WSJT-X (or JTDX) is decoding
+    "wsjtx_addr": "127.0.0.1:2237",    # where WSJT-X sends its reports (its UDP Server setting)
+    "wsjtx_log": True,       # offer a contact saved in WSJT-X for the Hertzmes log (confirm popup)
+    "grid_band": "",         # GRID page: band shown ("" = all)
+    "grid_window": 3600,     # GRID page: how far back, seconds
+    "grid_view": "heard",    # GRID page: "heard" (stations I hear) or "hears" (stations that hear me)
+    "grid_alert_grid": False,    # say when a station is heard in a square that is not in the log
+    "grid_alert_dxcc": False,    # say when a station is heard from a country that is not in the log
+    "grid_alert_sound": False,   # a beep with each alert
+    "grid_watch": "",        # callsigns, prefixes and squares always worth an alert
+    "pskr_enabled": False,   # ask PSK Reporter who hears me (sends the callsign to pskreporter.info)
     "sstv_overlay": True,    # draw the callsign on pictures that are sent
     "js8_speed": "NORMAL",
     "js8_auto": False,       # answer SNR? / GRID? / INFO? / STATUS? / HEARING? automatically

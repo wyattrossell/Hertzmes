@@ -112,7 +112,7 @@ Built and tested against simulators or stand-ins: rig control and presets, logbo
 (internet, GPS, decoded signals, manual), SAT, ROTOR, SECURE, on-screen keyboard, PSK31,
 RTTY, FT8, FT4, JS8 (with inbox, relay, stored mail, heartbeat acks, groups, group mail,
 QUERY CALL), SSTV, Winlink mail (telnet, VARA, ARDOP), PROP (MINIMUF 3.5 port, short and
-long path, NOAA numbers, map).
+long path, NOAA numbers, map), GRID (grid tracker, WSJT-X feed).
 
 Checked on real hardware: the QMX (CAT, PTT into a dummy load, receive audio) and the
 Xiegu X6100 (next section).
@@ -142,6 +142,50 @@ Done on 2026-11-21 (evening), all with tests and a screen check:
   `Inbox.cpp`, fetched again that day from raw.githubusercontent.com/js8call/js8call
   (not kept). Faithful to it even where it is noisy: every member of a group answers a
   group question, including NO to a group QUERY MSGS. Check `12`.
+
+## GRID page: the grid tracker (built 2026-11-21, late evening)
+
+The user likes GridTracker and asked for the same thing inside this program: "in addition
+to WSJT-X I want my grid tracker to show all heard stations on a global map". I took that
+as: a map of every station heard, fed both by this program's own decoding and by WSJT-X.
+- `hertzmes/ui/pages_grid.py`: `GridMap` (pan and zoom world map of Maidenhead squares,
+  band colours, new-square outline, night shading) and `GridPage` (roster, band and time
+  filters, WSJT-X switch, PATH to the PROP page). It has its own GRID button on the rail.
+- `hertzmes/wsjtx.py`: a listen-only reader of WSJT-X's UDP reports (heartbeat, status,
+  decode), written from my knowledge of `NetworkMessage.hpp`; it never sends. Started by
+  `Ctx.apply_wsjtx()` from `app.main`, NOT by `Ctx()` itself, so tests and screen checks
+  never bind the real port 2237. Settings `wsjtx_feed` (on by default) and `wsjtx_addr`.
+- `prop.HeardLog` now keeps EVERY decoded station, not only those with a locator: one
+  without is placed by the last locator it sent (`grids`), or by the logbook's
+  (`learn`, loaded in `Ctx`), or kept unplaced. `recent()` still returns only placed
+  stations unless `located=False`, so the PROP map behaves as before.
+- Tests `tests/test_wsjtx.py`, screen check `14`.
+My choices, told to the user: one rail button more means that with secured messaging
+switched on the rail holds eleven buttons, 41 px each on the FZ-M1 instead of 46 (the
+stylesheet's floor for rail buttons is 36); the feed is on by default. Never run beside
+a real WSJT-X.
+
+The user then said to build "the other items" (2026-11-22, small hours), and they are:
+- Countries: `hertzmes/dxcc.py` reads `hertzmes/cty.dat` (AD1C's country file, fetched
+  from country-files.com that night, dated 20261114, bundled unchanged, credited in the
+  README). The six WAE-only areas count as their DXCC parent. This basic file gives a
+  big country ONE zone (United States = CQ 5) apart from callsigns it lists one by one,
+  so zone counts are approximate; the README says so. A station with no locator is drawn
+  on its country as a diamond, key `~PREFIX`, never as a square.
+- `hertzmes/tracker.py`: `Worked` (award counts from the log: worked, not confirmed) and
+  `Alerts` (new square, new country, watch list; each said once an hour; batched by `Ctx`
+  into one banner 1.5 s after the first). Alerts are OFF by default (my choice: on an
+  empty log everything is new). `HeardLog.listeners` is how `Ctx` hears each station.
+- `hertzmes/pskreporter.py` and the HEARS ME view: OFF by default and opt-in, because
+  it sends the callsign to pskreporter.info (the standing rule about not sending the
+  user's details out). Callsign only, no `appcontact`, 5 minutes apart (`Pacer`), only
+  while that view is on screen. One real query was made that night, about W1AW, to check
+  the reply's layout: receivers can have names that are not callsigns (`any_name`).
+- A contact logged in WSJT-X (message type 5) goes to `LogCoordinator.propose`, so the
+  confirm popup rule holds. On by default (`wsjtx_log`).
+- The page's WSJT-X switch moved into the OPTIONS window with the other switches.
+Not built: confirmations (LoTW download), Worked All States, sending our decodes to PSK
+Reporter.
 
 ## Xiegu X6100 (checked on the user's radio, 2026-11-21)
 
@@ -246,7 +290,8 @@ to move the motors first).
 The scripts used while building (patch scripts, the originals of the screen checks,
 downloaded reference sources, screenshots) were in a temporary folder on the old laptop
 and are gone. Nothing depends on them: every screen check was exported to
-`devtools/ui_checks/01` to `13`, and edits to those are now made there directly.
+`devtools/ui_checks/01` to `13`, and edits to those are now made there directly (`14`
+and later were written there in the first place).
 
 ## How to test here
 

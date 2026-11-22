@@ -404,35 +404,81 @@ class Spot:
     freq: int                # Hz (dial)
     mode: str
     when: float
+    source: str = ""         # "" = decoded by this program; otherwise who passed it on ("WSJT-X")
+
+    @property
+    def square(self) -> str:
+        """The four-character grid square, or "" when the station's locator is not known."""
+        return self.grid[:4].upper()
+
+
+def clean_grid(text: str) -> str:
+    """A locator as stations send it (FN42 or FN42ab), or "" for anything else. FT8 puts
+    reports and sign-offs where the locator goes, and RR73 would pass for one."""
+    from .geo import grid_to_latlon
+
+    g = (text or "").strip()
+    if len(g) not in (4, 6) or g[:4].upper() == "RR73":
+        return ""
+    try:
+        grid_to_latlon(g)
+    except ValueError:
+        return ""
+    return g[:4].upper() + g[4:].lower()
 
 
 class HeardLog:
-    """Stations decoded on the air with a locator: direct evidence of what is open."""
+    """Every station decoded on the air: direct evidence of what is open. A station is
+    placed by the locator it sent; one that has not sent it this time is placed by the
+    last locator it was heard with (or logged with), and listed without a place if there
+    has never been one."""
 
     KEEP = 6 * 3600.0
+    MAX_GRIDS = 20000
 
     def __init__(self):
         self.spots: dict[tuple[str, str], Spot] = {}      # (call, band) -> latest
+        self.grids: dict[str, str] = {}                   # callsign -> last locator known
+        self.listeners: list = []                         # called with each Spot as it is added
 
-    def add(self, call: str, grid: str, snr: int, freq: int, mode: str, when: float | None = None) -> None:
-        from .geo import band_for, grid_to_latlon
+    def add(self, call: str, grid: str, snr: int, freq: int, mode: str, when: float | None = None,
+            source: str = "", any_name: bool = False) -> Spot | None:
+        """any_name: take a monitoring station's made-up name (PSK Reporter has receivers called
+        things like FONMAN-LKNONA) where a decoded message must yield a real callsign."""
+        from .geo import band_for
 
-        call, grid = call.strip("<>").upper(), grid.strip()
-        if not call or len(grid) < 4:
-            return
-        try:
-            grid_to_latlon(grid[:4])
-        except ValueError:
-            return
-        if grid[:4].upper() == "RR73":                    # an FT8 sign-off, not a place
-            return
+        call = (call or "").strip("<>").upper()
+        if any_name:
+            if not (2 <= len(call) <= 20) or not call.replace("/", "").replace("-", "").replace("_", "").isalnum():
+                return None
+        elif not (3 <= len(call) <= 12) or not call.replace("/", "").isalnum() \
+                or not any(ch.isdigit() for ch in call) or not any(ch.isalpha() for ch in call):
+            return None                                   # a hashed "<...>", a fragment, free text
+        grid = clean_grid(grid)
+        if grid:
+            if len(self.grids) >= self.MAX_GRIDS and call not in self.grids:
+                self.grids.pop(next(iter(self.grids)))
+            if len(grid) >= len(self.grids.get(call, "")) or self.grids[call][:4] != grid[:4]:
+                self.grids[call] = grid                   # keep a six-character one over a later FN42
+        grid = self.grids.get(call, "")
         when = time.time() if when is None else when
-        self.spots[(call, band_for(freq))] = Spot(call, grid, snr, freq, mode, when)
-        if len(self.spots) > 2000:
+        spot = self.spots[(call, band_for(freq))] = Spot(call, grid, snr, freq, mode, when, source)
+        if len(self.spots) > 4000:
             self.prune(when)
+        for tell in self.listeners:
+            tell(spot)
+        return spot
+
+    def learn(self, call: str, grid: str) -> None:
+        """A locator known from elsewhere (the logbook): used until the station sends its own."""
+        call, grid = (call or "").strip().upper(), clean_grid(grid)
+        if call and grid and call not in self.grids and len(self.grids) < self.MAX_GRIDS:
+            self.grids[call] = grid
 
     def prune(self, now: float) -> None:
         self.spots = {k: s for k, s in self.spots.items() if now - s.when <= self.KEEP}
 
-    def recent(self, now: float, seconds: float = 3600.0, band: str = "") -> list[Spot]:
-        return [s for (_, b), s in self.spots.items() if now - s.when <= seconds and (not band or b == band)]
+    def recent(self, now: float, seconds: float = 3600.0, band: str = "", located: bool = True) -> list[Spot]:
+        """Stations heard in the last `seconds`; only those with a known place unless located=False."""
+        return [s for (_, b), s in self.spots.items()
+                if now - s.when <= seconds and (not band or b == band) and (s.grid or not located)]

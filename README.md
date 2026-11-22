@@ -41,6 +41,7 @@ and CE82 programming software for Vertex radios) and `OpenRotator-printed-parts-
 | SECURE | Off until enabled in SETUP > SECURITY. AES-256-GCM encryption, readable signed messages, passphrase-protected keystore |
 | Keyboard | Built-in on-screen keyboard, switched with the KBD button |
 | PROP | Solar flux, A and K from NOAA or entered by hand; day/night map; band-by-hour forecast for a path, short way or long way round; stations heard |
+| GRID | Every station heard, on a world map of grid squares, with a roster: from Hertzmes's own FT8, FT4 and JS8 decoding and from WSJT-X; new squares and countries marked, alerts and a watch list, award counts from the log, who hears you (PSK Reporter), contacts logged in WSJT-X offered for this log |
 
 ## Radios
 
@@ -108,6 +109,10 @@ not been compared with the radio's own meter.
     firmware/OpenRotator/         the controller's firmware (Arduino sketch)
     hertzmes/sstv.py   SSTV picture encoder and receiver
     hertzmes/prop.py   propagation forecast (MINIMUF 3.5), sun position, heard stations
+    hertzmes/wsjtx.py  listens to WSJT-X's reports (for the GRID page)
+    hertzmes/dxcc.py   which country a callsign belongs to (reads cty.dat)
+    hertzmes/tracker.py  what the log adds up to, and which stations deserve an alert
+    hertzmes/pskreporter.py  who hears me, from PSK Reporter
     hertzmes/spaceweather.py  solar numbers from NOAA
     hertzmes/logbook.py   contact log and ADIF
     hertzmes/logsync.py   uploads to online logbooks
@@ -283,6 +288,74 @@ method, applied 2000 km in from each end of the long arc, with the hops and abso
 worked out along it): MINIMUF and its error figures were published for short paths, so
 treat a long-path forecast as a hint of when to listen, no more.
 
+## Grid tracker
+
+The GRID page shows who is being heard, in the manner of GridTracker: a world map divided
+into grid squares, with a mark on every square a station has been heard from, coloured by
+band, and beside it a roster of those stations, newest first (callsign, square, report,
+band, how long ago).
+
+- **Where the stations come from.** Everything Hertzmes decodes itself in FT8, FT4 and
+  JS8, and everything WSJT-X decodes while the WSJT-X feed is on (it is to begin with). For
+  WSJT-X, leave its Settings > Reporting > UDP Server at the usual 127.0.0.1 port 2237
+  and tick "Accept UDP requests" or not as you like: Hertzmes only listens and never
+  sends WSJT-X anything. JTDX and MSHV use the same reports. Only one program can listen
+  on that port at a time: if GridTracker itself is running, Hertzmes says the port is in
+  use and shows the switch off. (To have both, set WSJT-X and both listeners to a group
+  address such as 224.0.0.1; the address Hertzmes uses is `wsjtx_addr` in
+  `settings.json`.) The WSJT-X FEED switch is under OPTIONS.
+- **Stations that did not send a locator.** Most FT8 messages carry a report, not a
+  locator. Such a station is placed by the last locator it was heard with, or failing
+  that the one in your log. If there has never been one, it is shown on its country: an
+  open diamond at the country's reference point, and `~JA` (for Japan) in the roster
+  where the square would be. Its distance is then marked "about". A callsign whose
+  country cannot be told (or a station at sea) is listed with `----` and left off the map.
+- **New squares and countries.** A square that is not in your logbook is outlined
+  brightly on the map and its stations are green in the roster; a country that is not in
+  your logbook is outlined in amber and listed in amber. Squares you have worked are
+  drawn quietly whether or not anyone is there now. The line at the top counts stations,
+  squares and new squares. With an empty log, everything is new.
+- **Finding your way.** Drag the map to move it, `+` and `-` (or a mouse wheel) to zoom,
+  WORLD to see everything. Zoomed in, the squares show their names and callsigns. Tap a
+  station in the roster to bring the map to it and read its country, distance, bearing
+  and CQ zone; tap a square or a diamond to pick the station there. PATH hands that
+  station's locator to the PROP page for a forecast. The boxes at the top limit the
+  picture to one band and to the last 15 minutes, hour or 6 hours.
+- **Alerts** (OPTIONS; all off to begin with). ALERT: NEW GRID and ALERT: NEW COUNTRY
+  put up a message when a station is heard from a square or a country that is not in
+  your log, whichever page you are on. The WATCH LIST takes callsigns, starts of
+  callsigns, grid squares and grid fields (`3Y0J JA FN42 FN`) and always alerts, in red.
+  Everything decoded in one period is gathered into one message, the same news is given
+  at most once an hour, and logging the contact ends it. ALERT SOUND adds a beep.
+- **AWARDS** adds up the logbook: grid squares, DXCC entities, CQ zones, ITU zones and
+  continents, in total and band by band, and which continents and CQ zones are still
+  needed. These are contacts *logged*: Hertzmes does not know which have been confirmed
+  by LoTW or by card. Zones come from the country, so a country that spans several zones
+  (the United States, Canada, Russia, Australia) counts as its one usual zone; the zone
+  totals are a guide, not an award application. Worked All States is not counted,
+  because nothing on the air says which state a station is in.
+- **HEARS ME** (the first box at the top) turns the page round: the stations that
+  reported hearing *you*, from PSK Reporter. It is off until PSK REPORTER is switched on
+  under OPTIONS, because asking means sending your callsign to pskreporter.info; that
+  is all that is sent, at most once every five minutes (PSK Reporter's own request to
+  its users), and only while this view is on screen. Hertzmes does not report what it
+  hears to PSK Reporter.
+- **A contact logged in WSJT-X** is offered for the Hertzmes log as well, in the usual
+  check-and-save window; nothing is stored unless you save it. LOG WSJT-X CONTACTS under
+  OPTIONS switches that off.
+
+The map is the same outline and day/night shading as the PROP page (no internet needed).
+Countries come from `cty.dat`, the country file kept by Jim Reisert AD1C
+(country-files.com), bundled unchanged as `hertzmes/cty.dat` (the copy dated 14 November
+2026); a newer copy can simply replace it.
+
+What has been checked: the page against stations fed in by the simulator and by a
+stand-in for WSJT-X that sends real UDP datagrams built from WSJT-X's published message
+format, and against a stand-in for PSK Reporter; one real question to PSK Reporter (about
+W1AW) was read correctly. It has not yet been run beside a real WSJT-X. Still not there,
+compared with GridTracker: confirmations (LoTW), Worked All States, reporting your own
+decodes to PSK Reporter, and its chat.
+
 ## SSTV
 
 DIGI > SSTV sends and receives pictures in Robot 36, Martin M1/M2 and Scottie S1/S2.
@@ -307,8 +380,10 @@ because the JS8 support in `hertzmes/js8` is derived from JS8Call, which is GPLv
 give the program to anyone, you must make the source available to them under the same
 licence. Other third-party material: FT8/FT4 tables and test recordings from ft8_lib
 (MIT), Winlink protocol code ported from wl2k-go (MIT), the propagation model ported from
-David L. Mills's minimuf 3.5 (permissive licence, reproduced in `hertzmes/prop.py`), and the
-map outline from Natural Earth (public domain).
+David L. Mills's minimuf 3.5 (permissive licence, reproduced in `hertzmes/prop.py`), the
+map outline from Natural Earth (public domain), and the country file `cty.dat` by Jim
+Reisert AD1C (country-files.com), included unchanged as it is with WSJT-X and most
+logging programs.
 
 ## Audio
 

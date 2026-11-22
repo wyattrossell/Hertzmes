@@ -28,5 +28,11 @@ data folder, never your real Hertzmes settings.
 - `13_open_rotator.py` drives the Open Rotator screens against the simulated controller,
   including turning to the rise bearing before a pass; about a minute.
 
+- `14_grid_tracker.py` drives the GRID page: stations from the program's own log of what
+  was heard and from a stand-in WSJT-X sending real UDP datagrams to a spare port on
+  127.0.0.1 (never the real port 2237), countries, alerts, the awards and options
+  windows, a contact logged in WSJT-X, and a stand-in PSK Reporter on 127.0.0.1 (never
+  the real site); about fifteen seconds.
+
 No screen check touches a real radio. Checks of a connected radio are done by hand with
 `devtools/cat_check.py` (never keys).

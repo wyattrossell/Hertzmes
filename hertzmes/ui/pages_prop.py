@@ -441,6 +441,11 @@ class PropPage(QWidget):
         self.target.setText(latlon_to_grid(lat, lon)[:4])
         self._target_edited()
 
+    def set_target(self, grid: str) -> None:
+        """Forecast the path to this locator (used by the GRID page)."""
+        self.target.setText(grid)
+        self._target_edited()
+
     def _target_edited(self) -> None:
         g = self.target.text().strip()
         if g:

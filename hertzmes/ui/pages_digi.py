@@ -501,7 +501,8 @@ class SlotPanel(QWidget):
             self._add_row(f"{d.snr:+03d} {d.dt:+4.1f} {d.freq:4.0f}  {d.text}", color, (d, idx),
                           bold=to_me)
             self.seq.heard(d.text, d.snr)
-            if p and p.extra:                    # a locator in the message puts the station on the PROP map
+            if p and p.de:                       # every station heard goes to the PROP and GRID maps;
+                # a locator in the message places it, otherwise the last one it was heard with does
                 self.ctx.heard.add(p.de, p.extra, d.snr, self.ctx.rig.state.freq, self.proto.name,
                                    timesync.now())
         self._after_change()

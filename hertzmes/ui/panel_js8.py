@@ -357,9 +357,9 @@ class Js8Panel(QWidget):
                 continue
             if msg.sender:
                 self._row_sender[key] = msg.sender
-                if msg.grid:                     # for the PROP map
-                    self.ctx.heard.add(msg.sender, msg.grid, msg.snr, self.ctx.rig.state.freq, "JS8",
-                                       timesync.now())
+                # for the PROP and GRID maps (placed by its locator, or the last one it sent)
+                self.ctx.heard.add(msg.sender, msg.grid, msg.snr, self.ctx.rig.state.freq, "JS8",
+                                   timesync.now())
             # a one-frame group call (CQ, heartbeat) is already on screen as its frame
             mine = ("@ALLCALL", *self.station.groups)
             if msg.to == self.station.mycall or (msg.frames > 1 and msg.is_for(self.station.mycall, mine)):
