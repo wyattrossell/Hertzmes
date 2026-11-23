@@ -90,6 +90,7 @@ DEFAULTS: dict[str, Any] = {
     "sdr_squelch": True,    # voice through the SDR: silence instead of noise between signals
     "sdr_duplex": False,     # voice through the SDR: go on listening while talking (headphones)
     "sat_step": 5000,       # Hz: tuning step of a radio set by hand, for satellite dial prompts
+    "sat_custom": {},        # satellite name -> the operator's own downlink, uplink, tone and mode
     "sat_radio": {},         # satellite name -> which of its transponders was chosen
     "osk": False,            # built-in on-screen keyboard
     "tx_level": 50,          # digital transmit audio level, percent

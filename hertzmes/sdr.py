@@ -393,6 +393,7 @@ class Demod:
     def __init__(self, mode: str = NFM):
         self.nfm = NbfmDemod()
         self.mode = mode
+        self.on_wfm = None           # fn(discriminator output at RATE): broadcast FM's station text (RDS)
         self._wide = FirDecimator(lowpass_taps(61, 15_000.0, RATE), 5)          # broadcast FM audio, to 48 kHz
         self._ssb = FirDecimator(lowpass_taps(161, 1250.0, 48000), 4, dtype=np.complex64)
         self._audio = FirDecimator(lowpass_taps(95, 4500.0, 48000), 4)
@@ -438,6 +439,8 @@ class Demod:
             self.level_db = float(10 * np.log10(np.mean(np.abs(iq) ** 2) + 1e-12))
             d = np.angle(iq * np.conj(np.concatenate([[self._wprev], iq[:-1]])))
             self._wprev = iq[-1]
+            if self.on_wfm is not None:
+                self.on_wfm(d)
             a = self._audio.process(self._wide.process((d * (RATE / (2 * np.pi * 75_000.0))).astype(np.float32)))
             return np.clip(self._steady(a), -1.0, 1.0).astype(np.float32) if len(a) else a
         y = self.nfm.channel(iq)                 # +-8 kHz around the wanted frequency, at 48 kHz

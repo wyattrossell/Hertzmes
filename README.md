@@ -219,6 +219,37 @@ signal about 120 kHz wide: that needs a software-defined receiver, not a radio's
 audio. ISS picture events are sent in SSTV mode PD120, which the SSTV screen does not
 decode yet.
 
+## Morse (DIGI > CW)
+
+The waterfall picks the signal (a tap puts the decoder on it); the copy runs underneath,
+with the sending speed. Eight one-tap phrases (CQ, ANSWER, REPORT, TU 73, QRZ?, AGN?, MY
+CALL, QRL?) fill in both callsigns and the report; any other text goes in the box with
+SEND to its right. The contact in progress (CALL, report sent and received) is on the
+right: "DE K1ABC" in the copy fills the callsign by itself, double-tapping a callsign in
+the copy takes it, and LOG opens the check-and-save window (nothing is logged without it).
+HEAR plays the band on the computer's speaker as well; the decoder always gets the audio
+untouched. Sending is the tone through the sound card into a radio in USB or DATA mode,
+keyed through the rig manager (TX watchdog); free text goes through the armed protection,
+the phrases (which identify the station) always in clear. Keying a radio's own CW key
+input over CAT is not built.
+
+## Noise reduction (NR)
+
+Everything a person LISTENS to can have static and hiss taken out: VOICE on the RIG page,
+LISTEN on the SAT and SCAN pages, HEAR on the CW page. One switch, NR, shown on each of
+those pages, on unless switched off. It never touches what the computer works on: the
+decoders, the waterfall, recordings and the microphone's way to the radio get the audio
+exactly as it came. It turns plain noise down by about 17 to 19 dB and keeps speech and
+keyed Morse at their level. Like every method of its kind it also takes out a whistle that
+never stops (a heterodyne), since that is part of the background to it.
+
+## Notes for each radio
+
+SETUP > RADIOS has a NOTES box for each radio: reminders of settings that have to be made on
+the radio itself, which the computer cannot reach (a data menu, the squelch, the power).
+NOTES on the RIG page shows them, and they come up once per connection when the DIGI page is
+first opened with that radio.
+
 ## Packet radio and APRS (DIGI > PKT)
 
 For an FM radio (the TH-9800 or a handheld on a sound interface, or any transceiver in
@@ -314,7 +345,13 @@ DECODED and is appended to `decoded.log`:
 - In USB or LSB the DIGI page's own decoders also work on what the SDR hears: FT8, FT4,
   JS8, PSK31, RTTY and SSTV (now including PD120, the mode the space station sends).
 
-Not decoded: broadcast FM's station text (RDS), weather satellites, weather fax, NAVTEX.
+- Broadcast FM's station name and text (RDS / RBDS, with US call letters), in WFM.
+- NAVTEX marine safety messages (518, 490 and 4209.5 kHz) and HF weather fax charts, in
+  USB. Charts are saved as pictures in `pictures\` in the data folder.
+- These also work from a transceiver's own sound card while the DIGI page runs it (NAVTEX
+  and fax from the QMX or X6100, packet and weather alerts from an FM radio), not only from
+  an SDR.
+
 Pagers, phones, television, trunked and encrypted traffic are outside what this program
 is for.
 
@@ -365,6 +402,21 @@ signals a megahertz or two away are filtered less well than they could be.
 `hertzmes/sdr.py` is written from rtl_tcp's protocol and hackrf_transfer's options and is
 tested against stand-ins (`tests/rtl_server.py`, `tests/fake_hackrf.py`): neither a real
 dongle nor a real HackRF has been received through it yet.
+
+## Pictures (MORE > PICTURES)
+
+Every picture the program has received, newest first, in one list: weather fax charts
+(`pictures\` in the data folder), Meteor pictures (beside their recordings in
+`recordings\`) and SSTV pictures (`Documents\Hertzmes\sstv`). Tap one to see it, drag to
+move about in it, + and - to zoom, FIT to see it whole; DELETE (asks first) and OPEN FOLDER.
+
+## Your own satellite frequencies
+
+Satellites change frequencies and new ones go up. In the SAT page's transponder window,
+MY FREQUENCIES takes your own downlink, uplink, uplink tone and mode (FM, or USB for a
+linear transponder, taken as inverting) for that satellite. They come first, ahead of the
+built-in AMSAT entries, and everything (Doppler, dial prompts, AUTO) uses them. Leaving the
+downlink empty forgets them.
 
 ## Calibrating the SDR off the air
 

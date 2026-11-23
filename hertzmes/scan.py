@@ -19,20 +19,32 @@ from . import sdr
 # ---- who uses what (United States; a guide, not a licence database) ------------------------
 # (from MHz, to MHz, what is there, how it is usually sent, what Hertzmes can do with it)
 _LISTEN, _DIGI = "Listen", "Tune it in USB, then DIGI decodes FT8, FT4, JS8, PSK31, RTTY and SSTV; Morse too if switched on"
+_FAX = "Tune 1.9 kHz below in USB: weather fax charts are decoded and saved (see MESSAGES DECODED)"
+_NAVTEX = "Tune 1 kHz below in USB: its messages are decoded (see MESSAGES DECODED)"
 BANDPLAN = [
+    (0.4895, 0.4905, "NAVTEX 490 kHz: marine safety messages in local languages", sdr.USB, _NAVTEX),
+    (0.5175, 0.5185, "NAVTEX 518 kHz: marine safety messages", sdr.USB, _NAVTEX),
     (0.530, 1.705, "AM broadcast", sdr.AM, _LISTEN),
     (1.8, 2.0, "Amateur 160 m", sdr.LSB, _DIGI),
     (2.3, 2.495, "Shortwave broadcast (120 m)", sdr.AM, _LISTEN),
     (2.4995, 2.5005, "WWV / WWVH time signal", sdr.AM, _LISTEN),
     (3.5, 4.0, "Amateur 80 m", sdr.LSB, _DIGI),
+    (4.2090, 4.2100, "NAVTEX 4209.5 kHz", sdr.USB, _NAVTEX),
+    (4.2340, 4.2370, "Weather fax (US Coast Guard, Boston)", sdr.USB, _FAX),
+    (4.3450, 4.3480, "Weather fax (US Coast Guard, Point Reyes)", sdr.USB, _FAX),
     (4.9995, 5.0005, "WWV / WWVH time signal", sdr.AM, _LISTEN),
     (5.9, 6.2, "Shortwave broadcast (49 m)", sdr.AM, _LISTEN),
+    (6.3395, 6.3425, "Weather fax (US Coast Guard, Boston)", sdr.USB, _FAX),
     (7.0, 7.3, "Amateur 40 m", sdr.LSB, _DIGI),
+    (8.6815, 8.6845, "Weather fax (US Coast Guard, Point Reyes and New Orleans)", sdr.USB, _FAX),
+    (9.1095, 9.1125, "Weather fax (US Coast Guard, Boston)", sdr.USB, _FAX),
     (7.3, 7.6, "Shortwave broadcast (41 m)", sdr.AM, _LISTEN),
     (9.4, 9.9, "Shortwave broadcast (31 m)", sdr.AM, _LISTEN),
     (9.9995, 10.0005, "WWV / WWVH time signal", sdr.AM, _LISTEN),
     (10.1, 10.15, "Amateur 30 m", sdr.USB, _DIGI),
     (11.6, 12.1, "Shortwave broadcast (25 m)", sdr.AM, _LISTEN),
+    (12.7495, 12.7525, "Weather fax (US Coast Guard, Boston)", sdr.USB, _FAX),
+    (12.7855, 12.7885, "Weather fax (US Coast Guard, Point Reyes and New Orleans)", sdr.USB, _FAX),
     (14.0, 14.35, "Amateur 20 m", sdr.USB, _DIGI),
     (14.9995, 15.0005, "WWV / WWVH time signal", sdr.AM, _LISTEN),
     (15.1, 15.8, "Shortwave broadcast (19 m)", sdr.AM, _LISTEN),
@@ -46,7 +58,7 @@ BANDPLAN = [
     (30.0, 50.0, "VHF low band: land mobile, military", sdr.NFM, _LISTEN),
     (50.0, 54.0, "Amateur 6 m", sdr.USB, _DIGI),
     (54.0, 88.0, "Television, channels 2 to 6", "DIGITAL", "Digital television: not decoded"),
-    (88.0, 108.0, "FM broadcast", sdr.WFM, _LISTEN),
+    (88.0, 108.0, "FM broadcast", sdr.WFM, "Listen in WFM; the station's name and text (RDS) are decoded"),
     (108.0, 117.975, "Aircraft navigation beacons (VOR, ILS)", sdr.AM, "Listen (a beacon's identifier in Morse)"),
     (117.975, 137.0, "Aircraft voice", sdr.AM, _LISTEN),
     (121.45, 121.55, "Aircraft emergency, 121.5", sdr.AM, _LISTEN),

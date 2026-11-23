@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
 
 from .. import df, openrotator, sat, sdr, timesync
 from ..rig import Mode
-from .widgets import (PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
+from .widgets import (FormDialog, PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
                       touch_scroll)
 
 
@@ -399,7 +399,8 @@ class SatRadio(QDialog):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
         self.setWindowModality(Qt.WindowModal)
         self.ctx, self.satrec, self.next_pass = ctx, satrec, next_pass
-        self.found = sat.transponders_for(name)
+        self.name = name
+        self.found = self._all()
         self.chosen = current
         self.plan: list = []
         self.pick = TouchCombo()
@@ -435,11 +436,59 @@ class SatRadio(QDialog):
         lay.addWidget(self.info)
         lay.addWidget(self.plan_cap)
         lay.addWidget(self.rows, 1)
-        lay.addWidget(button("CLOSE", on_click=self.accept))
+        row = QHBoxLayout()
+        row.addWidget(button("MY FREQUENCIES", on_click=self._mine))
+        row.addWidget(button("CLOSE", on_click=self.accept))
+        lay.addLayout(row)
         win = parent.window() if parent else None
         self.setMinimumWidth(min(620, win.width() - 60) if win else 620)
         if win:
             self.setMaximumHeight(win.height() - 40)
+        self._show()
+
+    def _all(self) -> list:
+        own = sat.custom((self.ctx.settings.get("sat_custom") or {}).get(self.name))
+        return ([own] if own else []) + sat.transponders_for(self.name)
+
+    def _mine(self) -> None:
+        """The operator's own downlink, uplink and tone for this satellite (they come first)."""
+        old = (self.ctx.settings.get("sat_custom") or {}).get(self.name) or {}
+        base = self.chosen
+        down = old.get("down") or (base.down if base else 0)
+        up = old.get("up") if old else (base.up if base else 0)
+        tone = old.get("tone") if old else (base.tone if base else 0)
+        mode = old.get("mode") or (base.mode if base and base.kind == sat.LINEAR else "FM")
+        v = FormDialog.ask(self.window(), f"{self.name}: MY FREQUENCIES", [
+            ("down", "DOWNLINK, MHz (EMPTY = FORGET MY FREQUENCIES)", f"{down / 1e6:.4f}" if down else "", False),
+            ("up", "UPLINK, MHz (EMPTY = RECEIVE ONLY)", f"{up / 1e6:.4f}" if up else "", False),
+            ("tone", "UPLINK TONE, Hz (EMPTY = NONE)", f"{tone:g}" if tone else "", False),
+            ("mode", "FM, OR USB FOR A LINEAR TRANSPONDER", mode, False)], "SAVE",
+            "These replace the built-in frequencies for this satellite, which change from time to time.")
+        if v is None:
+            return
+        saved = dict(self.ctx.settings.get("sat_custom") or {})
+        try:
+            if not v["down"].strip():
+                saved.pop(self.name, None)
+            else:
+                entry = {"down": int(round(float(v["down"]) * 1e6)),
+                         "up": int(round(float(v["up"]) * 1e6)) if v["up"].strip() else 0,
+                         "tone": float(v["tone"]) if v["tone"].strip() else 0.0,
+                         "mode": "USB" if v["mode"].strip().upper() in ("USB", "SSB", "LINEAR") else "FM"}
+                if not 1e6 <= entry["down"] <= 6e9 or (entry["up"] and not 1e6 <= entry["up"] <= 6e9):
+                    raise ValueError
+                saved[self.name] = entry
+        except ValueError:
+            self.ctx.error("Frequencies in MHz (such as 436.795) and the tone in Hz (such as 67).")
+            return
+        self.ctx.set("sat_custom", saved)
+        self.found = self._all()
+        self.pick.clear()
+        for tp in self.found:
+            self.pick.addItem(tp.label, tp.label)
+        self.chosen = self.found[0] if saved.get(self.name) else (self.found[0] if self.found else None)
+        if self.chosen is not None:
+            self.pick.select_data(self.chosen.label)
         self._show()
 
     def _chosen(self) -> None:
@@ -584,7 +633,8 @@ class SatPage(QWidget):
 
     def _fill(self):
         keep = self.current
-        names = sorted(self.sats, key=lambda n: (not sat.transponders_for(n), n))
+        mine = self.ctx.settings.get("sat_custom") or {}
+        names = sorted(self.sats, key=lambda n: (not (n in mine or sat.transponders_for(n)), n))
         self.list.blockSignals(True)
         self.list.clear()
         self.list.addItems(names)
@@ -677,7 +727,8 @@ class SatPage(QWidget):
     def _show_radio(self) -> None:
         """Pick the transponder for the satellite now selected and name it on its button."""
         chosen = (self.ctx.settings.get("sat_radio") or {}).get(self.current or "", "")
-        self.tp = sat.transponder_for(self.current, chosen) if self.current else None
+        mine = (self.ctx.settings.get("sat_custom") or {}).get(self.current or "")
+        self.tp = sat.transponder_for(self.current, chosen, mine) if self.current else None
         self._sent = (None, None)
         tp = self.tp
         if tp is None:
@@ -693,9 +744,9 @@ class SatPage(QWidget):
         dlg = SatRadio(self, self.ctx, self.current, self.sats[self.current], self.tp,
                        next((p for p in self.passes if p.los > sat.utcnow()), None))
         dlg.exec()
-        if dlg.chosen is not None and dlg.chosen != self.tp:
+        if dlg.chosen != self.tp:
             saved = dict(self.ctx.settings.get("sat_radio") or {})
-            saved[self.current] = dlg.chosen.label
+            saved[self.current] = dlg.chosen.label if dlg.chosen is not None else ""
             self.ctx.set("sat_radio", saved)
             if self.doppler_btn.isChecked():
                 self.doppler_btn.setChecked(False)

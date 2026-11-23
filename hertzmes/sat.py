@@ -127,9 +127,28 @@ def transponders_for(name: str) -> list[Transponder]:
             if any(re.search(rf"(?<![{_WORD}]){re.escape(n)}(?![{_WORD}])", up) for n in t.names)]
 
 
-def transponder_for(name: str, label: str = "") -> Transponder | None:
-    """The transponder called `label`, or the satellite's first."""
-    found = transponders_for(name)
+MINE = "MY FREQUENCIES"
+
+
+def custom(entry: dict | None) -> Transponder | None:
+    """The operator's own frequencies for a satellite, as kept in the settings:
+    {"down": Hz, "up": Hz (0: receive only), "tone": Hz (0: none), "mode": "FM" | "USB"}."""
+    if not entry or not int(entry.get("down") or 0):
+        return None
+    mode = entry.get("mode") or "FM"
+    up = int(entry.get("up") or 0)
+    linear = mode != "FM"
+    return Transponder(("",), MINE, LINEAR if linear else (FM if up else DOWNLINK), int(entry["down"]), up,
+                       "USB" if linear else "FM", "LSB" if linear and entry.get("invert", True) else "",
+                       tone=float(entry.get("tone") or 0.0), invert=linear and bool(entry.get("invert", True)),
+                       note="Your own frequencies (SAT > the transponder button > MY FREQUENCIES).")
+
+
+def transponder_for(name: str, label: str = "", mine: dict | None = None) -> Transponder | None:
+    """The transponder called `label`, or the satellite's first. `mine` is the operator's own
+    entry for this satellite, which comes first."""
+    own = custom(mine)
+    found = ([own] if own else []) + transponders_for(name)
     return next((t for t in found if t.label == label), found[0] if found else None)
 
 

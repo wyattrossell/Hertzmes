@@ -233,3 +233,60 @@ def test_aircraft_view_says_when_there_is_no_hackrf():
     _wait(lambda: said)
     assert "hackrf_transfer program was not found" in said[0] and said[0][0] == "T" and not tables
     air.stop()
+
+
+# ---- broadcast FM's station text, NAVTEX and weather fax --------------------------------------------
+def test_bank_reads_a_broadcast_stations_text():
+    from hertzmes import rds
+    from tests.test_rds import modulate_mpx, program
+
+    rx = FakeReceiver(98_100_000, sdr.WFM)
+    said = []
+    bank = decoders.Bank(rx, lambda kind, f, text: said.append((kind, f, text)))
+    bank.attach()
+    assert rx.demod.on_wfm is not None
+    pi = rds.pi_for("WXYZ")
+    disc = modulate_mpx(program(pi, "ROCK 98 ", "Now playing: test", rounds=4))
+    _push(bank, rx.demod.on_wfm, disc.astype(np.float32), 24_000)
+    _wait(lambda: any(k == "RDS" and "Now playing: test" in t for k, _, t in said), 10)
+    kind, freq, text = next(x for x in said if "Now playing" in x[2])
+    assert freq == 98_100_000 and text.startswith("WXYZ 98.1") and '"ROCK 98 "' in text
+    n = len(said)
+    _push(bank, rx.demod.on_wfm, disc.astype(np.float32), 24_000)      # the same text again: not news
+    time.sleep(1.0)
+    assert len(said) == n
+    rx.mode = sdr.NFM                                                   # only broadcast FM is looked at for it
+    bank.stop()
+    assert rx.demod.on_wfm is None
+
+
+def test_bank_reads_navtex_and_fax_from_a_radios_sound_card():
+    from hertzmes import navtex, wefax
+
+    rx = FakeReceiver(0, sdr.USB)                       # the SDR is not what is heard here
+    said, reports = [], []
+    bank = decoders.Bank(rx, lambda kind, f, text: said.append((kind, f, text)),
+                         on_report=lambda kind, r: reports.append((kind, r)))
+    bank.attach()
+    audio = navtex.encode("GALE WARNING NORTH SEA. WINDS SW 8 TO 9.", station="A", subject="B", serial=7)
+    for i in range(0, len(audio), 1200):
+        while bank._q.qsize() > 30:
+            time.sleep(0.005)
+        bank.heard(audio[i:i + 1200], 518_000, sdr.USB)
+    _wait(lambda: any(k == "NAVTEX" for k, _, _ in said), 15)
+    kind, freq, text = next(x for x in said if x[0] == "NAVTEX")
+    assert freq == 518_000 and "AB07" in text and "GALE WARNING NORTH SEA" in text, text
+
+    chart = wefax.test_chart(60)
+    audio = wefax.encode(chart, phasing_s=10, start_s=5, stop_s=5, black_s=2)
+    for i in range(0, len(audio), 1200):
+        while bank._q.qsize() > 30:
+            time.sleep(0.005)
+        bank.heard(audio[i:i + 1200], 8_682_000, sdr.USB)
+    bank.heard(np.zeros(24_000, np.float32), 8_682_000, sdr.USB)
+    _wait(lambda: reports, 30)
+    kind, image = reports[0]
+    assert kind == "fax" and image.shape[1] == chart.shape[1] and abs(image.shape[0] - chart.shape[0]) <= 3
+    assert any(k == "FAX" and "starting" in t for k, _, t in said)
+    assert any(k == "FAX" and "received" in t for k, _, t in said)
+    bank.stop()

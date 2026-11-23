@@ -158,6 +158,43 @@ assert told("Aircraft positions need a HackRF", "error") and not sp.air.running 
 
 win.show_page("RIG")
 until(lambda: not ctx.sdr.running, 4, "receiver let go")
+
+# ---- a radio's own sound card (here the simulator, in USB): NAVTEX and a weather fax chart ----------------------
+from hertzmes import config, navtex, wefax
+from hertzmes.rig import Mode
+
+ctx.rig.connect_preset(ctx.presets.get("SIMULATOR"))
+until(lambda: ctx.rig.connected and not ctx.sdr_rx(), 3, "the simulator connected")
+ctx.rig.set_freq(8_682_000)
+ctx.rig.set_mode(Mode.USB)
+until(lambda: ctx.rig.state.freq == 8_682_000 and ctx.rig.state.mode == Mode.USB, 3, "tuned")
+before = len(ctx.messages.items)
+
+
+def through_the_sound_card(audio):
+    for i in range(0, len(audio), 1024):             # as the sound-card engine hands audio to its listeners
+        while ctx.decoders._q.qsize() > 30:
+            time.sleep(0.005)
+        for fn in list(ctx.audio.monitors):
+            fn(audio[i:i + 1024])
+        if i % (1024 * 20) == 0:
+            app.processEvents()
+
+
+through_the_sound_card(navtex.encode("STORM WARNING. SEAS 6 METRES.", station="E", subject="B", serial=3))
+until(lambda: any(k == "NAVTEX" for _, k, _, _ in ctx.messages.items[before:]), 15, "NAVTEX decoded")
+_, _, freq, text = next(x for x in ctx.messages.items[before:] if x[1] == "NAVTEX")
+print(text, flush=True)
+assert freq == 8_682_000 and "EB03" in text and "STORM WARNING" in text
+through_the_sound_card(np.concatenate([wefax.encode(wefax.test_chart(40), phasing_s=10, black_s=2),
+                                       np.zeros(24_000, np.float32)]))
+until(lambda: told("Weather fax chart saved"), 30, "the chart was saved")
+pictures = list((config.data_dir() / "pictures").glob("fax-*.png"))
+assert len(pictures) == 1 and pictures[0].stat().st_size > 1000
+from PySide6.QtGui import QImage
+img = QImage(str(pictures[0]))
+assert img.width() == wefax.pixels_across(576) and 37 <= img.height() <= 43, (img.width(), img.height())
+
 ctx.shutdown()
 print("ERRORS", len(errors))
 print("OK", flush=True)

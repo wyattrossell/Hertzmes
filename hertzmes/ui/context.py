@@ -115,6 +115,9 @@ class Ctx(QObject):
                                       morse=lambda: bool(self.settings.get("decode_morse")),
                                       on_report=self.positionHeard.emit)
         self.decoders.attach()
+        # a radio's own sound card, while the DIGI page runs it: the same decoders listen there too
+        # (NAVTEX and weather fax from an HF radio, packet and weather alerts from an FM one)
+        self.audio.monitors.append(self._engine_heard)
         self.decodedText.connect(self._decoded)
         self._sdr_mode = ""
         self._sdr_chosen = None                 # (radio mode, until when) of a mode just chosen for the SDR
@@ -252,8 +255,36 @@ class Ctx(QObject):
             return self.voice.start(sdr.IN, "", listen_only=True)
         return self.voice.start(p.audio_in, p.audio_out)
 
+    def _engine_heard(self, block) -> None:          # the sound-card engine's thread
+        if self.sdr_rx() or not self.rig.connected:       # the SDR's audio already reaches them directly
+            return
+        st = self.rig.state
+        mode = self._DEMOD.get(st.mode.value if st.mode else "", "")
+        if mode:
+            self.decoders.heard(block, st.freq, mode)
+
+    def _save_fax(self, image) -> None:
+        """A weather chart from the decoders: saved as a picture in the data folder."""
+        import numpy as np
+        from PySide6.QtGui import QImage
+
+        from .. import config
+
+        folder = config.data_dir() / "pictures"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / time.strftime("fax-%Y%m%d-%H%M%S.png", time.gmtime(timesync.now()))
+        a = np.ascontiguousarray(image, dtype=np.uint8)
+        q = QImage(a.data, a.shape[1], a.shape[0], a.shape[1], QImage.Format_Grayscale8)
+        if q.save(str(path)):
+            self.info(f"Weather fax chart saved: {path}")
+        else:
+            self.error(f"The weather fax chart could not be written to {path}.")
+
     def _position(self, kind: str, report) -> None:
         """A report with a position, from any decoder (on the GUI thread)."""
+        if kind == "fax":
+            self._save_fax(report)
+            return
         now = timesync.now()
         if kind == "aprs":
             self.tracks.aprs(report, now)

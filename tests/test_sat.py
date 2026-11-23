@@ -54,6 +54,18 @@ def test_linear_transponders_carry_their_passband():
     assert not mode_a.invert and mode_a.down == 29_450_000 and mode_a.tx_mode == "USB"
 
 
+def test_the_operators_own_frequencies_come_first():
+    mine = {"down": 436_800_000, "up": 145_855_000, "tone": 88.5, "mode": "FM"}
+    tp = sat.transponder_for("SO-50", "", mine)
+    assert (tp.label, tp.kind, tp.down, tp.up, tp.tone) == (sat.MINE, sat.FM, 436_800_000, 145_855_000, 88.5)
+    assert sat.transponder_for("SO-50", "FM REPEATER", mine).down == 436_795_000      # the built-in is still there
+    assert sat.transponder_for("NOTHING-1", "", {"down": 137_100_000}).kind == sat.DOWNLINK
+    lin = sat.custom({"down": 435_640_000, "up": 145_965_000, "mode": "USB"})
+    assert lin.kind == sat.LINEAR and lin.invert and lin.tx_mode == "LSB"
+    assert sat.custom({}) is None and sat.custom(None) is None
+    assert sat.transponder_for("SO-50", "", {}).label == "FM REPEATER"
+
+
 # ---- Doppler ---------------------------------------------------------------------------
 def test_doppler_moves_receive_and_transmit_opposite_ways():
     so50 = sat.transponder_for("SO-50")

@@ -24,7 +24,9 @@ ADSB_RATE = 2_000_000
 class Bank:
     """Listens to a receiver (without keeping it running) and calls
     `on_text(kind, frequency_hz, text)` from its own thread for everything decoded.
-    kind is "APRS", "PACKET", "ALERT" (a weather alert), "WX" (its end), "SHIP" or "MORSE"."""
+    kind is "APRS", "PACKET", "ALERT" (a weather alert), "WX" (its end), "SHIP", "MORSE", "RDS"
+    (broadcast FM's station text), "NAVTEX" or "FAX" (a weather chart; the picture itself goes to
+    `on_report("fax", image)`)."""
 
     def __init__(self, receiver, on_text, morse=lambda: False, on_report=None):
         self.rx, self._on_text, self._morse = receiver, on_text, morse
@@ -41,12 +43,14 @@ class Bank:
     def attach(self) -> None:
         self.rx.passive.append(self._audio)
         self.rx.demod.nfm.on_disc = self._disc
+        self.rx.demod.on_wfm = self._wfm
 
     def stop(self) -> None:
         self._stop = True
         if self._audio in self.rx.passive:
             self.rx.passive.remove(self._audio)
         self.rx.demod.nfm.on_disc = None
+        self.rx.demod.on_wfm = None
         thread, self._thread = self._thread, None
         if thread is not None:
             self._put(None)
@@ -66,6 +70,13 @@ class Bank:
     def _audio(self, block: np.ndarray) -> None:
         self._put(("audio", self.rx.freq, self.rx.mode, block))
 
+    def heard(self, block: np.ndarray, freq: int, mode: str) -> None:
+        """Audio from somewhere other than the SDR (a radio's sound card), said where it was heard."""
+        self._put(("audio", int(freq), mode, block))
+
+    def _wfm(self, d: np.ndarray) -> None:
+        self._put(("wfm", self.rx.freq, self.rx.mode, d.astype(np.float32)))
+
     def _disc(self, d: np.ndarray) -> None:
         if any(abs(self.rx.freq - ch) <= 6000 for ch in AIS_CHANNELS):
             self._put(("disc", self.rx.freq, self.rx.mode, d.astype(np.float32)))
@@ -74,10 +85,11 @@ class Bank:
     def _fresh(self, freq: int, mode: str) -> None:
         """New decoders when the receiver has moved: half a frame from one frequency must not
         be joined to half a frame from another."""
-        from . import ais, ax25, cw, same
+        from . import ais, ax25, cw, navtex, rds, same, wefax
 
         self._dec = {"ax25": ax25.Demodulator(), "same": same.Decoder(), "ais": ais.Demodulator(),
-                     "cw": cw.Decoder()}
+                     "cw": cw.Decoder(), "rds": rds.Decoder(freq_mhz=freq / 1e6), "navtex": navtex.Decoder(),
+                     "fax": wefax.Decoder()}
         self._key, self._cw_text = (freq, mode), ""
 
     def _say(self, kind: str, freq: int, text: str, again_s: float = 30.0) -> None:
@@ -105,7 +117,12 @@ class Bank:
                 self._flush_cw(force=True)
                 self._fresh(freq, mode)
             try:
-                if what == "disc":
+                if what == "wfm":
+                    if mode == sdr.WFM:
+                        dec = self._dec["rds"]
+                        if any(e.kind in ("ps", "radiotext") for e in dec.feed(data)) and dec.ps.strip():
+                            self._say("RDS", freq, dec.summary(), again_s=600.0)
+                elif what == "disc":
                     for payload in self._dec["ais"].feed(data):
                         rep = ais.decode(payload)
                         if rep is not None:
@@ -123,12 +140,24 @@ class Bank:
                             self._say("WX", freq, "End of the weather alert message.", again_s=20.0)
                         else:
                             self._say("ALERT", freq, alert.summary(), again_s=120.0)
-                elif mode in (sdr.USB, sdr.LSB) and self._morse():
-                    text = self._dec["cw"].feed(data)
-                    if text:
-                        self._cw_text += text
-                        self._cw_since = time.monotonic()
-                    self._flush_cw()
+                elif mode in (sdr.USB, sdr.LSB):
+                    for msg in self._dec["navtex"].feed(data):
+                        body = " ".join(msg.text.split())
+                        self._say("NAVTEX", freq, f"{msg.summary()} | {body}" if body else msg.summary(),
+                                  again_s=3600.0)
+                    for event in self._dec["fax"].feed(data):
+                        if event[0] == "start":
+                            self._say("FAX", freq, "Weather fax: a chart is starting.", again_s=60.0)
+                        elif event[0] == "done" and len(event[1]):
+                            self._on_report("fax", event[1])
+                            self._say("FAX", freq, f"Weather fax chart received: {len(event[1])} lines.",
+                                      again_s=5.0)
+                    if self._morse():
+                        text = self._dec["cw"].feed(data)
+                        if text:
+                            self._cw_text += text
+                            self._cw_since = time.monotonic()
+                        self._flush_cw()
             except Exception as e:           # a decoder's bug must not end the decoding of everything else
                 self._say("PACKET", freq, f"(decoder error: {e!r})", again_s=300.0)
 

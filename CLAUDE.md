@@ -509,6 +509,43 @@ What a later session must know:
   GPS position, an installer, clock and frequency calibration from WWV, a live view wider
   than 2.4 MHz, unattended satellite passes, a button for Morse decoding.
 
+## Later on 2026-11-23: second round of "keep building"
+
+Built and checked (749 tests before RDS/NAVTEX/fax were joined up; checks 22-31):
+- MAP page (`ui/pages_map.py`, `hertzmes/tracks.py`): APRS, ships, aircraft; `Ctx.air` (the
+  aircraft decoder) is shared by SCAN and MAP. Towns and borders on both maps from Natural
+  Earth (`hertzmes/places.json`, made by a scratch script from three downloaded files).
+- GRID FROM GPS (setting `gps_position`), DECODE MORSE switch, squelch level.
+- SAT > AUTO: unattended pass recording; Meteor passes go to `meteor.picture_from_recording`
+  (helper-written `hertzmes/meteor.py`: format from SatDump and meteor_decode sources; RS
+  without dual basis as SatDump does; tested only against its own encoder).
+- SETUP > SDR > CALIBRATE (`hertzmes/calib.py`): WWV/CHU carrier, tries the other sign if the
+  first correction made it worse. SCAN > WIDE: a 20 MHz sweep around the tuned frequency.
+- The user asked: "For anything that a human would listen to I want noise suppression ...
+  For the computer no noise suppression should be given ... toggled on and off."
+  `hertzmes/denoise.py` (spectral gain with a minimum-statistics noise floor), applied ONLY
+  in `voice._Quieter` on the speaker pipes; setting `noise_reduction` (on), `Ctx.nr_button()`.
+  It removes a steady endless tone too: the stand-in stations in checks are steady tones, so
+  routing checks switch NR off (they say why).
+- DIGI > CW (`ui/panel_cw.py`), as the user described it; `AudioEngine.monitors` and
+  `VoiceLink.monitor()` play the engine's audio on the speaker (HEAR).
+- Notes for each radio (`Preset.notes`), as the user asked.
+- RDS, NAVTEX and weather fax (helper-written `rds.py`, `navtex.py`, `wefax.py`) joined to
+  `decoders.Bank`; the Bank also hears a transceiver's sound card through
+  `Ctx._engine_heard` when the radio is not an SDR. Fax charts are saved to `pictures\`.
+- Committed and pushed at the user's word as 1f33708 (before RDS/NAVTEX/fax were joined).
+
+- Then ("continue with any other improvements"): MORE > PICTURES (`ui/pages_pictures.py`)
+  and MY FREQUENCIES per satellite (setting `sat_custom`, `sat.custom()`, `sat.MINE`).
+
+WAITING FOR THE USER: the Kenwood TM-V71A request (pasted 2026-11-23, written for "FieldDeck";
+it asks for a plan first). The plan was given: a native driver with every command in one
+table, band A receive / band B transmit through the existing Doppler code, band-edge TX
+refusal (144-148, 430-450: the radio is MARS-modified), a pass-engine watchdog, an ID
+reminder, the SAT tick at 2 Hz with the rotator still sent at 1 Hz, a radio panel and event
+log, per-satellite overrides, a pretend TM-V71A. Asked: the LA3QMA command PDF (the FO field
+order is from memory), approval of the 2 Hz tick, and a go-ahead. Do not start before.
+
 ## Nicknames (built 2026-11-22)
 
 The user: "people do not normally remember callsigns very well. I want there to be an

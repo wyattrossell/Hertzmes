@@ -103,6 +103,18 @@ data folder, never your real Hertzmes settings.
 - `29_calibrate.py` drives CALIBRATE with a pretended receiver 4 ppm out, counting the
   correction one way and then the other; about twenty seconds.
 
+- `30_cw.py` drives DIGI > CW with the simulated radio: decoding the simulated station,
+  taking its callsign, a phrase and free text sent (and decoded back from what went out),
+  the contact logged through the check-and-save window, HEAR on a stand-in speaker; about
+  a minute and a half (the simulated band repeats every 33 seconds).
+
+- `31_radio_notes.py` drives the notes for each radio: SETUP > RADIOS, NOTES on the RIG
+  page, the reminder once per connection on the DIGI page; half a minute.
+
+- `32_pictures_and_my_sats.py` drives MORE > PICTURES (made-up fax, Meteor and SSTV
+  pictures in scratch folders) and MY FREQUENCIES in the SAT page's transponder window;
+  about ten seconds.
+
 Since 2026-11-23 the window really is 853x533 in these checks (it used to come up wider
 than asked, because sizes were worked out before the theme was applied). A check that
 passes only at a wider window is a real finding about the 7-inch screen.
