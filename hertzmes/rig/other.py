@@ -27,6 +27,9 @@ class HamlibRig(TransportRig):
         self._ptt_ok = True
         self._smeter_ok = True
         self._split_on = False
+        self._tx_hz = 0
+        #: where this radio may transmit, if the model says (a radio opened up beyond the amateur bands)
+        self.tx_bands = tuple(getattr(model, "tx_bands", ()) or ())
 
     def _cmd(self, line: str, nlines: int = 1) -> list[str]:
         self.t.flush_input()
@@ -72,19 +75,37 @@ class HamlibRig(TransportRig):
         self._cmd(f"M {_HL_NAMES[mode]} 0")
 
     def set_ptt(self, on: bool) -> None:
+        if on:
+            self.check_tx()
         self._cmd(f"T {1 if on else 0}")
 
     tx_tune = True
 
     def set_tx_freq(self, hz: int) -> None:
+        if self.tx_bands and not any(lo < hz < hi for lo, hi in self.tx_bands):
+            raise RigError(f"TRANSMIT FREQUENCY REFUSED: {hz / 1e6:.4f} MHz is outside this radio's amateur bands.")
         if not self._split_on:
             self._cmd("S 1 VFOB")            # split on, transmitting on the other VFO
             self._split_on = True
         self._cmd(f"I {hz}")
+        self._tx_hz = int(hz)
 
     def split_off(self) -> None:
         self._cmd("S 0 VFOA")
         self._split_on = False
+
+    def check_tx(self, method: str = "cat") -> None:
+        """For a model with transmit limits: refuse outside them. All that can be gone by is
+        the frequency rigctld reports (or the transmit frequency this program gave it)."""
+        if not self.tx_bands:
+            return
+        try:
+            hz = self._tx_hz if self._split_on and self._tx_hz else int(float(self._cmd("f")[0]))
+        except (ValueError, IndexError):
+            raise RigError("TRANSMIT REFUSED: rigctld did not say what frequency the radio is on") from None
+        if not any(lo < hz < hi for lo, hi in self.tx_bands):
+            text = " and ".join(f"{lo / 1e6:g}-{hi / 1e6:g}" for lo, hi in self.tx_bands)
+            raise RigError(f"TRANSMIT REFUSED: {hz / 1e6:.4f} MHz is outside {text} MHz.")
 
 
 class ManualRig(Rig):

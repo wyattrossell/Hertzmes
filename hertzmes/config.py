@@ -68,6 +68,9 @@ DEFAULTS: dict[str, Any] = {
     "edge_margin": 16,       # px of dead border kept free of touch targets
     "fullscreen": False,
     "tx_timeout_s": 180,     # PTT watchdog
+    "id_reminder_min": 10,   # remind the operator to give the callsign this often during speech (0 = never)
+    "tmv71_rx_band": "A",    # TM-V71A: the band that receives (the satellite downlink); the other transmits
+    "sat_rate_hz": 2,        # SAT page: how often the pass is worked out and the radio's Doppler corrected
     "secure_enabled": False,  # secured messaging (SECURE page); off until the operator accepts the notice
     "last_preset": "",
     "ptt_latch": False,

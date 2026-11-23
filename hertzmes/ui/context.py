@@ -8,7 +8,8 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from .. import decoders, dxcc, gateway, lotw, sdr, secure, sigstore, timesync, tracker, tracks, wsjtx
+from .. import (decoders, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
+                tracks, wsjtx)
 from ..audio import AudioEngine
 from ..config import Settings
 from ..geo import grid_to_latlon
@@ -49,6 +50,14 @@ class Ctx(QObject):
         self.settings = Settings()
         self.presets = PresetStore()
         self.rig = RigManager(self.settings.get("tx_timeout_s"))
+        # every tuning and PTT event, with the time, in radio_events.log
+        self.events = eventlog.EventLog()
+        self.rig.on_event = self.events.write
+        # a reminder to give the callsign during speech keyed from this program
+        self.ident = idtimer.IdReminder(self.settings.get("id_reminder_min"))
+        self._speech = False
+        self.rig.stateChanged.connect(self._ident_tick)
+        self.rig.connectionChanged.connect(self._rig_setup)
         self.rotor = RotorManager()
         self.log = Logbook()
         self.keystore = KeyStore()
@@ -133,6 +142,26 @@ class Ctx(QObject):
     def info(self, text: str) -> None:
         self.notify.emit(text, "info")
 
+    # ---- the radio: what is set up on connecting, and the callsign reminder --------------
+    def _rig_setup(self, connected: bool, _name: str) -> None:
+        self._speech = False
+        p = self.rig.preset
+        if connected and p is not None and p.model.protocol == "tmv71":
+            # which side of a two-band radio is the receiver (the downlink); the other is the uplink
+            self.rig.do("set_rx_band", 1 if self.settings.get("tmv71_rx_band") == "B" else 0)
+
+    def speech_ptt(self, on: bool) -> None:
+        """Said by the buttons that key the radio for speech (RIG page PTT, SAT page TALK)."""
+        self._speech = bool(on)
+
+    def _ident_tick(self, st) -> None:
+        if self.ident.update(bool(st.ptt) and self._speech, time.monotonic()):
+            call = self.settings.get("callsign")
+            QApplication.beep()
+            self.info("STATION ID: give your callsign" + (f" ({call})" if call else "")
+                      + f" now. It is nearly {self.ident.period / 60:g} minutes since you began transmitting "
+                        "or were last reminded.")
+
     def error(self, text: str) -> None:
         self.notify.emit(text, "error")
 
@@ -142,6 +171,8 @@ class Ctx(QObject):
             self.colors = theme.colors(value)
         elif key == "tx_timeout_s":
             self.rig.tx_timeout_s = value
+        elif key == "id_reminder_min":
+            self.ident.period = max(0.0, float(value or 0)) * 60.0
         elif key == "sdr_quiet":
             self.sdr.demod.nfm.quiet = float(value)
         elif key == "noise_reduction":

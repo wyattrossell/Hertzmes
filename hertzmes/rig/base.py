@@ -29,6 +29,7 @@ class RigState:
     smeter: float | None = None   # S-units; 9.0 = S9, 11.0 = S9+20 dB
     split: bool = False           # radio transmits on its other VFO, not on `freq`
     tx_freq: int = 0              # Hz it will transmit on while in split (0 = the radio did not say)
+    extra: dict | None = None     # more than one VFO's worth, for a radio with a panel of its own (TM-V71A)
 
 
 class RigError(Exception):
@@ -52,6 +53,17 @@ class Rig(ABC):
     receive_only = False
     #: True when set_tx_freq() works: the radio can be given a transmit frequency of its own.
     tx_tune = False
+    #: True for a radio that goes on receiving (on its other band) while it transmits.
+    full_duplex = False
+    #: True when set_tx_tone() works.
+    tone_cat = False
+    #: The tuning steps, Hz, of a radio that can only be put on channels; empty = tunes freely.
+    steps: tuple = ()
+    #: True to stop transmitting as soon as the radio stops answering, without waiting for
+    #: the link to be given up as lost.
+    unkey_on_fault = False
+    #: Set by poll(): why the radio must not be transmitting as it now stands ("" = no reason).
+    tx_fault = ""
 
     @abstractmethod
     def open(self) -> None: ...
@@ -74,6 +86,13 @@ class Rig(ABC):
     def set_line(self, line: str, on: bool) -> None:
         """Drive RTS/DTR on the CAT port (hardware PTT sharing the CAT cable)."""
         raise RigError("this connection has no RTS/DTR lines")
+
+    def check_tx(self, method: str = "cat") -> None:
+        """Called before the radio is keyed by any method: raise RigError to forbid it."""
+
+    def set_tx_tone(self, hz: float) -> None:
+        """The CTCSS tone sent with transmissions (0 = none)."""
+        raise RigError("the tone cannot be set from here on this radio: set it on the radio itself")
 
     def set_tx_freq(self, hz: int) -> None:
         """Transmit on `hz` while still receiving where set_freq() put the radio (split on,

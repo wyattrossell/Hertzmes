@@ -22,6 +22,7 @@ from .yaesu_legacy import READ_FREQ, parse_freq_mode
 
 BAUDS = [38400, 19200, 9600, 4800, 115200, 57600]
 LEGACY_BAUDS = (38400, 9600, 4800)
+TMV71_BAUDS = (57600, 38400, 19200, 9600)        # what the TM-V71A's menu 519 offers
 WINDOW = 0.28
 
 
@@ -109,6 +110,16 @@ def probe_transport(t: Transport, bauds=BAUDS, cancel: Callable[[], bool] = lamb
                 if re.search(rb"VN[0-9A-Za-z_.]+;", t.read_window(WINDOW)):
                     proto, mid, label = "qrplabs", "qrplabs-qmx", "QRP Labs QMX / QDX"
             return (proto, baud, mid, label, 0)
+        if baud in TMV71_BAUDS:
+            # Kenwood's FM dual-banders end their lines with a carriage return, not ";". The
+            # first one closes whatever the radio has been sent so far; ID only reads.
+            t.flush_input()
+            t.write(b"\rID\r")
+            m = re.search(rb"ID (TM-V71|TM-D710)", t.read_window(WINDOW))
+            if m:
+                found = models.by_id_code(m.group(1).decode())
+                if found and found.protocol == "tmv71":
+                    return ("tmv71", baud, found.id, found.label, 0)
         t.flush_input()
         t.write(PRE + bytes([0x00, CTRL, 0x19, 0x00]) + END)
         for to, frm, payload in frames(t.read_window(WINDOW)):

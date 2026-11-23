@@ -53,8 +53,8 @@ are 56 pixels high.
 ## Radios
 
 Native drivers: Icom CI-V, Yaesu "new CAT" (FT-991A/891/710, FTDX series), Yaesu
-FT-817/818/857/897, Kenwood, Elecraft, QRP Labs QMX/QDX, Xiegu X6100. Anything else works
-through Hamlib `rigctld`. `devtools/cat_check.py` checks CAT on a connected radio without ever
+FT-817/818/857/897, Kenwood, Elecraft, QRP Labs QMX/QDX, Xiegu X6100, Kenwood TM-V71A /
+TM-D710. Anything else works through Hamlib `rigctld`. `devtools/cat_check.py` checks CAT on a connected radio without ever
 keying it.
 The built-in SIMULATOR preset exercises every screen with no radio attached.
 
@@ -132,6 +132,82 @@ out and to look at the radio. Receive audio arrives (very quiet on a
 dummy load; nothing was there to decode). The S-meter is shown on Icom's scale, which has
 not been compared with the radio's own meter.
 
+### Kenwood TM-V71A (and TM-D710)
+
+The two-band FM mobile, which receives on one band while it transmits on the other. Its PC
+socket goes to a Digirig's serial side and its DATA socket to the Digirig's sound card.
+SETUP > RADIOS, maker Kenwood, model TM-V71A: the Digirig's COM port, 57600 baud (it has to
+match the radio's menu 519; AUTO-DETECT tries 57600, 38400, 19200 and 9600 with a question
+that only reads), the Digirig's two sound devices, and the PTT method.
+
+**Not yet tried on the radio.** The driver is written from LA3QMA's command reference
+(github.com/LA3QMA/TM-V71_TM-D710-Kenwood, revision 11) and from Hamlib's driver for the
+same radios, and is tested against a pretend TM-V71A (`hertzmes/rig/tmv71_sim.py`). Every
+command sent to the radio is written out in the first section of
+`hertzmes/rig/kenwood_tmv71.py` and nowhere else, so the wording can be checked and put
+right in one place. Neither source says what the radio answers to TX and RX, so any answer
+beginning with those letters is accepted.
+
+**The radio has no command that reads its S-meter.** All it will say is whether each band's
+squelch is open, so the panel shows BUSY or quiet for each band, not a meter.
+
+**The panel.** While this radio is connected the RIG page shows, in place of the HF bands
+and modes: both bands (frequency, mode, BUSY or quiet, tone, repeater shift, and which one
+transmits); tap a band to type its frequency. Below them: MAIN (which band is the main
+receiver, and so the satellite downlink; the other is the uplink), TX (which band
+transmits), PWR (HIGH, MEDIUM, LOW for the band that transmits), PTT (MIC or DATA, below),
+DUAL / ONE BAND, EVENTS and STOP TX.
+
+**Two ways to key it.** PTT: MIC sends the radio the TX command, and it transmits its own
+microphone. PTT: DATA keys the DATA socket with the Digirig's RTS line, and the radio
+transmits the computer's sound (digital modes, or TALK through the computer). The radio
+then transmits on its DATA BAND (menu 517), which no command reads: set that on the radio.
+
+**Where it will transmit.** A radio opened up for MARS / CAP transmits well outside the
+amateur bands, so the program refuses: it will not key the radio, and will not set a
+transmit frequency, unless the frequency is inside 144-148 or 430-450 MHz (the band edges
+themselves are refused too). The radio is asked afresh where it is each time, a repeater
+shift is taken into account, and when keying through the DATA socket both bands have to be
+inside, because the program cannot tell which of them will transmit. If the radio's knob
+is turned out of band during a transmission, the transmission is stopped. Receiving is
+allowed wherever the radio tunes; the panel marks such a band NO TX HERE.
+
+**Stopping.** STOP TX unkeys by every means at once (the RX command and the keying lines),
+whatever the program believes the radio is doing. PTT is released when the radio is
+disconnected, when the program closes, when the radio stops answering (at the second
+unanswered look, about half a second), after the TX watchdog's time, and, while a satellite
+pass is being worked, if the SAT page's update stops for three seconds. Connecting always
+sends RX first, in case an earlier crash left the radio keyed.
+
+**Satellites.** DOPPLER > RIG on the SAT page puts the downlink on the MAIN band and the
+uplink on the other, moves PTT to the uplink band, switches off any repeater shift there,
+sets the uplink tone from the transponder on file (or none), and makes sure both bands are
+on. Both frequencies are worked out from the range rate twice a second (setting
+`sat_rate_hz`), each for its own frequency, rounded to the tuning step chosen in the
+transponder window (5 or 6.25 kHz on this radio), and sent only when they have moved a
+whole step. The uplink is kept right while you are not transmitting; while you are, the
+downlink goes on being followed and the uplink is left alone until you unkey. Switching
+DOPPLER off puts PTT back on the MAIN band. The rotator is still sent its bearing once a
+second, exactly as before.
+
+**Records and reminders.** Every tuning and PTT event, for any radio, is written with the
+time (UTC) to `radio_events.log` in the data folder (EVENTS on the panel shows the latest).
+During speech keyed from the program (the RIG page's PTT, the SAT page's TALK) a message
+and a beep remind you to give your callsign a minute before each ten minutes is up
+(setting `id_reminder_min`; 0 switches it off). Digital modes send the callsign themselves
+and are not counted.
+
+**Through Hamlib instead.** Model "TM-V71A via Hamlib" talks to `rigctld -m 2034` like any
+Hamlib radio. It has no band panel, and it can judge the transmit frequency only by what
+rigctld reports, so the out-of-band refusal is weaker there. The native driver is the one
+to use.
+
+**To check on the first trial with the radio** (into a dummy load): that it identifies and
+both bands read; what it answers to TX and RX; whether it takes a frequency on a band the
+side is not already on, or wants the band chosen on the radio first; whether the receive
+band can be retuned during a transmission; that the tone number sent gives the tone asked
+for; and which power level the radio calls MEDIUM.
+
 ## Layout
 
     hertzmes/rig/      CAT drivers, auto-detect, presets, connection manager
@@ -204,6 +280,9 @@ goes down by the same proportion, and the other way once it has passed.
   yourself. Linear transponders are tuned to the middle of their passband. All of this is
   tested against the simulator and by the bytes sent: no radio with a satellite band has
   been connected yet.
+- A two-band FM radio (Kenwood TM-V71A): the downlink goes on one band and the uplink, with
+  its tone, on the other, both to the radio's tuning step, and the downlink is followed
+  during a transmission as well. See "Kenwood TM-V71A" under Radios.
 - A radio tuned by hand: the button reads DIAL PROMPTS. The two frequencies are shown to
   the radio's tuning step (5 kHz unless changed), and each time the radio has to be moved
   a message says so, with a beep. The transponder window lists the whole next pass

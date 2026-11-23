@@ -115,6 +115,11 @@ data folder, never your real Hertzmes settings.
   pictures in scratch folders) and MY FREQUENCIES in the SAT page's transponder window;
   about ten seconds.
 
+- `33_tmv71.py` drives the Kenwood TM-V71A against the pretend radio (a preset whose port
+  is `SIM` connects to `hertzmes/rig/tmv71_sim.py`): the panel on the RIG page, keying
+  refused out of band, a pass on both bands from the SAT page, the pass watchdog, the
+  callsign reminder, the event log; about forty seconds, real time (run it alone).
+
 Since 2026-11-23 the window really is 853x533 in these checks (it used to come up wider
 than asked, because sizes were worked out before the theme was applied). A check that
 passes only at a wider window is a real finding about the 7-inch screen.

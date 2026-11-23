@@ -6,6 +6,7 @@ protocol:
   yaesu_legacy  Yaesu 5-byte binary (FT-817/818/857/897)
   kenwood       Kenwood ASCII
   elecraft      Elecraft (Kenwood-style ASCII)
+  tmv71         Kenwood TM-V71A / TM-D710 (two bands, CR-ended lines; kenwood_tmv71.py)
   hamlib        Anything else, via a running Hamlib rigctld
   manual        No computer control: sound and an RTS/DTR keying line only
   sim           Built-in simulator (no hardware)
@@ -28,6 +29,7 @@ class RadioModel:
     data_mode: bool = True    # has a separate DATA flag/mode over CAT
     cat_ptt: bool = True
     coverage: str = "HF"
+    tx_bands: tuple = ()      # (low, high) Hz pairs: keying anywhere else is refused by the program
 
     @property
     def label(self) -> str:
@@ -101,6 +103,16 @@ MODELS: list[RadioModel] = [
     _kenwood("TS-990S", "022", 115200, data_mode=True),
     _kenwood("TS-2000", "019", 9600, coverage="HF/VHF/UHF"),
     _kenwood("TS-480", "020", 9600),
+    # ---- Kenwood FM dual-banders (their own command set; full duplex across the two bands) ----
+    RadioModel("kenwood-tmv71a", "Kenwood", "TM-V71A", "tmv71", 57600, id_code="TM-V71", data_mode=False,
+               coverage="2m/70cm"),
+    RadioModel("kenwood-tmd710", "Kenwood", "TM-D710 / D710G", "tmv71", 57600, id_code="TM-D710",
+               data_mode=False, coverage="2m/70cm"),
+    # the same radio through Hamlib instead (rigctld -m 2034): no band panel, and the program can
+    # only judge the transmit frequency by what rigctld reports
+    RadioModel("kenwood-tmv71a-hamlib", "Kenwood", "TM-V71A via Hamlib (rigctld -m 2034)", "hamlib", 0,
+               data_mode=False, coverage="2m/70cm",
+               tx_bands=((144_000_000, 148_000_000), (430_000_000, 450_000_000))),
     # ---- Elecraft ----
     RadioModel("elecraft-k3", "Elecraft", "K3/K3S", "elecraft", 38400, id_code="017"),
     RadioModel("elecraft-kx3", "Elecraft", "KX3", "elecraft", 38400, id_code="017"),

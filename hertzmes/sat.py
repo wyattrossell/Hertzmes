@@ -175,6 +175,18 @@ def dial(hz: float, step: int) -> int:
     return int(round(hz / step)) * step
 
 
+def retune(sent: tuple, rx: int, tx: int, slack: int, may_move_tx: bool = True) -> tuple:
+    """What, if anything, to send a computer-tuned radio now, so that it is not sent the same
+    thing over and over. `sent` is (receive, transmit) as last given to it (None = never);
+    `rx` and `tx` are where it should be; a frequency is sent only when it has moved by
+    `slack` Hz or more. Returns (receive to send or None, transmit to send or None, the new
+    `sent`)."""
+    last_rx, last_tx = sent
+    new_rx = rx if last_rx is None or abs(rx - last_rx) >= slack else None
+    new_tx = tx if tx and may_move_tx and (last_tx is None or abs(tx - last_tx) >= slack) else None
+    return new_rx, new_tx, (last_rx if new_rx is None else new_rx, last_tx if new_tx is None else new_tx)
+
+
 HAND_TX_BELOW = 160_000_000       # Hz: FM uplinks under this are left alone on a hand-tuned radio
 
 

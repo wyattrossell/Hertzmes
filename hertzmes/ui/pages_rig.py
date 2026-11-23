@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSizePolicy, QVBoxLayou
 
 from ..geo import BANDS, FM_CALLING, band_for
 from ..rig import Mode
+from .panel_tmv71 import TwoBandPanel
 from .widgets import FreqDisplay, SMeter, TouchCombo, button, grid_of, restyle, show_text
 
 MODE_BUTTONS = [Mode.LSB, Mode.USB, Mode.CW, Mode.AM, Mode.FM,
@@ -57,13 +58,24 @@ class RigPage(QWidget):
             self.mode_btns[m] = b
         modes = grid_of(self.mode_btns.values(), len(MODE_BUTTONS))
 
+        # the meter, bands and modes of an ordinary radio; a two-band FM radio (TM-V71A) shows
+        # its own panel in their place while it is connected
+        self.hf_box = QWidget()
+        hf = QVBoxLayout(self.hf_box)
+        hf.setContentsMargins(0, 0, 0, 0)
+        hf.setSpacing(8)
+        hf.addWidget(self.meter)
+        hf.addLayout(bands)
+        hf.addLayout(modes)
+        self.two_band = TwoBandPanel(ctx)
+        self.two_band.hide()
+
         left = QVBoxLayout()
         left.setSpacing(8)
         left.addLayout(top)
         left.addWidget(self.freq, 1)
-        left.addWidget(self.meter)
-        left.addLayout(bands)
-        left.addLayout(modes)
+        left.addWidget(self.hf_box)
+        left.addWidget(self.two_band)
 
         # --- PTT column: under the right thumb when the tablet is held two-handed ---
         self.ptt = button("PTT", "ptt")
@@ -163,6 +175,9 @@ class RigPage(QWidget):
         for b in list(self.band_btns.values()) + list(self.mode_btns.values()) + [self.ptt]:
             b.setEnabled(connected)
         p = self.ctx.rig.preset if connected else None
+        two = p is not None and p.model.protocol == "tmv71"
+        self.hf_box.setVisible(not two)
+        self.two_band.setVisible(two)
         if p is not None and p.model.protocol == "manual":
             # a radio tuned by hand does FM only, and perhaps only some bands
             bands = p.model.bands
@@ -179,6 +194,8 @@ class RigPage(QWidget):
     def _state(self, st):
         self.freq.set_freq(st.freq)
         self.meter.set_value(st.smeter, st.ptt)
+        if st.extra:
+            self.two_band.show_state(st)
         band = band_for(st.freq)
         for name, b in self.band_btns.items():
             b.setChecked(name == band)
@@ -222,6 +239,7 @@ class RigPage(QWidget):
         """With VOICE on, the computer's microphone goes to the radio for this button's
         transmissions only: never for one keyed by a digital mode or the mail gateway."""
         self._mic_on, self._mic_keyed = on, False
+        self.ctx.speech_ptt(on)
         self.ctx.voice.talk(on)
 
     def _voice_clicked(self):

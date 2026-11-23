@@ -620,12 +620,29 @@ class SatPage(QWidget):
         ctx.voice.runningChanged.connect(self._voice)
         ctx.rig.connectionChanged.connect(self._rig_changed)
         ctx.rig.stateChanged.connect(self._rig_state)
+        # one update drives everything. It runs a few times a second for the radio (the Doppler
+        # shift moves fastest at closest approach); the rotator and AUTO are still seen to once a
+        # second, exactly as before, on every `rate`th update.
+        self._ticks = 0
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self._tick)
-        self.timer.start(1000)
+        self.timer.timeout.connect(self._timed)
+        self.timer.start(1000 // self._rate())
         self._fill()
 
+    def _rate(self) -> int:
+        """Updates a second."""
+        try:
+            return max(1, min(5, int(self.ctx.settings.get("sat_rate_hz") or 2)))
+        except (TypeError, ValueError):
+            return 2
+
+    def _timed(self) -> None:
+        self._ticks += 1
+        self._tick(slow=self._ticks % self._rate() == 0)
+
     def _setting(self, key):
+        if key == "sat_rate_hz":
+            self.timer.start(1000 // self._rate())
         if key == "theme":
             self.view.set_colors(self.ctx.colors)
         elif key == "grid":
@@ -761,6 +778,12 @@ class SatPage(QWidget):
         """The tuning step of a radio tuned by hand."""
         return max(100, int(self.ctx.settings.get("sat_step") or 5000))
 
+    def _cat_step(self) -> int:
+        """The step used for a radio the computer tunes but only onto channels (TM-V71A): the
+        one chosen in the transponder window if the radio has it, else its finest."""
+        steps = self.ctx.rig.steps
+        return self._step() if self._step() in steps else steps[0]
+
     def _rig_changed(self, connected, _name) -> None:
         self.doppler_btn.setText(DOPPLER_MANUAL if self._manual() else DOPPLER_CAT)
         self._sent, self._split_set = (None, None), False
@@ -771,10 +794,12 @@ class SatPage(QWidget):
     def _doppler_toggled(self, on):
         rig = self.ctx.rig
         if not on:
+            rig.pass_done()
             if self._split_set and rig.connected:
                 rig.split_off()                  # give the radio back the way an HF operator expects it
             self._sent, self._split_set = (None, None), False
             return
+        rig.pass_alive()                         # from here on, transmitting depends on this page's updates
         if not self.current or self.tp is None:
             self.ctx.error("No frequencies on file for this satellite.")
             self.doppler_btn.setChecked(False)
@@ -788,6 +813,8 @@ class SatPage(QWidget):
         else:
             self._sent = (None, None)
             rig.set_mode(Mode(self.tp.mode))
+            if self.tp.up and rig.tone_cat:
+                rig.do("set_tx_tone", float(self.tp.tone or 0.0))     # the uplink tone, or none
             if self.tp.up and not rig.tx_tune and not rig.receive_only:
                 self.ctx.info("Receive is tuned for you. This radio type cannot be given the uplink "
                               "from here: set TRANSMIT ON on the radio yourself.")
@@ -809,7 +836,8 @@ class SatPage(QWidget):
                 self.ctx.info(f"DIAL NOW: transmit {tx / 1e6:.4f} MHz (the SDR receiver is following the downlink)")
             self._sent = (last_rx, tx)
             return
-        if rig.state.ptt:
+        keyed = bool(rig.state.ptt)
+        if keyed and not rig.full_duplex:
             return                               # never retune in the middle of a transmission
         if self._manual():
             if (rx, tx) != self._sent:
@@ -823,14 +851,14 @@ class SatPage(QWidget):
                               + (f", transmit {tx / 1e6:.4f}" if tx else "") + " MHz")
             return
         slack = 250 if self.tp.mode == "FM" else 20        # Hz the radio may be off before it is moved
-        last_rx, last_tx = self._sent
-        if last_rx is None or abs(rx - last_rx) >= slack:
-            rig.set_freq(rx)
-            last_rx = rx
-        if tx and rig.tx_tune and (last_tx is None or abs(tx - last_tx) >= slack):
-            rig.set_tx_freq(tx)
-            last_tx, self._split_set = tx, True
-        self._sent = (last_rx, last_tx)
+        # a two-band radio goes on following the downlink while it transmits; the transmitter
+        # itself is never moved while keyed, on any radio
+        new_rx, new_tx, self._sent = sat.retune(self._sent, rx, tx, slack, rig.tx_tune and not keyed)
+        if new_rx is not None:
+            rig.set_freq(new_rx)
+        if new_tx is not None:
+            rig.set_tx_freq(new_tx)
+            self._split_set = True
 
     # ---- unattended passes -------------------------------------------------------------------
     def _auto_toggled(self, on: bool) -> None:
@@ -919,6 +947,7 @@ class SatPage(QWidget):
         if on == self._talking or (on and not self.ctx.voice.running):
             return
         self._talking, self._keyed = on, False
+        self.ctx.speech_ptt(on)
         self.ctx.voice.talk(on)
         if self.ctx.rig.connected:
             self.ctx.rig.set_ptt(on)             # through the rig manager, so the TX watchdog applies
@@ -930,7 +959,9 @@ class SatPage(QWidget):
         self._talk(False)                        # never leave the radio keyed behind another page
         super().hideEvent(e)
 
-    def _tick(self):
+    def _tick(self, slow: bool = True):
+        """One update. `slow` is False on the extra updates between seconds, which are for the
+        radio only: the rotator and AUTO are left exactly as they were."""
         obs = self.ctx.observer()
         if not self.current or not obs or not self.isVisible() and not (
                 self.track_btn.isChecked() or self.doppler_btn.isChecked() or self.auto_btn.isChecked()):
@@ -943,9 +974,15 @@ class SatPage(QWidget):
         self.vals["az"].setText(f"{lk.az:05.1f}°")
         self.vals["el"].setText(f"{lk.el:+05.1f}°")
         self.passes_cap.setText(f"NEXT PASSES (UTC)   RANGE {lk.range_km:,.0f} km")
+        if self.doppler_btn.isChecked():
+            self.ctx.rig.pass_alive()            # the pass is being worked out: the radio may stay keyed
         tp = self.tp
         if tp:
-            if self._manual():
+            if self.ctx.rig.connected and self.ctx.rig.steps:
+                # tuned by the computer, but only onto channels: both ways to the nearest step
+                tn, step = sat.tuning(tp, lk.range_rate), self._cat_step()
+                rx, tx = sat.dial(tn.rx, step), sat.dial(tn.tx, step) if tn.tx else 0
+            elif self._manual():
                 rx, tx = sat.hand_tuning(tp, lk.range_rate, self._step())
                 if self.ctx.sdr_rx():            # the SDR does the receiving, and is tuned exactly
                     rx = sat.dial(sat.tuning(tp, lk.range_rate).rx, 10)
@@ -960,6 +997,8 @@ class SatPage(QWidget):
         if self.ctx.rotor.connected:
             self.view.heading = (self.ctx.rotor.az, self.ctx.rotor.el)
         self.view.update()
+        if not slow:
+            return
         if self.auto_btn.isChecked():
             self._auto_step(lk)
         tracking = self.track_btn.isChecked() and self.ctx.rotor.connected and lk.el > 0

@@ -11,6 +11,7 @@ from . import models
 from .ascii_cat import KenwoodRig, YaesuRig
 from .base import Rig, RigError
 from .icom import IcomRig, XieguRig
+from .kenwood_tmv71 import TmV71Rig
 from .other import HamlibRig, ManualRig, SdrRig, SimRig
 from .transport import SerialTransport, TcpTransport, parse_hostport
 from .yaesu_legacy import YaesuLegacyRig
@@ -124,6 +125,10 @@ def build_rig(preset: Preset) -> Rig:
     if proto == "hamlib":
         host, port = parse_hostport(preset.host, 4532)
         return HamlibRig(lambda: TcpTransport(host, port), model)
+    if proto == "tmv71" and preset.port.strip().upper() == "SIM":
+        from . import tmv71_sim              # the pretend radio (tests and screen checks)
+
+        return TmV71Rig(lambda: tmv71_sim.shared_port(preset.baud or model.baud), model)
     port = resolve_port(preset)
     if proto == "manual":
         # the port is only a keying line; with PTT on a port of its own, or none (VOX), no
@@ -150,6 +155,8 @@ def build_rig(preset: Preset) -> Rig:
         return YaesuRig(lambda: SerialTransport(port, baud), model)
     if proto in ("kenwood", "elecraft", "qrplabs"):
         return KenwoodRig(lambda: SerialTransport(port, baud), model)
+    if proto == "tmv71":
+        return TmV71Rig(lambda: SerialTransport(port, baud), model)
     if proto == "yaesu_legacy":
         return YaesuLegacyRig(lambda: SerialTransport(port, baud, stopbits=2), model)
     raise RigError(f"unsupported protocol {proto}")
