@@ -132,11 +132,31 @@ assert sp.mode_btns["NFM"].isChecked() and ctx.sdr.mode == "NFM" and sp.wf.marke
 win.grab().save(os.path.join(out, "scan_live.png"))
 assert len(open(hack_log).read().splitlines()) == starts      # tuned inside what it already delivers
 
+# NR: on by default; the stand-in station is one endless steady tone, which noise reduction counts as a
+# whistle and takes out of what is HEARD, while the decoders go on getting it as it came
+assert sp.nr_btn.isChecked() and ctx.voice.denoise and sp.nr_btn.height() >= 44
+inside(sp.nr_btn, "NR")
 sp.listen_btn.click()                                # heard on the laptop's speaker; nothing to talk into
 until(lambda: ctx.voice.running and ctx.sdr.squelch_open, 6, "listening")
 assert [(s.kind, s.device) for s in fake.streams if not s.closed] == [("out", 1)], "more than the speaker was opened"
+raw = []
+ctx.sdr.passive.append(raw.append)                   # beside the speaker, as a decoder listens
+pump(3.0)                                            # long enough for it to learn the background
+fake.pull(1, 48_000)
+pump(0.6)
+quiet = np.abs(np.concatenate([fake.pull(1, 4800) for _ in range(4)])).max()
+raw_peak = np.abs(np.concatenate(raw)[-12_000:]).max()
+assert raw_peak > 0.1, "the decoders' audio was changed"
+ctx.sdr.passive.remove(raw.append)
+sp.nr_btn.click()                                    # off: the speaker hears it as it came
+assert not ctx.voice.denoise and not ctx.settings.get("noise_reduction")
+assert not win.rig_page.nr_btn.isChecked(), "the NR switches on the other pages did not follow"
+fake.pull(1, 48_000)
 pump(0.8)
-assert np.abs(np.concatenate([fake.pull(1, 4800) for _ in range(4)])).max() > 0.1, "nothing reached the speaker"
+loud = np.abs(np.concatenate([fake.pull(1, 4800) for _ in range(4)])).max()
+print(f"speaker peak with NR on {quiet:.3f}, off {loud:.3f}; the decoders' audio {raw_peak:.3f}", flush=True)
+assert loud > 0.1, "nothing reached the speaker"
+assert quiet < loud / 4, "noise reduction did not turn the steady whistle down"
 assert sp.listen_btn.isChecked()
 
 # the listening modes; broadcast FM stays chosen although the radio only knows "FM"
@@ -193,6 +213,19 @@ sp.listen_btn.click()
 until(lambda: not ctx.voice.running, 2, "listening off")
 lines = open(hack_log).read().splitlines()
 assert all(" -t" not in ln and "-a 1" not in ln and "-x" not in ln for ln in lines), lines
+
+# WIDE: twenty megahertz swept around wherever the receiver was tuned
+ctx.rig.set_freq(148_000_000)
+until(lambda: ctx.rig.state.freq == 148_000_000, 2, "tuned to 148 MHz")
+assert sp.where.select_data("wide")
+sp.where.activated.emit(sp.where.currentIndex())
+until(lambda: sp.sweep.running and not ctx.sdr.running, 5, "the wide sweep started")
+mid = round(ctx.rig.state.freq / 1e6)
+assert (sp.sweep.lo, sp.sweep.hi) == (mid - 10, mid + 10), (sp.sweep.lo, sp.sweep.hi, ctx.rig.state.freq)
+until(lambda: near(146_520_000, 20_000) and near(150_100_000, 60_000), 12, "the wide sweep found the signals")
+assert sp.where.select_data("live")
+sp.where.activated.emit(sp.where.currentIndex())
+until(lambda: not sp.sweep.running and ctx.sdr.connected, 8, "live again")
 
 # STOP, and leaving the page, let go of the receiver
 sp.run_btn.click()

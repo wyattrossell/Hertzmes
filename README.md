@@ -157,6 +157,9 @@ not been compared with the radio's own meter.
     hertzmes/adsb.py   aircraft position reports (Mode S extended squitter)
     hertzmes/cw.py     Morse, both ways
     hertzmes/df.py     direction finding with a rotator
+    hertzmes/tracks.py    everything heard that says where it is, for the MAP page
+    hertzmes/mapdata.py   towns and borders for the maps (places.json, Natural Earth)
+    hertzmes/calib.py     a receiver's frequency error, from a time station's carrier
     hertzmes/rotor.py  rotator drivers
     hertzmes/openrotator.py      Open Rotator: links, status, tools, firmware check
     hertzmes/openrotator_sim.py  pretend Open Rotator controller
@@ -228,6 +231,23 @@ waiting for. Message text goes through the armed protection like every other mod
 of it is transmitted through the rig manager, so the TX watchdog applies. Written from the
 AX.25 and APRS specifications and tested in the simulator: nothing has been sent on the air.
 
+## MAP: everything that says where it is
+
+MORE > MAP shows, on one map, every APRS station and object heard (by an FM radio on
+DIGI > PKT, or by the SDR), every ship (AIS) and every aircraft (ADS-B), each with a short
+trail of where it has been, and this station. The list beside it is nearest first; tap a
+line or a mark for its details, distance and bearing. APRS / SHIPS / PLANES choose what is
+shown; ALL zooms to fit everything; HOME goes to this station. LISTEN 1090 puts a HackRF
+on 1090 MHz for aircraft while the page is open (and lets it go when you leave). Aircraft
+are forgotten five minutes after they were last heard, ships after an hour, APRS stations
+after three hours.
+
+The maps (MAP and GRID) carry town names, country borders and state and province borders
+from Natural Earth (public domain, naturalearthdata.com), stored in the program
+(`hertzmes/places.json`, 0.7 MB, 7,342 towns): more towns appear as you zoom in, and none
+of it needs the internet. There are no roads: Natural Earth's road file is 15 MB and too
+coarse to be useful close in.
+
 ## SCAN: finding, naming and hearing signals with an SDR alone
 
 An SDR does not need a transceiver beside it. SETUP > RADIOS, maker SDR, gives a preset
@@ -256,6 +276,9 @@ and the SCAN page is made for it. None of this uses the internet.
 - A HackRF hears its own 10 MHz clock on every multiple of 10 MHz (150.000, 160.000,
   440.000...). Narrow signals there are listed as "HackRF's own clock?".
 
+**WIDE** (HackRF only) sweeps 20 MHz centred on wherever the receiver was tuned: wider
+than LIVE's 2.4 MHz, at the cost of not listening meanwhile.
+
 **What the page keeps.** The box above the list chooses what the list holds:
 
 - SIGNALS FOUND: what stands out now.
@@ -282,8 +305,8 @@ DECODED and is appended to `decoded.log`:
   states and how many areas, and for how long. An alert also comes up as a red banner on
   whatever page is showing. County names are not known to the program, only their numbers.
 - Ship positions (AIS) while tuned to 161.975 or 162.025 MHz in narrow FM.
-- Morse, in USB or LSB, if `decode_morse` is switched on in `settings.json` (it is off
-  because it prints nonsense on speech; there is no button for it yet).
+- Morse, in USB or LSB, when DECODE MORSE is switched on in SETUP > SDR (it is off because
+  it prints nonsense on speech).
 - AIRCRAFT, at the top of the SCAN page: a HackRF by itself on 1090 MHz, decoding ADS-B
   into a table of the aircraft in range (callsign, height, speed, heading, position, and
   distance and bearing from your grid). At the HackRF's two million samples a second a
@@ -342,6 +365,27 @@ signals a megahertz or two away are filtered less well than they could be.
 `hertzmes/sdr.py` is written from rtl_tcp's protocol and hackrf_transfer's options and is
 tested against stand-ins (`tests/rtl_server.py`, `tests/fake_hackrf.py`): neither a real
 dongle nor a real HackRF has been received through it yet.
+
+## Calibrating the SDR off the air
+
+SETUP > SDR > CALIBRATE tunes the SDR receiver to a time station (WWV and WWVH on 2.5, 5,
+10, 15 and 20 MHz, CHU on 3.33, 7.85 and 14.67 MHz), whose carrier is as exact as an atomic
+clock makes it, measures where the receiver hears it (to a fraction of a hertz), sets the
+correction in parts per million, and listens again to make sure it helped. Receivers
+differ in which way they count that correction, so if the first try made things worse it
+tries the other way. It needs an antenna that hears the station. Tested with a pretended
+receiver 4 ppm out, both ways round.
+
+## Unattended satellite passes (SAT > AUTO)
+
+With an SDR receiver connected as the radio, AUTO waits for the chosen satellite to rise,
+then switches on Doppler following (and ROTOR TRACK, if a rotator is connected), records
+everything the receiver delivers until the satellite sets, and stops. Other pages can be
+used meanwhile. The recording is listed under SCAN > RECORDINGS. For a Meteor weather
+satellite (WEATHER PICTURES on the transponder button: UPDATE ELEMENTS now also fetches
+CelesTrak's weather satellites) the receiver is set wide and centred, and after the pass
+the recording is handed to the picture decoder; the picture is saved beside the recording
+as a PNG. A pass can take 20 minutes and about 2 MB a second of disk.
 
 ## Rotators
 

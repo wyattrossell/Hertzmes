@@ -16,6 +16,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from . import audio
+from .denoise import Denoiser
 
 FS = 48000
 MAX_BUFFER = int(0.25 * FS)       # two sound cards never run at quite the same rate: drop, do not lag
@@ -25,10 +26,29 @@ class VoiceError(Exception):
     pass
 
 
-class _Pipe:
-    """Samples from one device to another, passed only while `gate` is set."""
+class _Quieter:
+    """Noise suppression for a pipe that ends at the speaker, switched by its link's `denoise`
+    (read on every block, so the switch takes effect at once)."""
 
-    def __init__(self, sd, src: int, dst: int):
+    def __init__(self, link, rate: int):
+        self._link, self._rate = link, rate
+        self._d: Denoiser | None = None
+
+    def __call__(self, block: np.ndarray) -> np.ndarray:
+        if self._link is None or not self._link.denoise:
+            self._d = None                     # off: the audio as it came; on again: start afresh
+            return block
+        if self._d is None:
+            self._d = Denoiser(self._rate)
+        return self._d.process(block)
+
+
+class _Pipe:
+    """Samples from one device to another, passed only while `gate` is set. `link` is given
+    for a pipe to the speaker only: its noise suppression switch then applies."""
+
+    def __init__(self, sd, src: int, dst: int, link=None):
+        self._quiet = _Quieter(link, FS)
         self.gate = False
         self.peak = 0.0
         self._q: collections.deque = collections.deque()
@@ -61,6 +81,7 @@ class _Pipe:
             return
         block = indata[:, 0].copy()
         self.peak = max(self.peak, float(np.max(np.abs(block))) if len(block) else 0.0)
+        block = self._quiet(block)
         with self._lock:
             self._q.append(block)
             self._have += len(block)
@@ -87,7 +108,8 @@ class _Pipe:
 class _SdrPipe:
     """The SDR receiver's 12 kHz audio to the computer's speaker, silent while its squelch is shut."""
 
-    def __init__(self, sd, receiver, dst: int, squelch: bool):
+    def __init__(self, sd, receiver, dst: int, squelch: bool, link=None):
+        self._quiet = _Quieter(link, 12000)
         self.gate = False
         self.peak = 0.0
         self.squelch = squelch
@@ -117,6 +139,7 @@ class _SdrPipe:
         if not self.gate or (self.squelch and not self._rx.squelch_open):
             self._up[:] = 0.0
             return
+        block = self._quiet(block)
         up = np.zeros(len(block) * audio.RATIO)
         up[::audio.RATIO] = block
         buf = np.concatenate([self._up, up])
@@ -131,6 +154,22 @@ class _SdrPipe:
     _give = _Pipe._give
 
 
+class _EngineTap:
+    """The sound-card engine's receive audio, looked at the way a speaker pipe looks at a receiver."""
+
+    squelch_open = True
+
+    def __init__(self, engine):
+        self._engine = engine
+
+    def add_sink(self, fn) -> None:
+        self._engine.monitors.append(fn)
+
+    def remove_sink(self, fn) -> None:
+        if fn in self._engine.monitors:
+            self._engine.monitors.remove(fn)
+
+
 class VoiceLink(QObject):
     runningChanged = Signal(bool)
     error = Signal(str)
@@ -141,6 +180,10 @@ class VoiceLink(QObject):
         self.sdr = None                        # sdr.Receiver, for presets that receive through the SDR
         self.squelch = True                    # SDR receive: silence instead of noise between signals
         self.duplex = False                    # SDR receive: go on listening while talking (headphones!)
+        # static and hiss taken out of what reaches the SPEAKER only; nothing the computer decodes
+        # is touched, and the microphone's way to the radio is not either
+        self.denoise = True
+        self._monitor = None                   # the sound-card engine's audio, also on the speaker
         self.running = False
         self.talking = False
         self._listen = None
@@ -156,7 +199,7 @@ class VoiceLink(QObject):
                 if self.sdr is None:
                     raise VoiceError("No SDR receiver is set up.")
                 sd = self._sd or audio._sd()
-                self._listen = _SdrPipe(sd, self.sdr, audio._find_device(sd, speaker, False), self.squelch)
+                self._listen = _SdrPipe(sd, self.sdr, audio._find_device(sd, speaker, False), self.squelch, self)
                 self._listen.gate = True
                 self._listen.start()
                 self.running = True
@@ -179,8 +222,8 @@ class VoiceLink(QObject):
                 raise VoiceError("Windows is using the radio's sound device as the computer's own "
                                  "microphone or speaker. Make the laptop's microphone and speaker the "
                                  "default devices in the Windows sound settings.")
-            self._listen = (_SdrPipe(sd, self.sdr, s_out, self.squelch) if from_sdr
-                            else _Pipe(sd, r_in, s_out))
+            self._listen = (_SdrPipe(sd, self.sdr, s_out, self.squelch, self) if from_sdr
+                            else _Pipe(sd, r_in, s_out, self))
             self._talk = _Pipe(sd, m_in, r_out)
             self._listen.gate = True
             self._listen.start()
@@ -192,6 +235,34 @@ class VoiceLink(QObject):
         self.running = True
         self.runningChanged.emit(True)
         return True
+
+    def monitor(self, engine, on: bool, radio_out: str = "", speaker: str = "") -> bool:
+        """Also play what the sound-card engine receives on the computer's speaker (noise reduction
+        applies there, never to what the engine hands its decoders). Returns False and says why if
+        it cannot be done."""
+        if self._monitor is not None:
+            self._monitor.close()
+            self._monitor = None
+        if not on:
+            return True
+        try:
+            sd = self._sd or audio._sd()
+            s_out = audio._find_device(sd, speaker, False)
+            if radio_out and s_out == audio._find_device(sd, radio_out, False):
+                raise VoiceError("Windows is using the radio's sound device as the computer's own speaker. "
+                                 "Make the laptop's speaker the default device in the Windows sound settings.")
+            pipe = _SdrPipe(sd, _EngineTap(engine), s_out, squelch=False, link=self)
+            pipe.gate = True
+            pipe.start()
+        except Exception as e:
+            self.error.emit(str(e) if isinstance(e, VoiceError) else f"The speaker could not be opened: {e}")
+            return False
+        self._monitor = pipe
+        return True
+
+    @property
+    def monitoring(self) -> bool:
+        return self._monitor is not None
 
     def stop(self) -> None:
         self._close()

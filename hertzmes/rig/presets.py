@@ -32,6 +32,7 @@ class Preset:
     host: str = "127.0.0.1:4532"
     audio_in: str = ""       # sound device carrying receive audio; blank = system default
     audio_out: str = ""      # sound device feeding transmit audio
+    notes: str = ""          # the operator's reminders: settings on the radio itself the computer cannot make
 
     @property
     def model(self) -> models.RadioModel:

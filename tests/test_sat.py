@@ -330,6 +330,7 @@ def fake_sd(monkeypatch):
 
 def test_voice_listens_until_talk_and_only_then_passes_the_microphone(fake_sd):
     link = voice.VoiceLink(sd=fake_sd)
+    link.denoise = False                               # this test is about routing: the sound must pass unchanged
     said = []
     link.error.connect(said.append)
     assert link.start("Radio RX", "Radio TX") and not said and link.running
@@ -360,6 +361,7 @@ def test_voice_listens_until_talk_and_only_then_passes_the_microphone(fake_sd):
 
 def test_voice_does_not_fall_behind(fake_sd):
     link = voice.VoiceLink(sd=fake_sd)
+    link.denoise = False                               # this test is about routing: the sound must pass unchanged
     assert link.start("Radio RX", "Radio TX")
     for i in range(100):                               # a second of audio nobody collected
         fake_sd.push(2, i / 100)

@@ -21,7 +21,7 @@ from ..modem import psk31, rtty
 from .waterfall import Waterfall
 from .widgets import TouchCombo, button, label, restyle, touch_scroll
 
-MODES = ["FT8", "FT4", "JS8", "PSK31", "RTTY", "SSTV", "PKT"]
+MODES = ["FT8", "FT4", "JS8", "CW", "PSK31", "RTTY", "SSTV", "PKT"]
 FIXED_TONE_MODES = ("SSTV", "PKT")          # nothing to tune on the waterfall
 LOW_TONE_MODES = ("FT8", "FT4", "JS8")     # frequency names the lowest tone, not the centre
 SEND_LABEL = {"clear": "SEND", "sign": "SEND SIGNED", "encrypt": "SEND ENCRYPTED"}
@@ -584,6 +584,7 @@ class DigiPage(QWidget):
         self._rows = 0
         self._tx_t0 = 0.0
         self._split_told = -1e9
+        self._reminded = ""                      # the radio whose notes have been shown this connection
 
         self.wf = Waterfall(ctx.colors, ctx.settings.get("theme"))
         self.wf.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -595,13 +596,13 @@ class DigiPage(QWidget):
         ctl.setSpacing(6)
         for m in MODES:
             b = button(m, "seg", checkable=True)
-            b.setFixedWidth(50)                  # seven of them have to fit a 7-inch screen
+            b.setFixedWidth(46)                  # eight of them have to fit a 7-inch screen
             b.clicked.connect(lambda _=False, m=m: self.set_mode(m))
             group.addButton(b)
             self.mode_btns[m] = b
             ctl.addWidget(b)
         self.freq_lbl = label("", "value")
-        self.freq_lbl.setMinimumWidth(92)
+        self.freq_lbl.setMinimumWidth(84)
         ctl.addWidget(self.freq_lbl)
         self.freq_widgets = [self.freq_lbl]      # hidden in modes with fixed tones (SSTV)
         for text, step in (("-", -1), ("+", 1)):
@@ -615,11 +616,12 @@ class DigiPage(QWidget):
         for pct in (5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100):
             self.level.addItem(f"TX {pct}%", pct)
         self.level.select_data(ctx.settings.get("tx_level"))
-        self.level.setFixedWidth(104)
+        self.level.setFixedWidth(96)
         self.level.activated.connect(lambda _: ctx.set("tx_level", self.level.currentData()))
         ctl.addWidget(self.level)
 
         from .panel_js8 import Js8Panel          # imported here: it needs SlotClock from this module
+        from .panel_cw import CwPanel
         from .panel_packet import PacketPanel
         from .panel_sstv import SstvPanel
 
@@ -628,12 +630,14 @@ class DigiPage(QWidget):
         self.js8 = Js8Panel(self)
         self.sstv = SstvPanel(self)
         self.pkt = PacketPanel(self)
+        self.cw = CwPanel(self)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.slot)
         self.stack.addWidget(self.js8)
         self.stack.addWidget(self.kb)
         self.stack.addWidget(self.sstv)
         self.stack.addWidget(self.pkt)
+        self.stack.addWidget(self.cw)
         self.panel = self.slot
 
         self.status = label("", "note")
@@ -648,7 +652,9 @@ class DigiPage(QWidget):
         ctx.audio.spectrum.connect(self._row)
         ctx.audio.txChanged.connect(self._tx_changed)
         ctx.audio.runningChanged.connect(self._audio_state)
-        ctx.rig.connectionChanged.connect(lambda *_: self._sync_audio())
+        # the reminder is given again after the radio has been disconnected (not on the "connected"
+        # message, which can arrive after the page has already shown it)
+        ctx.rig.connectionChanged.connect(lambda on, *_: (on or setattr(self, "_reminded", ""), self._sync_audio()))
         ctx.settingsChanged.connect(self._setting)
         self.set_mode(self.mode)
         self._audio_state(False, "")
@@ -665,6 +671,8 @@ class DigiPage(QWidget):
             return self.sstv
         if mode == "PKT":
             return self.pkt
+        if mode == "CW":
+            return self.cw
         return self.js8 if mode == "JS8" else (self.slot if mode in codec.PROTOCOLS else self.kb)
 
     def _scene(self):
@@ -735,6 +743,9 @@ class DigiPage(QWidget):
         rig, audio = self.ctx.rig, self.ctx.audio
         if rig.connected and rig.preset:
             p = rig.preset
+            if p.notes and self._reminded != p.name:  # the operator's own reminders, once per connection
+                self._reminded = p.name
+                self.ctx.info(f"Before digital modes on {p.name}: {p.notes}")
             sim = p.model.protocol == "sim"
             audio.sink = self._sink
             audio.scene = self._scene() if sim else None

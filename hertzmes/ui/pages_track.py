@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import df, openrotator, sat
+from .. import df, openrotator, sat, sdr, timesync
 from ..rig import Mode
 from .widgets import (PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
                       touch_scroll)
@@ -533,10 +533,19 @@ class SatPage(QWidget):
         self.talk_btn.setEnabled(False)
         self.talk_btn.pressed.connect(lambda: self._talk(True))
         self.talk_btn.released.connect(lambda: self._talk(False))
+        # an unattended pass: tracking and Doppler switched on as it rises, the SDR's samples recorded,
+        # and a picture made from them afterwards where the satellite sends one
+        self.auto_btn = button("AUTO", checkable=True)
+        self.auto_btn.toggled.connect(self._auto_toggled)
+        self._auto_aos = None                    # the pass being recorded (its rise time)
+        self._auto_done = set()                  # passes already recorded, by rise time
         speech = QHBoxLayout()
         speech.setSpacing(6)
+        self.nr_btn = ctx.nr_button()
         speech.addWidget(self.listen_btn)
+        speech.addWidget(self.nr_btn)
         speech.addWidget(self.talk_btn)
+        speech.addWidget(self.auto_btn)
         right = QVBoxLayout()
         right.setSpacing(6)
         right.setContentsMargins(0, 0, 0, 0)
@@ -630,6 +639,8 @@ class SatPage(QWidget):
         self._parked = None
         self.passes, self.view.track = [], []
         obs = self.ctx.observer()
+        if changed and self.auto_btn.isChecked():
+            self.auto_btn.setChecked(False)      # AUTO was for the other satellite
         if changed and self.doppler_btn.isChecked():
             self.doppler_btn.setChecked(False)   # another satellite: the radio is not retuned unasked
         self._show_radio()
@@ -726,7 +737,7 @@ class SatPage(QWidget):
         else:
             self._sent = (None, None)
             rig.set_mode(Mode(self.tp.mode))
-            if self.tp.up and not rig.tx_tune:
+            if self.tp.up and not rig.tx_tune and not rig.receive_only:
                 self.ctx.info("Receive is tuned for you. This radio type cannot be given the uplink "
                               "from here: set TRANSMIT ON on the radio yourself.")
 
@@ -770,6 +781,71 @@ class SatPage(QWidget):
             last_tx, self._split_set = tx, True
         self._sent = (last_rx, last_tx)
 
+    # ---- unattended passes -------------------------------------------------------------------
+    def _auto_toggled(self, on: bool) -> None:
+        if not on:
+            self._auto_finish("AUTO was switched off")
+            return
+        if not self.current or self.tp is None:
+            self.ctx.error("AUTO needs a satellite with a downlink on file.")
+        elif not self.ctx.sdr_rx():
+            self.ctx.error("AUTO records with an SDR receiver: connect one on the RIG page (a preset of maker SDR).")
+        else:
+            if self.ctx.rotor.connected:
+                self.track_btn.setChecked(True)
+            nxt = next((p for p in self.passes if p.los > sat.utcnow()), None)
+            when = f" The next pass rises at {nxt.aos:%H:%M} UTC." if nxt else ""
+            self.ctx.info(f"AUTO: {self.current} will be recorded on {self.tp.down / 1e6:.3f} MHz while it is up, "
+                          f"following its Doppler shift.{when} Leave the program running.")
+            return
+        self.auto_btn.setChecked(False)
+
+    def _auto_step(self, lk) -> None:
+        """Once a second while AUTO is on: start at the rise, stop at the set."""
+        rec = self.ctx.recorder
+        now = sat.utcnow()
+        p = next((p for p in self.passes if p.aos <= now <= p.los), None)
+        if lk.el > 0 and p is not None and self._auto_aos is None and p.aos not in self._auto_done:
+            if not self.ctx.sdr_rx() or rec.running:
+                return                           # the receiver went, or something else is being recorded
+            if not self.doppler_btn.isChecked():
+                self.doppler_btn.setChecked(True)
+            if self.tp.picture:
+                self.ctx.set_sdr_mode(sdr.WFM)   # wide and centred: the whole picture signal is kept
+            rx = self.ctx.sdr
+            rx.add_sink(rec.audio)               # keeps the receiver running while the pass is recorded
+            want = sat.tuning(self.tp, lk.range_rate).rx
+            if not rx.connected or abs(rx.freq - want) > 5000:
+                return                           # next second, once it is running and on the downlink
+            rec.MAX_SECONDS = 1500
+            rec.start(rx.centre, rx.freq, rx.mode, timesync.now(), name=self.current)
+            rx.tap = rec.samples
+            self._auto_aos = p.aos
+            self.ctx.info(f"AUTO: recording the pass of {self.current} (sets at {p.los:%H:%M} UTC).")
+        elif self._auto_aos is not None and (lk.el <= 0 or not rec.running):
+            self._auto_finish("")
+
+    def _auto_finish(self, why: str) -> None:
+        rec, rx = self.ctx.recorder, self.ctx.sdr
+        if self._auto_aos is None:
+            return
+        self._auto_done.add(self._auto_aos)
+        self._auto_aos = None
+        if rx.tap == rec.samples:
+            rx.tap = None
+        rx.remove_sink(rec.audio)
+        path = rec.stop()
+        if self.doppler_btn.isChecked():
+            self.doppler_btn.setChecked(False)
+        if path is None:
+            return
+        what = f"AUTO: the pass of {self.current} was recorded ({rec.seconds / 60:.1f} minutes)"
+        if self.tp is not None and self.tp.picture == "lrpt":
+            self.ctx.info(what + ". Making the picture from it now; it will be saved beside the recording.")
+            self.ctx.make_picture(path)
+        else:
+            self.ctx.info(what + f"{': ' + why if why else ''}. SCAN > RECORDINGS plays it back.")
+
     # ---- speech through the computer ------------------------------------------------------
     def _listen(self) -> None:
         self.ctx.set_voice(self.listen_btn.isChecked())
@@ -806,7 +882,7 @@ class SatPage(QWidget):
     def _tick(self):
         obs = self.ctx.observer()
         if not self.current or not obs or not self.isVisible() and not (
-                self.track_btn.isChecked() or self.doppler_btn.isChecked()):
+                self.track_btn.isChecked() or self.doppler_btn.isChecked() or self.auto_btn.isChecked()):
             return
         try:
             lk = sat.look(self.sats[self.current], obs)
@@ -833,6 +909,8 @@ class SatPage(QWidget):
         if self.ctx.rotor.connected:
             self.view.heading = (self.ctx.rotor.az, self.ctx.rotor.el)
         self.view.update()
+        if self.auto_btn.isChecked():
+            self._auto_step(lk)
         tracking = self.track_btn.isChecked() and self.ctx.rotor.connected and lk.el > 0
         self.ctx.rotor.set_pass_active(bool(tracking))
         if tracking and self.ctx.rotor.wants_every_target:

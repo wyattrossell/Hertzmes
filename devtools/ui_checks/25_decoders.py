@@ -130,7 +130,7 @@ sp.list.setCurrentRow(0)                             # BACK TO THE RECEIVER
 until(lambda: ctx.sdr.connected and ctx.sdr.tuner == "HackRF One", 8, "back on the receiver")
 
 # ---- aircraft: a table from 1090 MHz -------------------------------------------------------------------------------
-sp._air_make = PlaneSource
+ctx.air_make = PlaneSource
 assert sp.where.select_data("adsb")
 sp.where.activated.emit(sp.where.currentIndex())
 until(lambda: sp.air.running and not ctx.sdr.running, 5, "the aircraft view has the HackRF to itself")

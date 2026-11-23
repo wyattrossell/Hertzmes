@@ -13,6 +13,8 @@ from sgp4.api import Satrec, jday
 from . import config, timesync
 
 TLE_URL = "https://celestrak.org/NORAD/elements/gp.php?GROUP=amateur&FORMAT=tle"
+# weather satellites as well: the Meteor-M satellites send pictures an SDR can receive
+TLE_URLS = (TLE_URL, "https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=tle")
 C_KM_S = 299_792.458
 _A = 6378.137                       # WGS-84 equatorial radius, km
 _E2 = 6.69437999014e-3
@@ -36,6 +38,7 @@ class Transponder:
     invert: bool = False    # tuning up on the downlink means tuning down on the uplink
     width: int = 0          # passband width, Hz
     note: str = ""
+    picture: str = ""       # "lrpt": a digital picture downlink, recorded during the pass and decoded after it
 
     @property
     def tx_mode(self) -> str:
@@ -102,6 +105,12 @@ TRANSPONDERS: tuple = (
     _lin(("JO-97", "JY1SAT"), "LINEAR U/V", 435.100, 435.120, 145.855, 145.875, True),
     _lin(("TO-108", "CAS-6"), "LINEAR U/V", 435.270, 435.290, 145.915, 145.935, True,
          "Reported to cut in and out every few seconds. CW beacon 145.910 MHz."),
+    Transponder(("METEOR-M2 3", "METEOR-M2-3", "METEOR-M 2-3", "METEOR M2-3", "METEOR-M2 4", "METEOR-M2-4",
+                 "METEOR-M 2-4", "METEOR M2-4"), "WEATHER PICTURES (LRPT)", DOWNLINK, 137_900_000, mode="FM",
+                picture="lrpt",
+                note="Needs an SDR receiver and an antenna for 137 MHz. AUTO records the pass and makes the "
+                     "picture from the recording afterwards. Which satellite is on 137.900 and which on 137.100 "
+                     "changes from time to time: check a current list."),
     Transponder(("ISS",), "SSTV PICTURES", DOWNLINK, 145_800_000,
                 note="Only during ARISS picture events, in mode PD120. Receive with DIGI > SSTV."),
     Transponder(("ISS",), "PACKET 145.825", FM, 145_825_000, 145_825_000,
@@ -343,11 +352,14 @@ def tle_cache_path():
     return config.data_dir() / "tle_amateur.txt"
 
 
-def fetch_tle(url: str = TLE_URL, timeout: float = 15) -> str:
-    """Download current amateur-satellite elements and cache them for offline use."""
-    req = urllib.request.Request(url, headers={"User-Agent": "Hertzmes"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        text = resp.read().decode("ascii", "replace")
+def fetch_tle(url: str | tuple = TLE_URLS, timeout: float = 15) -> str:
+    """Download current amateur and weather satellite elements and cache them for offline use."""
+    parts = []
+    for one in ((url,) if isinstance(url, str) else url):
+        req = urllib.request.Request(one, headers={"User-Agent": "Hertzmes"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            parts.append(resp.read().decode("ascii", "replace"))
+    text = "\n".join(parts)
     if not parse_tle(text):
         raise ValueError("server did not return orbital elements")
     tle_cache_path().write_text(text, encoding="ascii")

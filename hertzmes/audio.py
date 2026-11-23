@@ -122,6 +122,7 @@ class AudioEngine(QObject):
         self.sink = None                  # callable(np.ndarray 12 kHz block), RX thread
         self.scene = None                 # simulated band content (see simband.py)
         self.sdr = None                   # sdr.Receiver, for presets whose receive audio is the SDR
+        self.monitors: list = []          # fn(12 kHz block): what the receive audio is also played to (the speaker)
         self._sdr_spec = Spectrum()
         self._ring = np.zeros(RING_SECONDS * FS, dtype=np.float32)
         self._ring_end = 0.0              # wall-clock time of the newest sample in the ring
@@ -229,6 +230,11 @@ class AudioEngine(QObject):
         peak_db = 20 * np.log10(peak + 1e-9)
         for row in spec.feed(block):
             self.spectrum.emit(row, peak_db)
+        for fn in list(self.monitors):           # the speaker, for the operator (it may suppress noise; the
+            try:                                 # decoders below get the audio as it came)
+                fn(block)
+            except Exception:
+                pass
         sink = self.sink
         if sink is not None and not self.tx_active:
             try:

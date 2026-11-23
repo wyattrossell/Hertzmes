@@ -26,8 +26,9 @@ class Bank:
     `on_text(kind, frequency_hz, text)` from its own thread for everything decoded.
     kind is "APRS", "PACKET", "ALERT" (a weather alert), "WX" (its end), "SHIP" or "MORSE"."""
 
-    def __init__(self, receiver, on_text, morse=lambda: False):
+    def __init__(self, receiver, on_text, morse=lambda: False, on_report=None):
         self.rx, self._on_text, self._morse = receiver, on_text, morse
+        self._on_report = on_report or (lambda kind, report: None)     # positions, for the map
         self._q: queue.Queue = queue.Queue(maxsize=60)
         self._thread: threading.Thread | None = None
         self._stop = False
@@ -108,11 +109,14 @@ class Bank:
                     for payload in self._dec["ais"].feed(data):
                         rep = ais.decode(payload)
                         if rep is not None:
+                            self._on_report("ship", rep)
                             self._say("SHIP", freq, rep.summary(), again_s=5.0)
                 elif mode == sdr.NFM:
                     for frame in self._dec["ax25"].feed(data):
                         rep = ax25.parse_aprs(frame)
                         known = getattr(rep, "kind", "other") != "other"
+                        if rep.lat is not None:
+                            self._on_report("aprs", rep)
                         self._say("APRS" if known else "PACKET", freq, rep.summary() if known else str(frame))
                     for alert in self._dec["same"].feed(data):
                         if getattr(alert, "kind", "alert") == "end":     # the voice message that follows is over

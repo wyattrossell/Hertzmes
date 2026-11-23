@@ -8,7 +8,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from .. import decoders, dxcc, gateway, lotw, sdr, secure, sigstore, timesync, tracker, wsjtx
+from .. import decoders, dxcc, gateway, lotw, sdr, secure, sigstore, timesync, tracker, tracks, wsjtx
 from ..audio import AudioEngine
 from ..config import Settings
 from ..geo import grid_to_latlon
@@ -39,6 +39,10 @@ class Ctx(QObject):
     sdrError = Signal(str)             # the SDR receiver could not carry on (from its own thread)
     sdrState = Signal()                # the SDR receiver connected or lost its connection
     decodedText = Signal(str, int, str)   # a decoder produced text: kind, frequency Hz, the text
+    positionHeard = Signal(str, object)   # a decoder heard where something is: "aprs" | "ship", its report
+    tracksChanged = Signal()              # the MAP page has something new to draw
+    airTable = Signal(object)             # the aircraft in range, about once a second (from the decoder's thread)
+    pictureDone = Signal(str, str)        # a weather picture was made (path) or not ("", why), from its thread
 
     def __init__(self):
         super().__init__()
@@ -86,6 +90,7 @@ class Ctx(QObject):
         # speech through the computer, for a radio whose own sockets a sound interface has taken
         self.voice = VoiceLink()
         self.voice.error.connect(self.error)
+        self.voice.denoise = bool(self.settings.get("noise_reduction"))
         self.rig.connectionChanged.connect(lambda on, _name: on or self.voice.stop())
         # an SDR receiver as the receive side of a preset: it follows the frequency the radio is on
         self.sdr = sdr.Receiver(self._sdr_source, self._sdr_settings,
@@ -98,8 +103,17 @@ class Ctx(QObject):
         self.recorder = sigstore.Recorder()      # what the receiver delivers, kept for later
         self.messages = sigstore.Messages()      # text the decoders have produced
         # packet, weather alerts, ships and Morse, decoded from whatever the SDR is hearing
+        self.tracks = tracks.Tracks()            # everything heard that says where it is, for the MAP page
+        self.tracks.listeners.append(self.tracksChanged.emit)
+        self.positionHeard.connect(self._position)
+        self.pictureDone.connect(self._picture_done)
+        # aircraft positions: a HackRF by itself on 1090 MHz, for the SCAN and MAP pages
+        self.air_make = None                     # a stand-in source, set by checks
+        self.air = decoders.Aircraft(self._air_source, self.airTable.emit, self.sdrError.emit)
+        self.airTable.connect(lambda planes: self.tracks.planes(planes, timesync.now()))
         self.decoders = decoders.Bank(self.sdr, self.decodedText.emit,
-                                      morse=lambda: bool(self.settings.get("decode_morse")))
+                                      morse=lambda: bool(self.settings.get("decode_morse")),
+                                      on_report=self.positionHeard.emit)
         self.decoders.attach()
         self.decodedText.connect(self._decoded)
         self._sdr_mode = ""
@@ -127,6 +141,8 @@ class Ctx(QObject):
             self.rig.tx_timeout_s = value
         elif key == "sdr_quiet":
             self.sdr.demod.nfm.quiet = float(value)
+        elif key == "noise_reduction":
+            self.voice.denoise = bool(value)
         self.settingsChanged.emit(key)
 
     # ---- stations heard by WSJT-X ------------------------------------------------
@@ -236,6 +252,77 @@ class Ctx(QObject):
             return self.voice.start(sdr.IN, "", listen_only=True)
         return self.voice.start(p.audio_in, p.audio_out)
 
+    def _position(self, kind: str, report) -> None:
+        """A report with a position, from any decoder (on the GUI thread)."""
+        now = timesync.now()
+        if kind == "aprs":
+            self.tracks.aprs(report, now)
+        elif kind == "ship":
+            self.tracks.ship(report, now)
+
+    def _air_source(self):
+        if self.air_make is not None:
+            return self.air_make()
+        return sdr.HackRfRaw(sdr.find_hackrf(self.settings.get("sdr_hackrf") or ""), decoders.ADSB_HZ,
+                             decoders.ADSB_RATE)
+
+    def make_picture(self, iq_path) -> None:
+        """Make a weather picture from a recorded Meteor pass, on a thread of its own. The picture is
+        saved beside the recording as a PNG; pictureDone says how it went."""
+        def work():
+            try:
+                from .. import meteor
+            except ImportError:
+                self.pictureDone.emit("", "The Meteor picture decoder is not part of this version yet; the "
+                                          "recording is kept, so the picture can be made later.")
+                return
+            try:
+                image, status = meteor.picture_from_recording(str(iq_path), sdr.RATE)
+            except Exception as e:
+                self.pictureDone.emit("", f"No picture could be made from {iq_path.name}: {e}")
+                return
+            if image is None:
+                self.pictureDone.emit("", f"No picture in that recording: {status}")
+                return
+            out = iq_path.with_suffix(".png")
+            self.pictureDone.emit(str(out), status)
+            self._pictures[str(out)] = image
+
+        self._pictures = getattr(self, "_pictures", {})
+        threading.Thread(target=work, name="meteor", daemon=True).start()
+
+    def _picture_done(self, path: str, status: str) -> None:
+        """On the GUI thread: write the PNG (Qt does it) and say so."""
+        image = self._pictures.pop(path, None) if path else None
+        if image is None:
+            self.error(status)
+            return
+        from PySide6.QtGui import QImage
+
+        import numpy as np
+        a = np.ascontiguousarray(image)
+        if a.ndim == 2:
+            q = QImage(a.data, a.shape[1], a.shape[0], a.shape[1], QImage.Format_Grayscale8)
+        else:
+            q = QImage(a.data, a.shape[1], a.shape[0], 3 * a.shape[1], QImage.Format_RGB888)
+        if q.save(path):
+            self.info(f"Weather picture saved: {path} ({status})")
+        else:
+            self.error(f"The weather picture could not be written to {path}.")
+
+    def start_aircraft(self) -> bool:
+        """Put the HackRF on 1090 MHz (it cannot listen anywhere else meanwhile)."""
+        if self.settings.get("sdr_kind") != "hackrf":
+            self.error("Aircraft positions need a HackRF (SETUP > SDR): they are sent on 1090 MHz, "
+                       "two million pulses a second.")
+            return False
+        if not self.air.running:
+            self.set_voice(False)                # one program at a time has the HackRF
+            obs = self.observer()
+            self.air._pos = (obs.lat, obs.lon) if obs else None
+            self.air.start()
+        return True
+
     def _decoded(self, kind: str, freq: int, text: str) -> None:
         """A decoder produced something (this runs on the GUI thread): keep it, and make sure a
         weather alert is seen whatever screen is showing."""
@@ -299,6 +386,19 @@ class Ctx(QObject):
             self._sdr_chosen = (rig_mode.value, time.monotonic() + 1.5)
             self.rig.set_mode(rig_mode)
 
+    def nr_button(self):
+        """An NR switch for a page that plays sound to the speaker. Every one of them shows, and
+        sets, the same setting: static taken out of what is heard, never out of what is decoded."""
+        from .widgets import button
+
+        b = button("NR", checkable=True)
+        b.setChecked(bool(self.settings.get("noise_reduction")))
+        b.setToolTip("Noise reduction for what you hear")
+        b.toggled.connect(lambda on: self.settings.get("noise_reduction") != on and self.set("noise_reduction", bool(on)))
+        self.settingsChanged.connect(lambda key: key == "noise_reduction"
+                                     and b.setChecked(bool(self.settings.get("noise_reduction"))))
+        return b
+
     def observer(self) -> Observer | None:
         try:
             lat, lon = grid_to_latlon(self.settings.get("grid"))
@@ -354,6 +454,7 @@ class Ctx(QObject):
         self.voice.stop()
         self.audio.stop()
         self.decoders.stop()
+        self.air.stop()
         self.sdr.stop()
         self.recorder.stop()
         self.activity.save(force=True)

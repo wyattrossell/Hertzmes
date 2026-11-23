@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSizePolicy, QVBoxLayou
 
 from ..geo import BANDS, FM_CALLING, band_for
 from ..rig import Mode
-from .widgets import FreqDisplay, SMeter, TouchCombo, button, grid_of, restyle
+from .widgets import FreqDisplay, SMeter, TouchCombo, button, grid_of, restyle, show_text
 
 MODE_BUTTONS = [Mode.LSB, Mode.USB, Mode.CW, Mode.AM, Mode.FM,
                 Mode.DATA_U, Mode.DATA_L, Mode.DATA_FM, Mode.RTTY]
@@ -22,10 +22,15 @@ class RigPage(QWidget):
         # --- radio selection ---
         self.preset = TouchCombo()
         self.preset.activated.connect(self._preset_chosen)
+        self.preset.currentIndexChanged.connect(lambda _: self._show_notes_btn())
         self.connect_btn = button("CONNECT", "primary", on_click=self._toggle_connect)
         self.connect_btn.setMinimumWidth(150)
+        # the operator's own reminders for the radio chosen (SETUP > RADIOS > NOTES)
+        self.notes_btn = button("NOTES", on_click=self._notes)
+        self.notes_btn.setFixedWidth(90)
         top = QHBoxLayout()
         top.addWidget(self.preset, 1)
+        top.addWidget(self.notes_btn)
         top.addWidget(self.connect_btn)
 
         # --- frequency + meter ---
@@ -80,9 +85,12 @@ class RigPage(QWidget):
         self.voice_btn.setFixedWidth(112)
         self.voice_btn.clicked.connect(self._voice_clicked)
         ctx.voice.runningChanged.connect(self.voice_btn.setChecked)
+        self.nr_btn = ctx.nr_button()
+        self.nr_btn.setFixedWidth(112)
         right = QVBoxLayout()
         right.setSpacing(8)
         right.addWidget(self.voice_btn)
+        right.addWidget(self.nr_btn)
         right.addWidget(self.split_btn)
         right.addWidget(self.ptt, 1)
         right.addWidget(self.latch)
@@ -110,6 +118,7 @@ class RigPage(QWidget):
         for p in self.ctx.presets.presets:
             self.preset.addItem(f"{p.name}   [{p.model.label}]", p.name)
         self.preset.select_data(current)
+        self._show_notes_btn()
 
     def selected_preset(self):
         return self.ctx.presets.get(self.preset.currentData() or "")
@@ -119,6 +128,16 @@ class RigPage(QWidget):
         if p:
             self.ctx.set("last_preset", p.name)
             self.ctx.rig.connect_preset(p)
+
+    def _show_notes_btn(self) -> None:
+        p = self.selected_preset()
+        self.notes_btn.setEnabled(bool(p and p.notes))
+
+    def _notes(self) -> None:
+        p = self.selected_preset()
+        if p and p.notes:
+            show_text(self.window(), f"NOTES: {p.name}", p.notes,
+                      "Your own reminders for this radio (SETUP > RADIOS). The computer cannot make these settings.")
 
     def _preset_chosen(self, _index):
         """Picking a different radio while connected switches straight to it."""

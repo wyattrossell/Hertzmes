@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import audio, openrotator, sdr
+from .. import audio, calib, openrotator, sdr
 from ..geo import grid_to_latlon
 from ..rig import detect, models
 from ..rig.presets import PTT_METHODS, Preset, from_detection
@@ -166,6 +166,13 @@ class RadiosTab(QWidget):
         g.addLayout(field("RIGCTLD HOST:PORT", self.host), 3, 2)
         g.addLayout(field("AUDIO FROM RADIO (RX)", self.audio_in), 3, 0)
         g.addLayout(field("AUDIO TO RADIO (TX)", self.audio_out), 3, 1)
+        # what has to be set on the radio by hand before digital modes work (menus the computer cannot reach)
+        self.notes = QPlainTextEdit()
+        self.notes.setPlaceholderText("Notes for this radio: settings to make on the radio itself before digital "
+                                      "modes, e.g. \"Menu 31 DATA SPEED 1200; squelch fully open; power 10 W\". "
+                                      "Shown on the RIG page, and once when the DIGI page is first opened.")
+        self.notes.setFixedHeight(66)
+        g.addLayout(field("NOTES FOR THIS RADIO", self.notes), 4, 0, 1, 3)
         for col in range(3):
             g.setColumnStretch(col, 1)
 
@@ -225,6 +232,7 @@ class RadiosTab(QWidget):
         self.civ.setText(f"{(p.civ or m.civ):02X}" if m.protocol == "icom" else "")
         self.ptt.select_data(p.ptt)
         self.host.setText(p.host)
+        self.notes.setPlainText(p.notes)
         self._fill_audio(p.audio_in, p.audio_out)
         self._model_changed()
 
@@ -328,7 +336,7 @@ class RadiosTab(QWidget):
                 self.ctx.error("Select the serial port of the sound interface that keys the radio.")
                 return None
         elif m.protocol == "sdr":
-            return Preset(name, mid, ptt="none", audio_in=sdr.IN)
+            return Preset(name, mid, ptt="none", audio_in=sdr.IN, notes=self.notes.toPlainText().strip())
         elif m.protocol not in ("hamlib", "sim") and not port:
             self.ctx.error("Select the CAT serial port.")
             return None
@@ -339,7 +347,8 @@ class RadiosTab(QWidget):
                       port_iface=info.interface if info else self._iface_hint,
                       host=self.host.text().strip() or "127.0.0.1:4532",
                       audio_in=self.audio_in.currentData() or "",
-                      audio_out=self.audio_out.currentData() or "")
+                      audio_out=self.audio_out.currentData() or "",
+                      notes=self.notes.toPlainText().strip())
 
     def _save(self, connect: bool = False):
         p = self._form_preset()
@@ -883,6 +892,12 @@ class SdrTab(QWidget):
             self.quiet.select_data(0.35)
         self.quiet.activated.connect(lambda _: self.ctx.set("sdr_quiet", float(self.quiet.currentData())))
         g.addLayout(field("SQUELCH OPENS FOR", self.quiet), 2, 2)
+        self.morse = button("DECODE MORSE", checkable=True)      # in USB / LSB; off: it prints nonsense on speech
+        self.morse.setChecked(bool(s.get("decode_morse")))
+        self.morse.toggled.connect(lambda on: self.ctx.settings.set("decode_morse", bool(on)))
+        g.addLayout(field("IN USB AND LSB", self.morse), 3, 0)
+        self.cal_btn = button("CALIBRATE", on_click=self._calibrate)     # from a time station's carrier
+        g.addLayout(field("FREQUENCY ERROR", self.cal_btn), 3, 1)
         for col in range(3):
             g.setColumnStretch(col, 1)
         lay = QVBoxLayout(self)
@@ -1015,6 +1030,144 @@ class SdrTab(QWidget):
     def _tested(self, text: str, ok: bool) -> None:
         self.test_btn.setEnabled(True)
         (self.ctx.info if ok else self.ctx.error)(text)
+
+    def _calibrate(self) -> None:
+        CalibrateDialog(self.window(), self.ctx).exec()
+        self.ppm.setText(str(self.ctx.settings.get("sdr_ppm") or 0))
+
+
+class CalibrateDialog(QDialog):
+    """Measures the SDR's frequency error on a time station's carrier and corrects it."""
+
+    def __init__(self, parent, ctx):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.ctx = ctx
+        self.which = TouchCombo()
+        for hz, name in calib.STANDARDS:
+            self.which.addItem(name, hz)
+        if not self.which.select_data(int(ctx.settings.get("sdr_cal_freq") or 10_000_000)):
+            self.which.select_data(10_000_000)
+        self.text = label("", "status")
+        self.text.setWordWrap(True)
+        self.go_btn = button("MEASURE", "primary", on_click=self._start)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(label("FREQUENCY ERROR", "title"))
+        lay.addLayout(field("TIME STATION", self.which))
+        lay.addWidget(self.text, 1)
+        row = QHBoxLayout()
+        row.addWidget(button("CLOSE", on_click=self.reject))
+        row.addWidget(self.go_btn)
+        lay.addLayout(row)
+        self.setMinimumWidth(min(520, parent.window().width() - 60) if parent else 520)
+        now = float(ctx.settings.get("sdr_ppm") or 0)
+        self.text.setText(f"Now {now:+.0f} ppm. MEASURE listens to the time station's carrier, whose frequency "
+                          "is exact, for about ten seconds, corrects the receiver, then listens again to make "
+                          "sure. It needs an antenna that hears the station; choose the frequency that is best "
+                          "at this time of day (10 MHz most of the time).")
+        self.cal = None
+        self.step = ""                           # "", "first", "check", "flipped"
+        self.before = 0.0                        # the correction before this measurement
+        self._first = (0.0, 0.0)                 # (offset Hz, ppm) of the first measurement
+        self._restore = None                     # the radio's frequency and mode before
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+
+    def _quiet(self, block) -> None:             # keeps the receiver running
+        pass
+
+    def _start(self) -> None:
+        rx, rig = self.ctx.sdr, self.ctx.rig
+        if not self.ctx.sdr_rx():
+            self.text.setText("Connect the SDR receiver on the RIG page first (a preset of maker SDR).")
+            return
+        freq = int(self.which.currentData())
+        self.ctx.settings.set("sdr_cal_freq", freq)
+        if self._restore is None:
+            self._restore = (rig.state.freq, rig.state.mode)
+        rig.set_freq(freq)
+        self.ctx.set_sdr_mode(sdr.AM)
+        rx.add_sink(self._quiet)
+        self.before = float(self.ctx.settings.get("sdr_ppm") or 0)
+        self._measure("first")
+        self.go_btn.setEnabled(False)
+        self.timer.start(200)
+
+    def _measure(self, step: str) -> None:
+        self.step = step
+        self.cal = calib.Calibration(int(self.which.currentData()), seconds=6.0 if step == "first" else 4.0)
+        self.cal.skip = int(2.0 * sdr.RATE)     # the receiver retunes, and a HackRF may restart: wait
+        self.ctx.sdr.tap = self.cal.feed
+
+    def _apply(self, ppm: float) -> None:
+        self.ctx.settings.set("sdr_ppm", int(round(ppm)))
+        self.ctx.sdr.retune()
+
+    def _good(self, off: float, first_off: float) -> bool:
+        return abs(off) <= abs(first_off) / 2 or abs(off) < 2.0
+
+    def _tick(self) -> None:
+        rx = self.ctx.sdr
+        if self.cal is None:
+            return
+        if not self.cal.done:
+            self.text.setText(f"Listening to {self.which.currentText()}: {self.cal.progress * 100:.0f}%"
+                              + ("" if rx.connected else " (waiting for the receiver)"))
+            return
+        rx.tap = None
+        off, snr, err = self.cal.result()
+        if snr < calib.MIN_SNR_DB:
+            self._apply(self.before)
+            self._end(f"The carrier was not heard clearly enough ({snr:.0f} dB over the noise; "
+                      f"{calib.MIN_SNR_DB:.0f} is needed). Try another frequency, or later. Nothing was changed.")
+            return
+        if self.step == "first":
+            self._first = (off, err)
+            if abs(off) < 2.0:
+                self._end(f"The receiver is already right: the carrier was {off:+.1f} Hz from where it should "
+                          f"be. The correction stays {self.before:+.0f} ppm.")
+                return
+            self._apply(self.before + err)
+            self._measure("check")
+            self.text.setText(f"The carrier was {off:+.1f} Hz off ({err:+.2f} ppm). Corrected to "
+                              f"{self.before + err:+.0f} ppm; listening again to make sure...")
+            return
+        first_off, first_err = self._first
+        saved = int(self.ctx.settings.get("sdr_ppm") or 0)
+        if self._good(off, first_off):
+            self._end(f"Done: the carrier was {first_off:+.1f} Hz off and is {off:+.1f} Hz off now. "
+                      f"Correction saved: {saved:+d} ppm.")
+        elif self.step == "check":
+            # receivers differ in which way they count the correction: try it the other way round
+            self._apply(self.before - first_err)
+            self._measure("flipped")
+        else:
+            self._apply(self.before)
+            self._end(f"The correction did not help (the carrier was {first_off:+.1f} Hz off and is still "
+                      f"{off:+.1f} Hz off). The receiver may be drifting while it warms up: try again in a few "
+                      "minutes. Nothing was changed.")
+
+    def _end(self, text: str) -> None:
+        self.timer.stop()
+        self.cal, self.step = None, ""
+        self.ctx.sdr.tap = None
+        self.text.setText(text)
+        self.go_btn.setEnabled(True)
+
+    def done(self, result):
+        self.timer.stop()
+        if self.ctx.sdr.tap is not None:
+            self.ctx.sdr.tap = None
+        self.ctx.sdr.remove_sink(self._quiet)
+        if self._restore is not None and self.ctx.rig.connected:
+            freq, mode = self._restore
+            if freq:
+                self.ctx.rig.set_freq(freq)
+            if mode is not None:
+                self.ctx.rig.set_mode(mode)
+        super().done(result)
 
 
 class SetupPage(QWidget):

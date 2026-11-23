@@ -23,7 +23,12 @@ class KeyboardScene:
     """A repeating stretch of band with two stations sending text."""
 
     def __init__(self, mode: str):
-        if mode == "RTTY":
+        if mode == "CW":
+            from . import cw
+
+            a = cw.encode("CQ CQ CQ DE K1ABC K1ABC K", wpm=20, tone_hz=700, amplitude=0.08)
+            b = cw.encode("W7XYZ DE N4DEF UR RST 579 579 <BK>", wpm=25, tone_hz=1100, amplitude=0.04)
+        elif mode == "RTTY":
             a = rtty.modulate("RYRYRY CQ CQ CQ DE K1ABC K1ABC K1ABC PSE K", 1500, 0.06)
             b = rtty.modulate("W7XYZ DE N4DEF UR RST 599 599 NAME PAT QTH OHIO BTU", 2300, 0.03)
         else:

@@ -74,6 +74,12 @@ DEFAULTS: dict[str, Any] = {
     "aprs_path": "WIDE1-1,WIDE2-1",   # digipeater path for packets sent from the PKT panel
     "aprs_ack": False,       # acknowledge packet messages addressed to this station (a transmission)
     "aprs_msgid": 0,         # number of the last packet message sent
+    "gps_position": True,    # take the station's grid square from the GPS receiver when it has a fix
+    "map_kinds": ["aprs", "ship", "plane"],   # what the MAP page shows
+    "map_air": False,        # MAP page: a HackRF listens on 1090 MHz for aircraft while the page is open
+    "cw_wpm": 20,            # DIGI > CW sending speed
+    "cw_hear": False,        # DIGI > CW: the received audio also on the computer's speaker
+    "noise_reduction": True, # static taken out of what is heard on the speaker (never out of what is decoded)
     "decode_morse": False,   # decode Morse from what the SDR hears in USB / LSB (it prints nonsense on speech)
     "sdr_kind": "rtl",      # which receiver: "rtl" (RTL-SDR through rtl_tcp) or "hackrf"
     "sdr_hackrf": "",        # where hackrf_transfer is (the program or its folder); blank = look for it

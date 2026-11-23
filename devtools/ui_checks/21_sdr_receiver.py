@@ -43,6 +43,7 @@ app = QApplication([])
 app.setStyle("Fusion")
 ctx = Ctx()
 ctx.settings.set("sdr_addr", rtl.address)          # before anything can reach for the real port 1234
+ctx.set("noise_reduction", False)                   # this check is about routing: the stand-in sends one steady tone
 notes = []
 ctx.notify.connect(lambda t, l: (notes.append((l, t)), print("NOTE", l, t, flush=True)))
 ctx.settings.set("prop_auto", False)

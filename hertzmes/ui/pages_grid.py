@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QSizePolicy,
                                QVBoxLayout, QWidget)
 
-from .. import prop, pskreporter, timesync
+from .. import mapdata, prop, pskreporter, timesync
 from ..geo import BANDS, band_for, grid_to_latlon
 from ..tracker import AWARD_BANDS
 from .pages_prop import land
@@ -64,8 +64,11 @@ class GridMap(QWidget):
         self.selected = ""
         self.when = 0.0
         self.zoom = 1.0
+        self.zooms = ZOOMS                         # the steps the zoom buttons go through
         self.centre = (20.0, 0.0)                  # lat, lon
         self._land: QPainterPath | None = None
+        self._borders: QPainterPath | None = None
+        self._states: QPainterPath | None = None
         self._press = None
         self._dragged = False
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -97,15 +100,16 @@ class GridMap(QWidget):
         return self.centre[0] - (y - self.height() / 2) / s, self.centre[1] + (x - self.width() / 2) / s
 
     def set_zoom(self, zoom: float, about: tuple[float, float] | None = None) -> None:
-        self.zoom = min(ZOOMS[-1], max(ZOOMS[0], zoom))
+        self.zoom = min(self.zooms[-1], max(self.zooms[0], zoom))
         if about is not None:
             self.centre = about
         self._clamp()
         self.update()
 
     def step_zoom(self, direction: int) -> None:
-        i = min(range(len(ZOOMS)), key=lambda k: abs(ZOOMS[k] - self.zoom))
-        self.set_zoom(ZOOMS[max(0, min(len(ZOOMS) - 1, i + direction))])
+        z = self.zooms
+        i = min(range(len(z)), key=lambda k: abs(z[k] - self.zoom))
+        self.set_zoom(z[max(0, min(len(z) - 1, i + direction))])
 
     def show_world(self) -> None:
         self.zoom, self.centre = 1.0, (0.0, 0.0)
@@ -193,6 +197,37 @@ class GridMap(QWidget):
         a, b = self.xy(lat + 1.0, lon), self.xy(lat, lon + 2.0)
         return QRectF(a, b)
 
+    def _draw_towns(self, p: QPainter, s: float) -> None:
+        """Town names, more of them the closer in, none on top of another."""
+        most = mapdata.rank_for(s)
+        if most < 0:
+            return
+        c = self.colors
+        font = QFont(self.font())
+        font.setPixelSize(10)
+        p.setFont(font)
+        fm = p.fontMetrics()
+        view = QRectF(self.rect())
+        taken: list[QRectF] = []
+        dot = QColor(c["dim"])
+        for name, lat, lon, rank, _pop in mapdata.places():
+            if rank > most:
+                break                                    # they are in order of importance
+            mid = self.xy(lat, lon)
+            if not view.contains(mid):
+                continue
+            box = QRectF(mid.x() + 4, mid.y() - 7, fm.horizontalAdvance(name) + 2, 13)
+            if any(box.intersects(t) for t in taken):
+                continue
+            taken.append(box)
+            p.setPen(Qt.NoPen)
+            p.setBrush(dot)
+            p.drawEllipse(mid, 2.0, 2.0)
+            p.setPen(dot)
+            p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter, name)
+            if len(taken) >= 160:
+                break
+
     def paintEvent(self, _):
         c = self.colors
         p = QPainter(self)
@@ -216,7 +251,24 @@ class GridMap(QWidget):
         p.setPen(pen)
         p.setBrush(QColor(c["panel2"]))
         p.drawPath(self._land)
+        if self._borders is None:                    # countries, and states and provinces, in the same degrees
+            self._borders, self._states = QPainterPath(), QPainterPath()
+            for target, rings in ((self._borders, mapdata.borders()), (self._states, mapdata.states())):
+                for ring in rings:
+                    target.addPolygon(QPolygonF([QPointF(ring[i], -ring[i + 1]) for i in range(0, len(ring), 2)]))
+        p.setBrush(Qt.NoBrush)
+        if s >= 2.0:
+            pen = QPen(QColor(c["dim"]), 1)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.drawPath(self._borders)
+        if s >= 6.0:
+            pen = QPen(QColor(c["line"]), 1, Qt.DashLine)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.drawPath(self._states)
         p.restore()
+        self._draw_towns(p, s)
 
         # squares in the logbook, quietly, so that new ones stand out against them
         lat0, lon0 = self.latlon(0, self.height())

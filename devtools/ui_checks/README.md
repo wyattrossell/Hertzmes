@@ -93,6 +93,16 @@ data folder, never your real Hertzmes settings.
   for this station, AUTO ACK. Each transmission's audio is kept and played to the panel,
   so what is checked is what went out; twenty seconds.
 
+- `27_map.py` drives the MAP page (APRS, ships, LISTEN 1090 with a stand-in source), the
+  MORE page's tiles, GRID FROM GPS and the Morse switch; about fifteen seconds.
+
+- `28_auto_pass.py` drives AUTO on the SAT page with the stand-in HackRF and the page's
+  clock moved through a pass, for SO-50 and for a pretend Meteor satellite (whose
+  recording goes to the picture decoder); about twenty seconds.
+
+- `29_calibrate.py` drives CALIBRATE with a pretended receiver 4 ppm out, counting the
+  correction one way and then the other; about twenty seconds.
+
 Since 2026-11-23 the window really is 853x533 in these checks (it used to come up wider
 than asked, because sizes were worked out before the theme was applied). A check that
 passes only at a wider window is a real finding about the 7-inch screen.

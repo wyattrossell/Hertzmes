@@ -19,6 +19,7 @@ from .widgets import FormDialog, TouchCombo, button, confirm, grid_of, label, to
 
 FOUND, MARKS, HEARD, TEXT, TAPES, AIR = "found", "marks", "heard", "text", "tapes", "air"
 ADSB = "adsb"                # the view that puts a HackRF on 1090 MHz for aircraft positions
+WIDE = "wide"                # a sweep of 20 MHz centred on the frequency the receiver is tuned to
 
 
 def geo_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -150,7 +151,6 @@ class WideFall(QWidget):
 class ScanPage(QWidget):
     rowReady = Signal(object, float, float)      # dB per bin, lowest frequency Hz, Hz per bin (from other threads)
     sweepError = Signal(str)
-    airTable = Signal(object)                    # the aircraft in range (from the aircraft decoder's thread)
 
     NEED_RADIO = ("To look around a frequency and to listen, connect an SDR receiver on the RIG page "
                   "(a preset of maker SDR). A HackRF can be swept across a band without that.")
@@ -171,13 +171,13 @@ class ScanPage(QWidget):
 
         self.where = TouchCombo()
         self.where.addItem("LIVE: AROUND THE FREQUENCY TUNED", LIVE)
+        self.where.addItem("WIDE: 20 MHz AROUND IT (SWEPT)", WIDE)
         for name, lo, hi in RANGES:
             self.where.addItem("SWEEP: " + name, f"{lo}:{hi}")
         self.where.addItem("AIRCRAFT: POSITIONS ON 1090 MHz", ADSB)
         self.planes: list = []                   # (km away or None, adsb.Aircraft), nearest first
-        self._air_make = None                    # a stand-in source for the aircraft view, set by checks
-        self.air = decoders.Aircraft(self._air_source, self.airTable.emit, self.sweepError.emit)
-        self.airTable.connect(self._air_table)
+        self.air = ctx.air                       # shared with the MAP page
+        ctx.airTable.connect(self._air_table)
         self.where.activated.connect(lambda _: self._view())
         self.run_btn = button("STOP", checkable=True)
         self.run_btn.setChecked(True)
@@ -231,7 +231,13 @@ class ScanPage(QWidget):
         right.addWidget(self.info)
         right.addLayout(grid_of([self.save_btn, self.rec_btn, self.step_btn], 3, spacing=4))
         right.addLayout(grid_of(self.mode_btns.values(), 5, spacing=4))
-        right.addWidget(self.listen_btn)
+        self.nr_btn = ctx.nr_button()
+        self.nr_btn.setFixedWidth(64)
+        listen_row = QHBoxLayout()
+        listen_row.setSpacing(4)
+        listen_row.addWidget(self.listen_btn, 1)
+        listen_row.addWidget(self.nr_btn)
+        right.addLayout(listen_row)
         rw = QWidget()
         rw.setLayout(right)
         rw.setFixedWidth(270)
@@ -295,15 +301,17 @@ class ScanPage(QWidget):
                 self._refuse("Aircraft positions need a HackRF (SETUP > SDR): they are sent on 1090 MHz, "
                              "two million pulses a second.")
                 return
-            self.ctx.set_voice(False)            # one program at a time has the HackRF
-            obs = self.ctx.observer()
-            self.air._pos = (obs.lat, obs.lon) if obs else None
             self.planes = []
-            self.air.start()
+            self.ctx.start_aircraft()
             self.show_what.select_data(AIR)
             self._fill()
         elif run and want != LIVE:
-            lo, hi = (int(v) for v in want.split(":"))
+            if want == WIDE:                     # 20 MHz centred on where the receiver was tuned
+                mid = (self.ctx.rig.state.freq if self.ctx.sdr_rx() and self.ctx.rig.state.freq else 146_000_000) / 1e6
+                lo = max(1, int(round(mid)) - 10)
+                hi = lo + 20
+            else:
+                lo, hi = (int(v) for v in want.split(":"))
             if self.sweep.running and (self.sweep.lo, self.sweep.hi) == (lo, hi):
                 return
             if self.ctx.settings.get("sdr_kind") != "hackrf":
@@ -343,14 +351,10 @@ class ScanPage(QWidget):
         pass
 
     # ---- aircraft: a HackRF on 1090 MHz, by itself -------------------------------------------------
-    def _air_source(self):
-        if self._air_make is not None:
-            return self._air_make()
-        return sdr.HackRfRaw(sdr.find_hackrf(self.ctx.settings.get("sdr_hackrf") or ""),
-                             decoders.ADSB_HZ, decoders.ADSB_RATE)
-
     def _air_table(self, planes) -> None:
         """The table of aircraft, about once a second. Nearest first when this station's place is known."""
+        if not self.isVisible():
+            return
         obs = self.ctx.observer()
         self.planes = []
         for p in planes:

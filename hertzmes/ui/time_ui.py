@@ -116,6 +116,13 @@ class TimeManager(QObject):
         clock.set(offset, "gps")
         if fix.lat is not None and fix.lon is not None and fix.valid:
             self.gps_grid = latlon_to_grid(fix.lat, fix.lon)
+            # a station on the move: the receiver says where it is, so the grid follows (to the
+            # six-character square, about five kilometres), and the operator is told when it changes
+            s = self.ctx.settings
+            if s.get("gps_position") and self.gps_grid[:6].lower() != (s.get("grid") or "")[:6].lower():
+                grid = self.gps_grid[:4].upper() + self.gps_grid[4:6].lower()
+                self.ctx.set("grid", grid)
+                self.ctx.info(f"Station position from the GPS receiver: {grid}.")
         self.status = f"GPS time: computer clock is {offset:+.2f} s off." + \
                       ("" if fix.valid else " (no position fix yet)")
         self.changed.emit()
@@ -171,7 +178,10 @@ class TimeTab(QWidget):
         for b in (4800, 9600, 19200, 38400, 57600, 115200):
             self.baud.addItem(str(b), b)
         self.baud.select_data(int(ctx.settings.get("gps_baud") or 9600))
-        self.grid_btn = button("USE GPS GRID", on_click=self._use_grid)
+        # the station's grid square follows the GPS receiver's position while this is on
+        self.grid_btn = button("GRID FROM GPS", checkable=True)
+        self.grid_btn.setChecked(bool(ctx.settings.get("gps_position")))
+        self.grid_btn.toggled.connect(self._use_grid)
         nudge = QHBoxLayout()
         nudge.setSpacing(6)
         for text, d in (("-1 s", -1.0), ("-0.1 s", -0.1), ("+0.1 s", 0.1), ("+1 s", 1.0)):
@@ -215,10 +225,13 @@ class TimeTab(QWidget):
     def _gps(self):
         self.tm.start_gps(self.port.currentData() or "", self.baud.currentData())
 
-    def _use_grid(self):
-        if self.tm.gps_grid:
-            self.ctx.set("grid", self.tm.gps_grid)
-            self.ctx.info(f"Grid locator set to {self.tm.gps_grid} from GPS.")
+    def _use_grid(self, on: bool):
+        self.ctx.settings.set("gps_position", bool(on))
+        g = self.tm.gps_grid
+        if on and g and g[:6].lower() != (self.ctx.settings.get("grid") or "")[:6].lower():
+            grid = g[:4].upper() + g[4:6].lower()
+            self.ctx.set("grid", grid)
+            self.ctx.info(f"Grid locator set to {grid} from GPS.")
 
     def _refresh(self):
         if not self.isVisible():
@@ -229,8 +242,7 @@ class TimeTab(QWidget):
         self.detail.setText(f"  {SOURCE_NAMES[c.source]}   offset {c.offset:+.3f} s{age}")
         for key, b in self.src_btns.items():
             b.setChecked(key == c.source)
-        self.grid_btn.setEnabled(bool(self.tm.gps_grid))
-        self.grid_btn.setText(f"USE GPS GRID {self.tm.gps_grid}" if self.tm.gps_grid else "USE GPS GRID")
+        self.grid_btn.setText(f"GRID FROM GPS {self.tm.gps_grid[:6]}" if self.tm.gps_grid else "GRID FROM GPS")
         self.note.setText(self.tm.status or
                           "COMPUTER CLOCK trusts Windows. INTERNET TIME checks time servers "
                           "directly. GPS reads a receiver's serial data. DECODED SIGNALS lines "

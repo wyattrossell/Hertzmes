@@ -210,6 +210,7 @@ def test_voice_link_plays_the_sdr_and_keeps_quiet_between_signals(rtl, monkeypat
     rx = _receiver(rtl, said)
     rx.set_freq(145_800_000)
     link = voice.VoiceLink(sd=fake)
+    link.denoise = False                                 # this test is about routing: the sound must pass unchanged
     link.sdr = rx
     link.error.connect(said.append)
     assert link.start(sdr.IN, "Radio TX") and not said

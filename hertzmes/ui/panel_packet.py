@@ -121,6 +121,8 @@ class PacketPanel(QWidget):
     def _heard(self, frame) -> None:
         self.count += 1
         rep = ax25.parse_aprs(frame)
+        if rep.lat is not None:                  # the map shows what the radio hears too
+            self.ctx.positionHeard.emit("aprs", rep)
         stamp = time.strftime("%H:%M", time.gmtime(timesync.now()))
         via = f" via {','.join(frame.path)}" if frame.path else ""
         me = self._mycall()
