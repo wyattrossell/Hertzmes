@@ -9,8 +9,13 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
                                QStackedWidget, QVBoxLayout, QWidget)
+
+RAIL = ("RIG", "DIGI", "SCAN", "MSG", "LOG", "SAT")      # pages with a button of their own down the side
+MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD, ON A MAP",
+             "ROTOR": "ROTOR\nTURN THE ANTENNA", "SECURE": "SECURE\nSECURED MESSAGING",
+             "SETUP": "SETUP\nRADIOS, STATION, SDR"}
 
 from .. import __version__, timesync
 from . import theme
@@ -76,13 +81,36 @@ class MainWindow(QWidget):
         rail = QVBoxLayout()
         rail.setSpacing(3)
         rail.setContentsMargins(0, 0, 0, 0)
+        # A small touch screen has room for eight finger-sized buttons down its side. The pages
+        # used all the time are on the rail; the rest are one tap further, behind MORE.
+        self.more_page = QWidget()
+        tiles = QGridLayout(self.more_page)
+        tiles.setContentsMargins(0, 0, 0, 0)
+        tiles.setSpacing(10)
+        self.rail_buttons = []
         for i, (name, page) in enumerate(pages):
             self.stack.addWidget(page)
-            b = button(name, "nav", checkable=True)
-            b.setFixedWidth(84)
-            b.setSizePolicy(b.sizePolicy().horizontalPolicy(), b.sizePolicy().Policy.Expanding)
+            on_rail = name in RAIL
+            b = button(name if on_rail else MORE_TEXT.get(name, name), "nav" if on_rail else "tile", checkable=True)
             self.nav.addButton(b, i)
-            rail.addWidget(b, 1)
+            if on_rail:
+                b.setFixedWidth(84)
+                b.setSizePolicy(b.sizePolicy().horizontalPolicy(), b.sizePolicy().Policy.Expanding)
+                rail.addWidget(b, 1)
+                self.rail_buttons.append(b)
+            else:
+                k = tiles.count()
+                tiles.addWidget(b, k // 2, k % 2)
+        tiles.setRowStretch(tiles.rowCount(), 1)
+        self.more_index = self.stack.addWidget(self.more_page)
+        self.more_btn = button("MORE", "nav", checkable=True)
+        self.more_btn.setFixedWidth(84)
+        self.more_btn.setSizePolicy(self.more_btn.sizePolicy().horizontalPolicy(),
+                                    self.more_btn.sizePolicy().Policy.Expanding)
+        self.more_btn.clicked.connect(lambda: self.stack.setCurrentIndex(self.more_index))
+        rail.addWidget(self.more_btn, 1)
+        self.rail_buttons.append(self.more_btn)
+        self.stack.currentChanged.connect(self._page_shown)
         # on-screen keyboard switch: off for operators using a hardware keyboard
         self.osk = OnScreenKeyboard(ctx, self)
         self.kbd_btn = button("KBD", checkable=True)
@@ -136,11 +164,28 @@ class MainWindow(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(1000)
+        # Sizes are only right once the theme has been applied to every widget. Without this the
+        # window believes, until it is first shown, that it needs more room than a small screen has.
+        for w in [self] + self.findChildren(QWidget):
+            w.ensurePolished()
+        for lay in self.findChildren(QLayout):   # what the layouts worked out before that is stale
+            lay.invalidate()
 
     def show_page(self, name: str) -> None:
         i = self.page_index[name]
         self.nav.button(i).setChecked(True)
         self.stack.setCurrentIndex(i)
+
+    def _page_shown(self, index: int) -> None:
+        """MORE is lit while its own page, or one of the pages behind it, is showing."""
+        behind = index == self.more_index or self.nav.button(index) not in self.rail_buttons
+        self.more_btn.setChecked(behind)
+        if index == self.more_index:             # the list of pages itself: none of them is "the one showing"
+            b = self.nav.checkedButton()
+            if b is not None:
+                self.nav.setExclusive(False)
+                b.setChecked(False)
+                self.nav.setExclusive(True)
 
     def _forecast_to(self, grid: str) -> None:
         """PATH on the GRID page: forecast the path to a station that was heard."""

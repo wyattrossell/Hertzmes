@@ -21,7 +21,8 @@ from ..modem import psk31, rtty
 from .waterfall import Waterfall
 from .widgets import TouchCombo, button, label, restyle, touch_scroll
 
-MODES = ["FT8", "FT4", "JS8", "PSK31", "RTTY", "SSTV"]
+MODES = ["FT8", "FT4", "JS8", "PSK31", "RTTY", "SSTV", "PKT"]
+FIXED_TONE_MODES = ("SSTV", "PKT")          # nothing to tune on the waterfall
 LOW_TONE_MODES = ("FT8", "FT4", "JS8")     # frequency names the lowest tone, not the centre
 SEND_LABEL = {"clear": "SEND", "sign": "SEND SIGNED", "encrypt": "SEND ENCRYPTED"}
 KEYBOARD = {
@@ -593,8 +594,8 @@ class DigiPage(QWidget):
         ctl = QHBoxLayout()
         ctl.setSpacing(6)
         for m in MODES:
-            b = button(m, checkable=True)
-            b.setFixedWidth(58)
+            b = button(m, "seg", checkable=True)
+            b.setFixedWidth(50)                  # seven of them have to fit a 7-inch screen
             b.clicked.connect(lambda _=False, m=m: self.set_mode(m))
             group.addButton(b)
             self.mode_btns[m] = b
@@ -619,17 +620,20 @@ class DigiPage(QWidget):
         ctl.addWidget(self.level)
 
         from .panel_js8 import Js8Panel          # imported here: it needs SlotClock from this module
+        from .panel_packet import PacketPanel
         from .panel_sstv import SstvPanel
 
         self.kb = KeyboardPanel(self)
         self.slot = SlotPanel(self)
         self.js8 = Js8Panel(self)
         self.sstv = SstvPanel(self)
+        self.pkt = PacketPanel(self)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.slot)
         self.stack.addWidget(self.js8)
         self.stack.addWidget(self.kb)
         self.stack.addWidget(self.sstv)
+        self.stack.addWidget(self.pkt)
         self.panel = self.slot
 
         self.status = label("", "note")
@@ -659,9 +663,13 @@ class DigiPage(QWidget):
     def _panel_for(self, mode: str):
         if mode == "SSTV":
             return self.sstv
+        if mode == "PKT":
+            return self.pkt
         return self.js8 if mode == "JS8" else (self.slot if mode in codec.PROTOCOLS else self.kb)
 
     def _scene(self):
+        if self.mode == "PKT":
+            return None                          # the simulated band has no packet stations: only what is sent comes back
         return simband.scene_for(self.mode, self.ctx.settings.get("callsign") or "")
 
     def set_mode(self, mode: str) -> None:
@@ -674,8 +682,10 @@ class DigiPage(QWidget):
         self.freq = float(self.ctx.settings.get("slot_freq" if self._is_slot() else "digi_freq"))
         self.panel.activate(mode)
         self.stack.setCurrentWidget(self.panel)
-        tunable = mode != "SSTV"                 # SSTV tones are fixed and the picture needs the room
-        self.wf.setVisible(tunable)
+        tunable = mode not in FIXED_TONE_MODES
+        self.wf.setVisible(mode != "SSTV")       # SSTV's picture needs the room
+        if mode == "PKT":
+            self.freq = 1700.0                   # the waterfall's marker spans the two packet tones
         for w in self.freq_widgets:
             w.setVisible(tunable)
         self.wf.snap_enabled = not self._is_slot()
@@ -686,6 +696,8 @@ class DigiPage(QWidget):
     def _picked(self, hz: float) -> None:
         """Waterfall tap: keyboard modes centre on the signal, slot modes put the
         lowest transmit tone so the signal is centred under the finger."""
+        if self.mode in FIXED_TONE_MODES:
+            return
         self.set_freq(hz - self.panel.bandwidth / 2 if self._is_slot() else hz)
 
     def set_freq(self, hz: float) -> None:

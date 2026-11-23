@@ -76,6 +76,27 @@ data folder, never your real Hertzmes settings.
   transmit. The HackRF is the stand-in program `tests/fake_hackrf.py` (the receiver's
   `_make` and the page's `_program` are pointed at it before anything runs); under a minute.
 
+- `23_scan_keep.py` drives what the SCAN page keeps: bookmarks, the record of signals
+  heard, a recording and its playback in place of the receiver, the bookmark scanner, the
+  list of decoded text, and deleting each. Stand-in HackRF; under a minute.
+
+- `24_direction.py` drives FIND DIRECTION on the ROTOR page with the simulated rotator and
+  the stand-in HackRF, with a pretended antenna pattern laid over what the receiver reads;
+  about a minute.
+
+- `25_decoders.py` plays recordings holding an APRS packet and a weather-radio alert in
+  place of the receiver and expects the text under MESSAGES DECODED (and the alert's
+  banner), then fills the AIRCRAFT view from a stand-in for a HackRF on 1090 MHz; half a
+  minute.
+
+- `26_packet.py` drives DIGI > PKT with the simulated radio: beacon, message, a message
+  for this station, AUTO ACK. Each transmission's audio is kept and played to the panel,
+  so what is checked is what went out; twenty seconds.
+
+Since 2026-11-23 the window really is 853x533 in these checks (it used to come up wider
+than asked, because sizes were worked out before the theme was applied). A check that
+passes only at a wider window is a real finding about the 7-inch screen.
+
 A modal window that nobody answers hangs a check for ever: give each run a time limit and
 stop only that check's own process.
 

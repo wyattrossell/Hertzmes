@@ -62,11 +62,13 @@ def audio_for(name):
 def test_mode_table_matches_published_timings():
     line = {n: round(m.line_ms, 3) for n, m in sstv.MODES.items()}
     assert line == {"Robot 36": 150.0, "Martin M2": 226.798, "Scottie S2": 277.692,
-                    "Scottie S1": 428.22, "Martin M1": 446.446}
+                    "Scottie S1": 428.22, "Martin M1": 446.446,
+                    "PD90": 703.04, "PD120": 508.48, "PD180": 754.24}
     assert {n: m.vis for n, m in sstv.MODES.items()} == {
-        "Robot 36": 8, "Martin M2": 40, "Scottie S2": 56, "Scottie S1": 60, "Martin M1": 44}
-    assert [m.name for m in sstv.by_speed()] == ["Robot 36", "Martin M2", "Scottie S2",
-                                                 "Scottie S1", "Martin M1"]
+        "Robot 36": 8, "Martin M2": 40, "Scottie S2": 56, "Scottie S1": 60, "Martin M1": 44,
+        "PD90": 99, "PD120": 95, "PD180": 96}
+    assert [m.name for m in sstv.by_speed()] == ["Robot 36", "Martin M2", "Scottie S2", "PD90",
+                                                 "Scottie S1", "Martin M1", "PD120", "PD180"]
     assert sstv.MODES["Robot 36"].seconds == pytest.approx(36.9, abs=0.1)
     assert sstv.MODES["Martin M1"].seconds == pytest.approx(115.2, abs=0.1)
 
@@ -205,3 +207,159 @@ def test_picture_edges_are_clean():
         grey = np.full((m.height, m.width, 3), 128, np.uint8)
         d, _ = decode(padded(sstv.encode(grey, m)))
         assert np.abs(d.image[8:-8].astype(int) - 128).max() <= 16, name     # was over 100 at the edge
+
+
+# ---- PD modes: two picture lines in every transmitted line -----------------------------------
+BARS = np.array([(255, 255, 255), (255, 255, 0), (0, 255, 255), (0, 255, 0), (255, 0, 255),
+                 (255, 0, 0), (0, 0, 255), (0, 0, 0)])
+
+
+def bar_error(image):
+    """Largest error in the middle of the eight colour bars of make_card()."""
+    h, w, _ = image.shape
+    return np.abs(image[h // 4].reshape(8, w // 8, 3)[:, 12:-12].mean(axis=1) - BARS).max()
+
+
+def stripes(image):
+    """Contrast of the card's fine vertical lines, measured where the card has them: about
+    200 on the card itself, and next to nothing if the picture sits 4 pixels to one side."""
+    h, w, _ = image.shape
+    bright = (np.arange(w) // 8) % 2 == 0
+    inner = (np.arange(w) >= 8) & (np.arange(w) < w - 8)
+    grey = image[h * 3 // 4 + 4:-4].astype(float).mean(axis=2)
+    return grey[:, bright & inner].mean() - grey[:, ~bright & inner].mean()
+
+
+def mistuned(a, shift):
+    size = 1 << (len(a) - 1).bit_length()                               # a quick length for the FFT
+    spec = np.fft.fft(a.astype(np.float64), size)
+    spec[size // 2:] = 0                                                # analytic signal
+    moved = 2 * np.fft.ifft(spec)[:len(a)] * np.exp(2j * np.pi * shift * np.arange(len(a)) / 12000)
+    return np.real(moved).astype(np.float32)
+
+
+def off_rate(a, error):
+    t = np.arange(int(len(a) / (1 + error))) * (1 + error)
+    return np.interp(t, np.arange(len(a)), a).astype(np.float32)
+
+
+def test_pd_modes_match_published_timings():
+    pd = {n: m for n, m in sstv.MODES.items() if m.kind == "pd"}
+    assert {n: (m.width, m.height, m.rows) for n, m in pd.items()} == {
+        "PD90": (320, 256, 2), "PD120": (640, 496, 2), "PD180": (640, 496, 2)}
+    # pixel times of 532, 190 and 286 microseconds
+    assert {n: round(m.scan_ms / m.width * 1000) for n, m in pd.items()} == {
+        "PD90": 532, "PD120": 190, "PD180": 286}
+    for m in pd.values():
+        assert [(k, ms) for k, ms, _ in m.segments(0)[:2]] == [("tone", 20.0), ("tone", 2.08)]
+        assert [what for k, _, what in m.segments(0) if k == "scan"] == ["Y", "RY", "BY", "Y2"]
+        assert m.sync_ms == 20.0 and m.sync_at_ms == 0.0 and m.prefix_ms == 0.0
+    # the picture alone takes 89.989, 126.103 and 187.052 s; the header adds 0.91 s
+    assert sstv.MODES["PD90"].seconds == pytest.approx(89.989 + 0.91, abs=0.001)
+    assert sstv.MODES["PD120"].seconds == pytest.approx(126.103 + 0.91, abs=0.001)
+    assert sstv.MODES["PD180"].seconds == pytest.approx(187.052 + 0.91, abs=0.001)
+    assert all(m.rows == 1 for m in sstv.MODES.values() if m.kind != "pd")
+    a = audio_for("PD120")
+    assert a.dtype == np.float32 and len(a) == pytest.approx(sstv.MODES["PD120"].seconds * 12000, abs=2)
+
+
+@pytest.mark.parametrize("name,floor", [("PD90", 26.5), ("PD120", 20.5), ("PD180", 22.5)])
+def test_pd_round_trip(name, floor):
+    m = sstv.MODES[name]
+    d, ev = decode(padded(audio_for(name), sigma=0.002))
+    kinds = [e[0] for e in ev]
+    assert ev[0] == ("start", name) and ev[-1] == ("done", name) and kinds.count("line") == m.height
+    # "line" events count picture lines, top to bottom, although they arrive two at a time
+    assert [e[1] for e in ev if e[0] == "line"] == list(range(m.height))
+    assert not d.active and d.line == m.height and d.image.shape == (m.height, m.width, 3)
+    card = make_card(m.width, m.height)
+    assert psnr(d.image, card) >= floor
+    assert bar_error(d.image) < 12                      # colour order, and the shared colour scans
+    assert stripes(d.image) >= 0.7 * stripes(card)      # nothing is displaced sideways
+
+
+def test_pd_picture_fills_from_the_top_two_lines_at_a_time():
+    m = sstv.MODES["PD120"]
+    x = padded(audio_for("PD120"))
+    d = sstv.Decoder()
+    seen = []
+    for i in range(0, len(x) // 3, 2048):
+        new = [e[1] for e in d.feed(x[i:i + 2048]) if e[0] == "line"]
+        assert len(new) % 2 == 0 and d.line % 2 == 0
+        seen += new
+    assert d.active and d.mode is m and 100 < d.line < m.height and seen == list(range(d.line))
+    assert d.image[:d.line].any(axis=(1, 2)).all() and not d.image[d.line:].any()
+
+
+def test_pd120_built_from_the_published_description():
+    """The signal is put together here from the description of the mode alone (the header,
+    then 248 lines of sync, porch, Y of the upper line, R-Y, B-Y, Y of the lower line),
+    sharing nothing with sstv.encode: the order of the scans is what this is about."""
+    def yuv(r, g, b):
+        return (16 + (65.738 * r + 129.057 * g + 25.064 * b) / 256,
+                128 + (112.439 * r - 94.154 * g - 18.285 * b) / 256,
+                128 + (-37.945 * r - 74.494 * g + 112.439 * b) / 256)
+
+    def hz(value):
+        return 1500 + value * 800 / 255
+
+    red, blue, green, yellow = (255, 0, 0), (0, 0, 255), (0, 255, 0), (255, 255, 0)
+    tones = [(0.3, 1900), (0.01, 1200), (0.3, 1900), (0.03, 1200)]
+    bits = [1, 1, 1, 1, 1, 0, 1]                                        # 95, low bit first
+    tones += [(0.03, 1100 if b else 1300) for b in bits + [sum(bits) % 2]] + [(0.03, 1200)]
+    for line in range(248):
+        left, right = (yuv(*red), yuv(*blue)) if line < 124 else (yuv(*green), yuv(*yellow))
+        tones += [(0.020, 1200), (0.00208, 1500)]
+        for part in (0, 1, 2, 0):                                       # Y, R-Y, B-Y, Y
+            tones += [(0.0608, hz(left[part])), (0.0608, hz(right[part]))]
+    ends = np.cumsum([s for s, _ in tones])
+    which = np.searchsorted(ends, (np.arange(int(ends[-1] * 12000)) + 0.5) / 12000)
+    freq = np.array([f for _, f in tones])[np.minimum(which, len(tones) - 1)]
+    audio = (0.5 * np.sin(2 * np.pi * np.cumsum(freq) / 12000)).astype(np.float32)
+    d, ev = decode(padded(audio))
+    assert ev[0] == ("start", "PD120") and ev[-1] == ("done", "PD120")
+    for rows, cols, colour in [(slice(8, 240), slice(16, 304), red), (slice(8, 240), slice(336, 624), blue),
+                               (slice(256, 488), slice(16, 304), green),
+                               (slice(256, 488), slice(336, 624), yellow)]:
+        block = d.image[rows, cols].reshape(-1, 3).astype(int)
+        assert np.abs(block.mean(axis=0) - colour).max() < 6 and np.abs(block - colour).max() < 30
+
+
+@pytest.mark.parametrize("name,floor", [("PD120", 18.5), ("PD90", 22.5)])
+def test_pd_mistuned_and_noisy(name, floor):
+    m = sstv.MODES[name]
+    d, ev = decode(padded(mistuned(audio_for(name), 50.0), sigma=0.05))     # about 17 dB SNR
+    assert ev[0] == ("start", name) and ev[-1] == ("done", name)
+    card = make_card(m.width, m.height)
+    assert psnr(d.image, card) >= floor
+    assert bar_error(d.image) < 28 and stripes(d.image) >= 0.7 * stripes(card)
+
+
+@pytest.mark.parametrize("name,error,floor", [("PD120", 0.0005, 20.5), ("PD120", -0.0003, 20.5),
+                                              ("PD90", -0.0005, 26.0)])
+def test_pd_sound_card_rate_error(name, error, floor):
+    m = sstv.MODES[name]
+    d, ev = decode(padded(off_rate(audio_for(name), error)))
+    assert ev[0] == ("start", name) and ev[-1] == ("done", name)
+    card = make_card(m.width, m.height)
+    # 500 ppm unfollowed would move the last line of a PD120 picture 330 pixels sideways
+    assert psnr(d.image, card) >= floor and bar_error(d.image) < 12
+    assert stripes(d.image) >= 0.7 * stripes(card)      # the stripes are in the last lines sent
+
+
+@pytest.mark.parametrize("name", ["PD120", "PD90"])
+def test_pd_start_without_header(name):
+    m = sstv.MODES[name]
+    a = audio_for(name)
+    cut = int((0.91 + 30.3 * m.line_ms / 1000) * 12000)                 # part-way through line pair 30
+    d, ev = decode(padded(a[cut:], lead=0), start=name)
+    lines = [e[1] for e in ev if e[0] == "line"]
+    assert len(lines) >= m.height - 70 and lines == list(range(len(lines)))
+    assert not any(e[0] == "start" for e in ev)
+    card = make_card(m.width, m.height)
+    # the picture is right, displaced by the pairs that were missed: always a whole pair, so
+    # every line keeps its own colour
+    scores = {off: psnr(d.image[40:m.height // 2 - 70], card[40 + off:m.height // 2 - 70 + off])
+              for off in range(56, 70)}
+    best = max(scores, key=scores.get)
+    assert best in (62, 64) and scores[best] >= 24.0

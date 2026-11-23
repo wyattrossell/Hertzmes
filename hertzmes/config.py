@@ -71,12 +71,17 @@ DEFAULTS: dict[str, Any] = {
     "secure_enabled": False,  # secured messaging (SECURE page); off until the operator accepts the notice
     "last_preset": "",
     "ptt_latch": False,
-    "sdr_kind": "rtl",       # which receiver: "rtl" (RTL-SDR through rtl_tcp) or "hackrf"
+    "aprs_path": "WIDE1-1,WIDE2-1",   # digipeater path for packets sent from the PKT panel
+    "aprs_ack": False,       # acknowledge packet messages addressed to this station (a transmission)
+    "aprs_msgid": 0,         # number of the last packet message sent
+    "decode_morse": False,   # decode Morse from what the SDR hears in USB / LSB (it prints nonsense on speech)
+    "sdr_kind": "rtl",      # which receiver: "rtl" (RTL-SDR through rtl_tcp) or "hackrf"
     "sdr_hackrf": "",        # where hackrf_transfer is (the program or its folder); blank = look for it
     "sdr_addr": "127.0.0.1:1234",   # where rtl_tcp (the RTL-SDR's server) answers
     "sdr_gain": "auto",      # tuner gain in dB, or "auto"
     "sdr_ppm": 0,            # the dongle's frequency error, parts per million
-    "sdr_squelch": True,     # voice through the SDR: silence instead of noise between signals
+    "sdr_quiet": 0.35,       # how steady the FM discriminator must be for the squelch to open (smaller = stricter)
+    "sdr_squelch": True,    # voice through the SDR: silence instead of noise between signals
     "sdr_duplex": False,     # voice through the SDR: go on listening while talking (headphones)
     "sat_step": 5000,       # Hz: tuning step of a radio set by hand, for satellite dial prompts
     "sat_radio": {},         # satellite name -> which of its transponders was chosen

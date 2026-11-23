@@ -83,7 +83,7 @@ class ImageView(QWidget):
         self.colors, self.empty_text = colors, empty_text
         self._img: QImage | None = None
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setMinimumSize(120, 96)
+        self.setMinimumSize(120, 80)         # small enough for the whole panel to fit a 533-pixel-high screen
 
     def set_image(self, img: QImage | None) -> None:
         self._img = img

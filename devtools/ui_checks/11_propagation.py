@@ -197,7 +197,8 @@ pp.power.activated.emit(pp.power.currentIndex())
 # ---- tap the map: Japan ------------------------------------------------------------------------------------
 frame = pp.map._frame()
 spot = pp.map._xy(35.5, 139.5)
-QTest.mouseClick(pp.map, Qt.LeftButton, pos=QPoint(int(spot.x()), int(spot.y())))
+# at the tablet's size one pixel of this map is more than half a degree: tap the nearest pixel, not the one above
+QTest.mouseClick(pp.map, Qt.LeftButton, pos=QPoint(round(spot.x()), round(spot.y())))
 pump(0.2)
 assert pp.target.text() == "PM95", pp.target.text()
 assert 10500 < pp.path.km < 11200 and len(pp.hours) == 24

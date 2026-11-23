@@ -234,6 +234,7 @@ class PropPage(QWidget):
 
         self.indices = label("", "value")
         self.indices_note = label("", "note")
+        self.indices_note.setWordWrap(True)  # its longest text is wider than a small screen
         icol = QVBoxLayout()
         icol.setSpacing(0)
         icol.addWidget(self.indices)

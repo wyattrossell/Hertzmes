@@ -48,8 +48,17 @@ class TouchCombo(QComboBox):
         super().__init__(parent)
         self.setView(QListView())
         self.setMaxVisibleItems(7)
+        # the box may be narrower than its longest entry (small screens); the list that drops
+        # down is then made wide enough to read
+        self.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumContentsLength(6)
         for it in items:
             self.addItem(str(it), it)
+
+    def showPopup(self):
+        view = self.view()
+        view.setMinimumWidth(min(view.sizeHintForColumn(0) + 36, max(self.width(), self.window().width() - 40)))
+        super().showPopup()
 
     def select_data(self, data) -> bool:
         i = self.findData(data)

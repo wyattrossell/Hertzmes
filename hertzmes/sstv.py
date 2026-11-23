@@ -8,6 +8,12 @@ choice of mode is the trade between speed and resolution.
 
 Timings follow the published mode specifications (N7CXI, "Proposal for SSTV Mode
 Specifications").
+
+The PD modes (G4IJE; PD120 is what the International Space Station sends) put two
+picture lines into every transmitted line: one long sync pulse, then the brightness
+of the first line, the two colour-difference signals shared by the pair, and the
+brightness of the second line. For them `Mode.rows` is 2, and `Decoder.line` and the
+("line", y) events still count picture lines: two arrive together.
 """
 
 from __future__ import annotations
@@ -28,12 +34,16 @@ class Mode:
     vis: int
     width: int
     height: int
-    kind: str                 # "martin" | "scottie" | "robot36"
+    kind: str                 # "martin" | "scottie" | "robot36" | "pd"
     scan_ms: float            # one colour scan (Robot: the luminance scan)
 
     def segments(self, y: int) -> list[tuple]:
-        """One line as ("tone", ms, Hz) and ("scan", ms, channel) pieces."""
+        """One transmitted line as ("tone", ms, Hz) and ("scan", ms, channel) pieces. y is the
+        picture line it starts with."""
         s = self.scan_ms
+        if self.kind == "pd":     # picture lines y ("Y") and y + 1 ("Y2") share their colour
+            return [("tone", 20.0, SYNC), ("tone", 2.08, BLACK), ("scan", s, "Y"), ("scan", s, "RY"),
+                    ("scan", s, "BY"), ("scan", s, "Y2")]
         if self.kind == "martin":
             return [("tone", 4.862, SYNC), ("tone", 0.572, BLACK), ("scan", s, "G"),
                     ("tone", 0.572, BLACK), ("scan", s, "B"), ("tone", 0.572, BLACK),
@@ -52,7 +62,13 @@ class Mode:
         return 9.0 if self.kind == "scottie" else 0.0
 
     @property
+    def rows(self) -> int:
+        """Picture lines carried by one transmitted line."""
+        return 2 if self.kind == "pd" else 1
+
+    @property
     def line_ms(self) -> float:
+        """One transmitted line (a PD mode's holds two picture lines)."""
         return sum(seg[1] for seg in self.segments(0))
 
     @property
@@ -67,12 +83,13 @@ class Mode:
 
     @property
     def sync_ms(self) -> float:
-        return 4.862 if self.kind == "martin" else 9.0
+        return {"martin": 4.862, "pd": 20.0}.get(self.kind, 9.0)
 
     @property
     def seconds(self) -> float:
         """Whole transmission including the VIS header."""
-        return 0.3 + 0.01 + 0.3 + 10 * VIS_BIT + (self.prefix_ms + self.height * self.line_ms) / 1000
+        lines = self.height // self.rows
+        return 0.3 + 0.01 + 0.3 + 10 * VIS_BIT + (self.prefix_ms + lines * self.line_ms) / 1000
 
 
 MODES = {m.name: m for m in [
@@ -81,6 +98,9 @@ MODES = {m.name: m for m in [
     Mode("Scottie S2", 56, 320, 256, "scottie", 88.064),
     Mode("Scottie S1", 60, 320, 256, "scottie", 138.240),
     Mode("Martin M1", 44, 320, 256, "martin", 146.432),
+    Mode("PD90", 99, 320, 256, "pd", 170.240),        # 532 us a pixel
+    Mode("PD120", 95, 640, 496, "pd", 121.600),       # 190 us a pixel
+    Mode("PD180", 96, 640, 496, "pd", 183.040),       # 286 us a pixel
 ]}
 _BY_VIS = {m.vis: m for m in MODES.values()}
 
@@ -133,8 +153,12 @@ def encode(image: np.ndarray, mode: Mode, amplitude: float = 0.5) -> np.ndarray:
         pair = np.arange(mode.height) // 2 * 2
         nxt = np.minimum(pair + 1, mode.height - 1)
         channel = {"Y": y, "RY": (ry[pair] + ry[nxt]) / 2, "BY": (by[pair] + by[nxt]) / 2}
-    for line in range(mode.height):
-        for kind, ms, what in mode.segments(line):
+    elif mode.kind == "pd":                # one entry for each pair of picture lines
+        y, ry, by = _rgb_to_yuv(image)
+        channel = {"Y": y[0::2], "Y2": y[1::2], "RY": (ry[0::2] + ry[1::2]) / 2,
+                   "BY": (by[0::2] + by[1::2]) / 2}
+    for line in range(mode.height // mode.rows):
+        for kind, ms, what in mode.segments(line * mode.rows):
             durations.append(ms)
             freqs.append(np.array([what]) if kind == "tone"
                          else BLACK + (WHITE - BLACK) * channel[what][line] / 255.0)
@@ -348,8 +372,8 @@ class Decoder:
                     values[-k:] = values[-k - 1]
                     self._store(y, what, values)
                 at += n
-            self.line += 1
-            events.append(("line", y))
+            self.line += m.rows
+            events += [("line", row) for row in range(y, self.line)]
             self._t0 += per_line + self._rate
             if self.line >= m.height:
                 self.active = False
@@ -366,6 +390,12 @@ class Decoder:
             img[y, :, "RGB".index(channel)] = np.round(values)
             return
         self._chroma[channel] = values
+        if m.kind == "pd":                     # the second brightness scan completes the pair
+            if channel == "Y2":
+                ch = self._chroma
+                img[y] = _yuv_to_rgb(ch["Y"], ch["RY"], ch["BY"])
+                img[y + 1] = _yuv_to_rgb(ch["Y2"], ch["RY"], ch["BY"])
+            return
         if channel == "Y":
             self._chroma[("Y", y)] = values
             return

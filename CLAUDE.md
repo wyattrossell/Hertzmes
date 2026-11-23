@@ -300,7 +300,7 @@ started by `Ctx.apply_gateway()` from `app.main` (NOT by `Ctx()`), SETUP > GATEW
 - Whether the QMX can transmit VARA / ARDOP (multi-tone) is not known; JS8 works on both
   radios.
 
-Found on the way and NOT fixed (tell the user, fix when asked): with empty settings the
+FIXED on 2026-11-23 (see "Everything at once" below). As found then: with empty settings the
 main window cannot shrink to 853x533. `minimumSizeHint` is 1153x544 because of three
 older things: the RADIOS tab of SETUP is 816 wide, the PROP page's "No solar numbers yet"
 label has no word wrap (737 wide; only shown before the first solar numbers), and the
@@ -452,9 +452,62 @@ messages while being completely offline from the internet."
 - My choices, told to the user: what is decoded is what is openly broadcast or amateur;
   pagers, phones, trunked or encrypted traffic are not built. Detection threshold 8 dB.
 - Tests `tests/test_scan.py`, check `22`. 418 tests passed.
-- NEXT, in the order offered: decoders for a selected signal, all offline: packet / APRS
-  (AX.25 1200 baud), NOAA SAME, RDS, AIS, ADS-B; then PD120, an adjustable squelch, and
-  the FZ-M1 window fit (the rail and the SETUP tab bar are both over-full now).
+- The decoders, PD120, the squelch level and the FZ-M1 fit were all done the next day
+  (see "Let do all these things" below).
+
+## "Let do all these things" (2026-11-23): decoders, keeping signals, direction, screen fit
+
+The user asked what else would make the program more powerful, I listed ideas, and they
+said: "Let do all these things. I leave the HackRF connected while you build." Stored on
+GitHub first (commit 5644d01; the list had included saving the work, so I took that as the
+word to commit and push).
+
+Built that day, each with tests and a screen check (669 tests at the last full run):
+- Four decoders were written by helper agents working in parallel, each in files of its
+  own, then tested by me through the program's own FM receiver chain
+  (`tests/test_decoders.py`): `hertzmes/ax25.py` (packet / APRS both ways, 51 tests),
+  `same.py` (NOAA alert bursts, 44) and `ais.py` (ship positions, 39), `adsb.py`
+  (aircraft, 40), `cw.py` (Morse both ways, 42), and the PD90 / PD120 / PD180 modes in
+  `sstv.py` (timings from PySSTV and classicsstv.com, fetched by that agent).
+- `hertzmes/decoders.py`: `Bank` (listens to `Ctx.sdr` through `Receiver.passive`, runs
+  the decoders on its own thread, calls `Ctx.decodedText`) and `Aircraft` (a HackRF on
+  1090 MHz through `sdr.HackRfRaw` at 2 MS/s). `Ctx._decoded` keeps the text in
+  `Ctx.messages` and raises a banner for a weather alert. AIS is fed from
+  `NbfmDemod.on_disc` only on the two AIS channels. Morse needs `decode_morse` (no button).
+- `hertzmes/sigstore.py`: `Bookmarks`, `Activity` (signals heard), `Recorder` / `Playback`
+  / `recordings()`, `Messages`. `Receiver.tap`, `.override`, `.centre`.
+- SCAN page: the box above the list chooses SIGNALS FOUND / BOOKMARKS / HEARD BEFORE /
+  MESSAGES DECODED / RECORDINGS / AIRCRAFT; SAVE, REC, SCAN buttons; AIRCRAFT view.
+- DIGI > PKT (`ui/panel_packet.py`): packet / APRS beacon, messages, AUTO ACK (off by
+  default: my choice, an answer is a transmission). The DIGI mode buttons are 50 px wide
+  with their own style (`kind="seg"`) so that seven fit.
+- `hertzmes/df.py` and FIND DIRECTION on the ROTOR page (`DirectionFinder`).
+- Squelch level (`sdr_quiet`, SETUP > SDR).
+- THE FZ-M1 FIT: the rail is RIG, DIGI, SCAN, MSG, LOG, SAT, MORE (+ KBD), 56 px each at
+  853x533; PROP, GRID, ROTOR, SECURE and SETUP are tiles on the MORE page
+  (`main_window.RAIL`, `rail_buttons`, `more_btn`, `more_index`). `TouchCombo` may be
+  narrower than its longest entry; tabs are narrower; the GRID top row and the SSTV picture
+  box were trimmed. The window used to come up wider than asked because layouts had been
+  worked out before the theme was applied: `MainWindow.__init__` now polishes every widget
+  and invalidates every layout. Since then the checks really run at 853x533.
+- Check `14` and `10` were changed for the MORE page; `11` taps the nearest pixel.
+
+What a later session must know:
+- NONE of the new decoders has met a live signal. The real HackRF was in use by the
+  user's running program during the build (its own message said so), so the aircraft view
+  was not tried on it until the restart at the end, if at all: see the last message of
+  that day in the transcript.
+- A check or test that pushes audio into `decoders.Bank` faster than real time overflows
+  its queue (60 blocks) and loses audio by design: pace it (`_push` in test_decoders).
+- `AudioEngine` does not feed decoders while transmitting, so a mode's own transmission is
+  not decoded in the simulator: check 26 keeps the audio and plays it to the panel.
+- Helper agents: say which files each may touch, forbid everything else, and test their
+  work through the real chain afterwards. Their test vectors "from memory" are marked in
+  their reports (Mic-E examples, some AIS sentences, the SAME event list).
+- Not built from the list: Meteor weather satellite pictures, RDS, weather fax, NAVTEX,
+  offline maps with roads and towns, aircraft and ships drawn on a map (they are lists),
+  GPS position, an installer, clock and frequency calibration from WWV, a live view wider
+  than 2.4 MHz, unattended satellite passes, a button for Morse decoding.
 
 ## Nicknames (built 2026-11-22)
 

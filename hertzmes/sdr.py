@@ -276,6 +276,64 @@ class HackRf:
         return self._front.process(iq * (self._turn * start))
 
 
+class HackRfRaw:
+    """Everything a HackRF delivers around one frequency, just as it comes: for signals too
+    wide or too quick for the listening chain (aircraft transponders, for one). It is only
+    ever started with -r (receive), the RF amplifier off."""
+
+    def __init__(self, program, freq_hz: int, rate: int = 2_000_000, lna: int = 32, vga: int = 30):
+        self._argv = ([program] if isinstance(program, str) else list(program)) + [
+            "-r", "-", "-f", str(int(freq_hz)), "-s", str(int(rate)), "-a", "0", "-l", str(lna), "-g", str(vga)]
+        self.rate = rate
+        self._proc = None
+        self._errors: list[str] = []
+
+    def open(self) -> None:
+        import subprocess
+        import sys
+
+        if not self._argv[0]:
+            raise SdrError("the hackrf_transfer program was not found: see SETUP > SDR")
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        try:
+            self._proc = subprocess.Popen(self._argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          stdin=subprocess.DEVNULL, creationflags=flags)
+        except OSError as e:
+            raise SdrError(f"the HackRF's program (hackrf_transfer) could not be started: {e}") from None
+        threading.Thread(target=HackRf._drain, args=(self, self._proc), name="hackrf-stderr", daemon=True).start()
+
+    def read(self, n: int) -> np.ndarray:
+        if self._proc is None:
+            raise SdrError("the HackRF is not open")
+        try:
+            raw = self._proc.stdout.read(2 * n)
+        except (OSError, ValueError) as e:
+            raise SdrError(f"the HackRF's program (hackrf_transfer) was lost: {e}") from None
+        if len(raw) < 2 * n:
+            time.sleep(0.2)
+            why = self._errors[-1] if self._errors else "it stopped without saying why"
+            raise SdrError(f"the HackRF's program (hackrf_transfer) stopped: {why}. Is the HackRF plugged in, "
+                           "and free of other programs?")
+        return (np.frombuffer(raw, dtype=np.int8).astype(np.float32) / 128.0).view(np.complex64)
+
+    def close(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            for pipe in (proc.stdout, proc.stderr):
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+
+
 def hackrf_info(transfer_path: str, timeout: float = 8.0) -> str:
     """What `hackrf_info` (beside hackrf_transfer) says is plugged in, in one line."""
     import os
@@ -414,6 +472,8 @@ class NbfmDemod:
     def __init__(self):
         self.level_db = -120.0       # strength of what is in the channel, dB below full scale
         self.rough = 3.0             # how noisy the discriminator output is: small when a signal is there
+        self.quiet = QUIET           # the squelch opens under this roughness (smaller = needs a better signal)
+        self.on_disc = None          # fn(discriminator output, radians a sample at 48 kHz): for fast data (AIS)
         self._channel = FirDecimator(lowpass_taps(121, 8000.0, RATE), 5, dtype=np.complex64)   # to 48 kHz
         self._audio = FirDecimator(lowpass_taps(95, 4500.0, 48000), 4)                       # to 12 kHz
         a = 1.0 - np.exp(-1.0 / (FS * 530e-6))                  # de-emphasis from 300 Hz, as an FM receiver has
@@ -433,7 +493,7 @@ class NbfmDemod:
     def open(self) -> bool:
         """True while a carrier is quieting the receiver (what a squelch goes by). It takes a
         few tenths of a second of signal to open and shuts on the first noisy tenth."""
-        return self.rough < QUIET and self.rough_now < 1.5 * QUIET
+        return self.rough < self.quiet and self.rough_now < 1.5 * self.quiet
 
     def process(self, iq: np.ndarray) -> np.ndarray:
         n = len(iq)
@@ -446,6 +506,8 @@ class NbfmDemod:
         self.level_db = float(10 * np.log10(np.mean(np.abs(y) ** 2) + 1e-12))
         d = np.angle(y * np.conj(np.concatenate([[self._prev], y[:-1]])))
         self._prev = y[-1]
+        if self.on_disc is not None:
+            self.on_disc(d)
         self.rough_now = float(np.mean((d - np.mean(d)) ** 2))
         self.rough = 0.5 * self.rough + 0.5 * self.rough_now
         a = self._audio.process((d * (48000 / (2 * np.pi * DEVIATION))).astype(np.float32))
@@ -476,6 +538,9 @@ class Receiver:
         self.connected = False
         self.demod = Demod()
         self.wide = None              # fn(samples, centre Hz, rate): everything the receiver delivers, for a waterfall
+        self.tap = None               # fn(samples at RATE): what is being listened to, before it is demodulated
+        self.override = None          # a source to use instead of the receiver (a recording being played back)
+        self.passive: list = []       # fn(audio) called like the listeners, without keeping the receiver running
         self._sinks: list = []
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
@@ -534,6 +599,11 @@ class Receiver:
     def squelch_open(self) -> bool:
         return self.connected and self.demod.open
 
+    @property
+    def centre(self) -> int:
+        """The frequency in the middle of the samples being listened to (what a recording keeps)."""
+        return self._centre
+
     def set_freq(self, hz: int) -> None:
         hz = int(hz)
         if hz != self.freq:
@@ -579,7 +649,7 @@ class Receiver:
         while not self._stop.is_set():
             src = None
             try:
-                src = self._src = self._make()
+                src = self._src = (self.override or self._make)()
                 if not self.freq:                  # just connected: the radio's frequency is on its way
                     self._retune.wait(2.0)
                 self._in_range(src)
@@ -601,11 +671,16 @@ class Receiver:
                     if wide is not None:
                         # a HackRF delivers ten times more than is listened to: show all of it
                         wide(*(getattr(src, "last_wide", None) or (iq, self._centre, RATE)))
+                    tap = self.tap
+                    if tap is not None:
+                        tap(iq)
                     audio = self.demod.process(iq)
                     if len(audio):
                         with self._lock:
                             sinks = list(self._sinks)
                         for fn in sinks:
+                            fn(audio)
+                        for fn in list(self.passive):
                             fn(audio)
             except SdrError as e:
                 if str(e) != told:                 # said once, not every few seconds while it stays so

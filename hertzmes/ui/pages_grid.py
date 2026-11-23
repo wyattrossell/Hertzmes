@@ -380,21 +380,21 @@ class GridPage(QWidget):
         self.view.addItem("HEARS ME", "hears")
         if not self.view.select_data(s.get("grid_view")):
             self.view.select_data("heard")
-        self.view.setFixedWidth(126)
+        self.view.setFixedWidth(112)
         self.view.activated.connect(lambda _: self._view_changed())
         self.band = TouchCombo()
         self.band.addItem("ALL BANDS", "")
         for name, *_ in BANDS:
             self.band.addItem(name, name)
         self.band.select_data(s.get("grid_band") or "")
-        self.band.setFixedWidth(138)
+        self.band.setFixedWidth(120)
         self.band.activated.connect(lambda _: (s.set("grid_band", self.band.currentData()), self.refresh()))
         self.window_box = TouchCombo()
         for seconds, text in WINDOWS:
             self.window_box.addItem(text, seconds)
         if not self.window_box.select_data(int(s.get("grid_window") or 3600)):
             self.window_box.select_data(3600)
-        self.window_box.setFixedWidth(112)
+        self.window_box.setFixedWidth(104)
         self.window_box.activated.connect(lambda _: (s.set("grid_window", self.window_box.currentData()),
                                                      self.refresh()))
         self.map = GridMap(ctx.colors, s.get("theme"))
@@ -402,9 +402,9 @@ class GridPage(QWidget):
         out_btn = button("−", on_click=lambda: self.map.step_zoom(-1))
         in_btn = button("+", on_click=lambda: self.map.step_zoom(1))
         for b in (out_btn, in_btn):
-            b.setFixedWidth(48)
+            b.setFixedWidth(44)
         world_btn = button("WORLD", on_click=self.map.show_world)
-        world_btn.setFixedWidth(74)
+        world_btn.setFixedWidth(66)
         self.counts = label("", "status")
         top = QHBoxLayout()
         top.setSpacing(6)

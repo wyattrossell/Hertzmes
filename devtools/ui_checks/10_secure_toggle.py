@@ -63,7 +63,7 @@ key = secure.derive_key("shared secret 123", "ALPHA NET")
 
 # ---- a new installation: the feature is off -------------------------------------------------
 assert ctx.settings.get("secure_enabled") is False and not ctx.secure_enabled
-assert not nav_secure.isVisible()
+assert nav_secure.isHidden()
 ctx.set_protection("encrypt", "ALPHA NET")
 assert ctx.protect == "clear" and ctx.protect_text("hello") == "hello"
 assert ctx.inspect(secure.encrypt(key, "move now")) is None       # received traffic is left alone
@@ -87,7 +87,7 @@ assert "does not allow encryption" in text and "$188,491" in text and "AT YOUR O
 assert "ENABLE SECURED MESSAGING?" in text
 assert w <= 853 - 2 * m and h <= 533 - 2 * m, "the notice does not fit the FZ-M1 screen"
 assert all(bh >= 44 for _, bh in buttons)
-assert not ctx.secure_enabled and not tab.toggle.isChecked() and not nav_secure.isVisible()
+assert not ctx.secure_enabled and not tab.toggle.isChecked() and nav_secure.isHidden()
 assert Settings().get("secure_enabled") is False
 
 # ---- accepting it enables the feature, and that is saved ----------------------------------------
@@ -95,7 +95,7 @@ answer_dialog("I UNDERSTAND - ENABLE")
 QTest.mouseClick(tab.toggle, Qt.LeftButton)
 pump(0.2)
 assert ctx.secure_enabled and tab.toggle.isChecked() and tab.toggle.text() == "SECURED MESSAGING: ON"
-assert nav_secure.isVisible()
+assert not nav_secure.isHidden()          # it is a tile on the MORE page now
 assert Settings().get("secure_enabled") is True                  # what the next start will read
 win.grab().save(os.path.join(out, "secure_on.png"))
 
@@ -114,7 +114,7 @@ win.show_page("SECURE")
 pump(0.2)
 ctx.set_secure_enabled(False)                    # e.g. from another screen: the page goes away
 pump(0.2)
-assert win.stack.currentIndex() == win.page_index["SETUP"] and not nav_secure.isVisible()
+assert win.stack.currentIndex() == win.page_index["SETUP"] and nav_secure.isHidden()
 assert ctx.protect == "clear" and not win.prot_lbl.isVisible() and not ctx.keystore.unlocked
 assert ctx.protect_text("hello") == "hello" and not tab.toggle.isChecked()
 assert Settings().get("secure_enabled") is False
@@ -126,7 +126,7 @@ pump(0.2)
 assert ctx.secure_enabled and ctx.protect == "clear" and not ctx.keystore.unlocked
 QTest.mouseClick(tab.toggle, Qt.LeftButton)
 pump(0.2)
-assert not ctx.secure_enabled and not nav_secure.isVisible() and tab.toggle.text() == "SECURED MESSAGING: OFF"
+assert not ctx.secure_enabled and nav_secure.isHidden() and tab.toggle.text() == "SECURED MESSAGING: OFF"
 
 ctx.shutdown()
 print("ERRORS", len(errors))

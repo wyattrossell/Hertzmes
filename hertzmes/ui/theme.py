@@ -57,6 +57,8 @@ QPushButton[kind="nav"] {{
 QPushButton[kind="nav"]:checked {{
     background: {c['sel']}; border-left: 4px solid {c['accent']}; color: {c['accent']};
 }}
+QPushButton[kind="tile"] {{ min-height: 72px; font-size: 15px; }}
+QPushButton[kind="seg"] {{ padding: 0 2px; font-size: 13px; }}
 QPushButton[kind="primary"] {{ border: 1px solid {c['accent']}; color: {c['accent']}; }}
 QPushButton[kind="primary"]:pressed {{ color: {c['bg']}; }}
 QPushButton[kind="danger"] {{ background: {c['txbg']}; border: 1px solid {c['tx']}; }}
@@ -118,8 +120,8 @@ QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
 
 QTabWidget::pane {{ border: 1px solid {c['line']}; top: -1px; }}
 QTabBar::tab {{
-    min-height: 40px; min-width: 96px; background: {c['panel']}; border: 1px solid {c['line']};
-    padding: 0 12px; margin-right: 3px; font-weight: 600;
+    min-height: 40px; min-width: 56px; background: {c['panel']}; border: 1px solid {c['line']};
+    padding: 0 8px; margin-right: 2px; font-weight: 600;
 }}
 QTabBar::tab:selected {{ background: {c['sel']}; color: {c['accent']}; border-bottom: 2px solid {c['accent']}; }}
 

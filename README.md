@@ -29,6 +29,11 @@ and CE82 programming software for Vertex radios) and `OpenRotator-printed-parts-
 
 ## What works now
 
+The buttons down the left side are the pages used all the time: RIG, DIGI, SCAN, MSG, LOG
+and SAT. MORE opens the rest (PROP, GRID, ROTOR, SETUP, and SECURE when it is switched
+on). That keeps every button on the side finger-sized on a 7-inch screen: at 853x533 they
+are 56 pixels high.
+
 | Module | Status |
 | --- | --- |
 | RIG | Frequency, band, mode, S-meter, PTT (CAT / RTS / DTR), TX watchdog |
@@ -36,7 +41,7 @@ and CE82 programming software for Vertex radios) and `OpenRotator-printed-parts-
 | LOG | Confirm-and-edit popup after each contact, filled in from the HamQTH callbook; callsign lookup; ADIF export; upload to HamQTH, QRZ, Club Log, eQSL, Wavelog/Cloudlog and LoTW |
 | SAT | Pass prediction, live az/el, rotor tracking (the antenna is turned to the rise bearing five minutes before a pass); each satellite's transponders with uplink, downlink and tone; Doppler correction of both, sent to a radio with CAT or given as dial prompts and a pass plan for a radio tuned by hand; LISTEN and TALK through the computer |
 | ROTOR | Yaesu GS-232A/B, Hamlib rotctld, Open Rotator (USB, Bluetooth, WiFi, Ethernet), tap-the-compass pointing |
-| DIGI | Waterfall; FT8 and FT4 with automatic contact sequencing and logging; JS8 (JS8Call-compatible) messaging with inbox, relay, stored mail and groups; PSK31 and RTTY keyboard modes; SSTV pictures |
+| DIGI | Waterfall; FT8 and FT4 with automatic contact sequencing and logging; JS8 (JS8Call-compatible) messaging with inbox, relay, stored mail and groups; PSK31 and RTTY keyboard modes; SSTV pictures (including PD120); PKT: 1200 baud packet and APRS on an FM radio (beacon, messages, acknowledgements) |
 | SCAN | For an SDR receiver (HackRF, RTL-SDR) used by itself, receive only: a wide live waterfall, a HackRF swept across whole bands, the signals found listed and named from a frequency guide built into the program (no internet), tap to tune, listen in narrow FM, AM, broadcast FM, USB or LSB |
 | MSG | Winlink mail: inbox/outbox/sent, compose, send-receive over internet (telnet) or a VARA / ARDOP modem |
 | GATEWAY | SETUP > GATEWAY: this station as your own bridge between radio and ordinary e-mail, through your own mail account; answers over the internet, a VARA / ARDOP modem, or JS8 |
@@ -144,6 +149,14 @@ not been compared with the radio's own meter.
     hertzmes/voice.py  speech through the computer for a radio on a sound interface
     hertzmes/sdr.py    SDR receivers (RTL-SDR, HackRF) as a source of receive audio; listening modes
     hertzmes/scan.py   band sweeps, picking signals out of a spectrum, the offline frequency guide
+    hertzmes/sigstore.py  bookmarks, signals heard, recordings and playback, decoded text
+    hertzmes/decoders.py  runs the decoders on what the SDR hears; the aircraft view
+    hertzmes/ax25.py   packet radio (AX.25, Bell 202) and APRS, both ways
+    hertzmes/same.py   NOAA Weather Radio alert bursts
+    hertzmes/ais.py    ship position reports
+    hertzmes/adsb.py   aircraft position reports (Mode S extended squitter)
+    hertzmes/cw.py     Morse, both ways
+    hertzmes/df.py     direction finding with a rotator
     hertzmes/rotor.py  rotator drivers
     hertzmes/openrotator.py      Open Rotator: links, status, tools, firmware check
     hertzmes/openrotator_sim.py  pretend Open Rotator controller
@@ -203,6 +216,18 @@ signal about 120 kHz wide: that needs a software-defined receiver, not a radio's
 audio. ISS picture events are sent in SSTV mode PD120, which the SSTV screen does not
 decode yet.
 
+## Packet radio and APRS (DIGI > PKT)
+
+For an FM radio (the TH-9800 or a handheld on a sound interface, or any transceiver in
+FM): everything heard at 1200 baud is listed, BEACON sends this station's position (the
+middle of the grid square in SETUP), and a message goes to a callsign with SEND. The path
+is chosen beside BEACON: through digipeaters, one hop, direct, or through the space
+station (ARISS, on 145.825 MHz). A message addressed to this station comes up as a banner;
+AUTO ACK, off unless you switch it on, answers it with the acknowledgement its sender is
+waiting for. Message text goes through the armed protection like every other mode, and all
+of it is transmitted through the rig manager, so the TX watchdog applies. Written from the
+AX.25 and APRS specifications and tested in the simulator: nothing has been sent on the air.
+
 ## SCAN: finding, naming and hearing signals with an SDR alone
 
 An SDR does not need a transceiver beside it. SETUP > RADIOS, maker SDR, gives a preset
@@ -231,10 +256,48 @@ and the SCAN page is made for it. None of this uses the internet.
 - A HackRF hears its own 10 MHz clock on every multiple of 10 MHz (150.000, 160.000,
   440.000...). Narrow signals there are listed as "HackRF's own clock?".
 
-What it does NOT decode yet, though the guide names them: packet / APRS, NOAA Weather
-Radio's alert bursts (SAME), ship positions (AIS), aircraft positions (ADS-B), broadcast
-FM's station text (RDS), weather satellites. Pagers, phones, television and anything
-encrypted are outside what this program is for.
+**What the page keeps.** The box above the list chooses what the list holds:
+
+- SIGNALS FOUND: what stands out now.
+- BOOKMARKS: frequencies you named. SAVE (with a signal chosen) makes one; tapping one
+  goes there; SCAN steps through them, waits on each narrow-FM one for its squelch and
+  stays where someone is transmitting, three seconds past the end of each transmission.
+- HEARD BEFORE: every signal the page has ever found, one line per frequency, with when
+  it was last there and how often (`signals_heard.json` in the data folder).
+- MESSAGES DECODED: the text the decoders produced, newest first (also appended to
+  `decoded.log` in the data folder).
+- RECORDINGS: REC records what the receiver delivers (up to 15 minutes, about 2 MB a
+  second) into `recordings\` in the data folder: the samples themselves, plus the audio
+  as a WAV file any player opens. Tapping a recording plays it IN PLACE OF the receiver,
+  round and round: it can be retuned by up to 100 kHz, heard in another mode, and
+  decoded again. BACK TO THE RECEIVER is the first line of the list while one plays.
+
+**What is decoded, with no internet.** Whatever the SDR is listening to is also handed to
+the decoders, on a thread of their own; what they make of it appears under MESSAGES
+DECODED and is appended to `decoded.log`:
+
+- Packet radio and APRS (1200 baud, in narrow FM anywhere: 144.390 for APRS, 145.825 for
+  the space station's digipeater): positions, messages, status, weather, objects.
+- NOAA Weather Radio's alert bursts (SAME): what the alert is, who issued it, for which
+  states and how many areas, and for how long. An alert also comes up as a red banner on
+  whatever page is showing. County names are not known to the program, only their numbers.
+- Ship positions (AIS) while tuned to 161.975 or 162.025 MHz in narrow FM.
+- Morse, in USB or LSB, if `decode_morse` is switched on in `settings.json` (it is off
+  because it prints nonsense on speech; there is no button for it yet).
+- AIRCRAFT, at the top of the SCAN page: a HackRF by itself on 1090 MHz, decoding ADS-B
+  into a table of the aircraft in range (callsign, height, speed, heading, position, and
+  distance and bearing from your grid). At the HackRF's two million samples a second a
+  little over half of all frames can be read, which is plenty to follow aircraft.
+- In USB or LSB the DIGI page's own decoders also work on what the SDR hears: FT8, FT4,
+  JS8, PSK31, RTTY and SSTV (now including PD120, the mode the space station sends).
+
+Not decoded: broadcast FM's station text (RDS), weather satellites, weather fax, NAVTEX.
+Pagers, phones, television, trunked and encrypted traffic are outside what this program
+is for.
+
+Every one of these decoders has been tested against signals made by its own encoder, sent
+through the program's FM receiver chain, and against published example messages. None has
+yet met a live signal off the air.
 
 Tried on a real HackRF One with no antenna on it: a sweep of 88 to 108 MHz took well
 under a second for seventeen passes and found a dozen FM broadcast stations. Listening
@@ -281,6 +344,13 @@ tested against stand-ins (`tests/rtl_server.py`, `tests/fake_hackrf.py`): neithe
 dongle nor a real HackRF has been received through it yet.
 
 ## Rotators
+
+**FIND DIRECTION** (ROTOR page) turns the antenna once round in steps of 15 degrees while
+an SDR receiver measures the signal it is tuned to, draws strength against bearing, says
+which way the signal was strongest (and how clear the peak was) and turns the antenna
+there. It needs a rotator, an SDR receiver connected as the radio, an antenna that favours
+one direction, and a signal that stays on the air for the minute and a half it takes.
+Tested against the simulated rotator with a pretended antenna pattern only.
 
 SETUP > ROTATOR chooses the rotator. Yaesu GS-232 (serial) and Hamlib rotctld (network)
 behave as before: position is read twice a second, and a satellite pass sends a new target

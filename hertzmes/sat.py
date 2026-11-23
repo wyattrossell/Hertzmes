@@ -103,8 +103,7 @@ TRANSPONDERS: tuple = (
     _lin(("TO-108", "CAS-6"), "LINEAR U/V", 435.270, 435.290, 145.915, 145.935, True,
          "Reported to cut in and out every few seconds. CW beacon 145.910 MHz."),
     Transponder(("ISS",), "SSTV PICTURES", DOWNLINK, 145_800_000,
-                note="Only during ARISS picture events. They are sent in PD120, which DIGI > SSTV "
-                     "cannot decode yet."),
+                note="Only during ARISS picture events, in mode PD120. Receive with DIGI > SSTV."),
     Transponder(("ISS",), "PACKET 145.825", FM, 145_825_000, 145_825_000,
                 note="1200 baud packet digipeater: same frequency both ways."),
 )

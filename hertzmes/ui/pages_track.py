@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import math
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import openrotator, sat
+from .. import df, openrotator, sat
 from ..rig import Mode
 from .widgets import (PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
                       touch_scroll)
@@ -66,6 +69,8 @@ class RotorPage(QWidget):
         self.tools_btn = button("ROTATOR TOOLS", on_click=self._tools)
         self.ext.hide()
         self.tools_btn.hide()
+        # turn the antenna through a circle while an SDR receiver measures one signal
+        self.find_btn = button("FIND DIRECTION", on_click=self._find)
 
         right = QVBoxLayout()
         right.setSpacing(8)
@@ -75,6 +80,7 @@ class RotorPage(QWidget):
         right.addWidget(self.status)
         right.addWidget(self.ext)
         right.addWidget(self.tools_btn)
+        right.addWidget(self.find_btn)
         right.addStretch(1)
         rw = QWidget()
         rw.setLayout(right)
@@ -109,6 +115,17 @@ class RotorPage(QWidget):
         if not self.ctx.rotor.connected or not self.ctx.rotor.extended:
             return
         RotatorTools(self.window(), self.ctx).exec()
+
+    def _find(self) -> None:
+        if not self.ctx.rotor.connected:
+            self.ctx.error("Direction finding turns the antenna: connect the rotator first (SETUP > ROTATOR).")
+        elif not self.ctx.sdr_rx():
+            self.ctx.error("Direction finding measures with an SDR receiver: connect one on the RIG page and "
+                           "tune it to the signal (the SCAN page finds signals).")
+        elif self.ctx.rotor.pass_active:
+            self.ctx.error("Not while a satellite pass is being tracked.")
+        else:
+            DirectionFinder(self.window(), self.ctx).exec()
 
     def _connection(self, connected):
         extended = bool(connected and self.ctx.rotor.extended)
@@ -150,6 +167,136 @@ class RotorPage(QWidget):
             self.ctx.rotor.stop()
             self._target_az = None
             self.tgt.setText("--")
+
+
+class StrengthRose(QWidget):
+    """Signal strength against bearing, north at the top: one spoke per bearing measured."""
+
+    def __init__(self, colors: dict, parent=None):
+        super().__init__(parent)
+        self.colors = colors
+        self.readings: dict[int, float] = {}
+        self.heading: float | None = None        # where the antenna is now
+        self.peak: float | None = None           # the answer, once there is one
+        self.setMinimumSize(220, 220)
+
+    def paintEvent(self, _):
+        c = self.colors
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        r = min(w, h) / 2 - 14
+        cx, cy = w / 2, h / 2
+        p.setPen(QPen(QColor(c["line"]), 1))
+        for k in (1.0, 0.5):
+            p.drawEllipse(QPointF(cx, cy), r * k, r * k)
+        p.setPen(QColor(c["dim"]))
+        for text, az in (("N", 0), ("E", 90), ("S", 180), ("W", 270)):
+            a = math.radians(az)
+            p.drawText(QRectF(cx + (r + 7) * math.sin(a) - 8, cy - (r + 7) * math.cos(a) - 8, 16, 16),
+                       Qt.AlignCenter, text)
+        if self.readings:
+            lo, hi = min(self.readings.values()), max(self.readings.values())
+            span = max(6.0, hi - lo)
+            p.setPen(QPen(QColor(c["accent"]), 3))
+            for az, db in self.readings.items():
+                a, k = math.radians(az), 0.12 + 0.88 * (db - lo) / span
+                p.drawLine(QPointF(cx, cy), QPointF(cx + r * k * math.sin(a), cy - r * k * math.cos(a)))
+        for az, colour, width in ((self.heading, c["dim"], 1), (self.peak, c["tx"], 2)):
+            if az is not None:
+                a = math.radians(az)
+                p.setPen(QPen(QColor(colour), width))
+                p.drawLine(QPointF(cx, cy), QPointF(cx + r * math.sin(a), cy - r * math.cos(a)))
+
+
+class DirectionFinder(QDialog):
+    """Turns the antenna through a full circle while the SDR receiver measures the signal it is
+    tuned to, then says which way it was strongest and turns the antenna there."""
+
+    def __init__(self, parent, ctx):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.ctx = ctx
+        self.survey = df.Survey()
+        self.rose = StrengthRose(ctx.colors)
+        self.text = label("", "status")
+        self.text.setWordWrap(True)
+        self.text.setMinimumWidth(300)
+        self.go_btn = button("START", "primary", on_click=self._start)
+        self.close_btn = button("CLOSE", on_click=self.reject)
+        side = QVBoxLayout()
+        side.setSpacing(8)
+        side.addWidget(label("FIND DIRECTION", "title"))
+        side.addWidget(self.text, 1)
+        side.addWidget(self.go_btn)
+        side.addWidget(self.close_btn)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(14)
+        lay.addWidget(self.rose, 1)
+        lay.addLayout(side)
+        rx = ctx.sdr
+        self.text.setText(f"The receiver is on {ctx.rig.state.freq / 1e6:.4f} MHz {rx.mode}. START turns the antenna once "
+                          "round (about a minute and a half), measuring that signal every 15°. It needs an "
+                          "antenna that favours one direction, and a signal that stays on the air.")
+        ctx.sdr.add_sink(self._quiet)            # keeps the receiver running while this window is open
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(200)
+
+    def _quiet(self, block) -> None:             # the receiver's thread
+        pass
+
+    def _start(self) -> None:
+        rotor = self.ctx.rotor
+        if self.survey.state in ("turning", "settling", "measuring"):
+            self.survey.state = "idle"           # STOP
+            rotor.stop()
+            self.go_btn.setText("START")
+            self.text.setText("Stopped.")
+            return
+        if not rotor.connected:
+            self.text.setText("The rotator is no longer connected.")
+            return
+        self.survey = df.Survey()
+        self.rose.readings, self.rose.peak = {}, None
+        rotor.goto(self.survey.start(time.monotonic(), rotor.az), None)
+        self.go_btn.setText("STOP")
+
+    def _tick(self) -> None:
+        s, rotor, rx = self.survey, self.ctx.rotor, self.ctx.sdr
+        self.rose.heading = rotor.az if rotor.connected else None
+        if s.state in ("turning", "settling", "measuring"):
+            if not rotor.connected or not rx.connected:
+                s.state, s.problem = "failed", "the rotator or the receiver went away"
+            else:
+                nxt = s.update(time.monotonic(), rotor.az, rx.level_db)
+                if nxt is not None:
+                    rotor.goto(nxt, None)
+            self.rose.readings = dict(s.readings)
+            if s.state == "done":
+                bearing, contrast = s.result()
+                self.rose.peak = bearing
+                self.text.setText(df.describe(bearing, contrast)
+                                  + (" The antenna is being turned there." if contrast >= 3.0 else ""))
+                if contrast >= 3.0:
+                    rotor.goto(round(bearing) % 360, None)
+                self.go_btn.setText("START")
+            elif s.state == "failed":
+                rotor.stop()
+                self.text.setText(f"Stopped: {s.problem}.")
+                self.go_btn.setText("START")
+            else:
+                self.text.setText(f"Measuring: {len(s.readings)} of {len(s.bearings)} bearings done. "
+                                  f"Antenna at {rotor.az:03.0f}°, signal {rx.level_db:.0f} dB.")
+        self.rose.update()
+
+    def done(self, result):
+        self.timer.stop()
+        if self.survey.state in ("turning", "settling", "measuring"):
+            self.ctx.rotor.stop()
+        self.ctx.sdr.remove_sink(self._quiet)
+        super().done(result)
 
 
 class RotatorTools(QDialog):

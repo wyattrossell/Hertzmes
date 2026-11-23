@@ -107,9 +107,10 @@ win.show_page("GRID")
 gp = win.grid_page
 pump(0.3)
 assert win.stack.currentWidget() is gp
-nav = [win.nav.button(i) for i in range(len(win.page_index)) if win.nav.button(i).isVisible()]
+nav = win.rail_buttons                               # six pages and MORE; GRID itself is behind MORE
 print("navigation buttons:", [(b.text(), b.height()) for b in nav], "KBD", win.kbd_btn.height(), flush=True)
-assert all(b.height() >= 44 for b in nav) and win.kbd_btn.height() >= 44       # secured messaging is off: ten buttons
+assert all(b.height() >= 44 for b in nav) and win.kbd_btn.height() >= 44 and win.more_btn.isChecked()
+assert win.size().toTuple() == (853, 533), win.size()                           # the tablet's size, for real
 for w in gp.findChildren(QPushButton) + gp.findChildren(QComboBox):
     tl = w.mapTo(win, QPoint(0, 0))
     assert w.height() >= 44, (w.text() if hasattr(w, "text") else w, w.height())
@@ -471,12 +472,23 @@ assert any(l == "error" and "Another program may already be using that port" in 
 blocker.close()
 udp.close()
 
-# ---- with secured messaging on there are eleven buttons on the rail: still usable -----------------------------------------
+# ---- with secured messaging on the rail is unchanged: SECURE is one more tile behind MORE ---------------------------------
 ctx.set_secure_enabled(True)
 pump(0.3)
-nav = [win.nav.button(i) for i in range(len(win.page_index)) if win.nav.button(i).isVisible()]
+nav = win.rail_buttons
 print("with SECURE:", [(b.text(), b.height()) for b in nav], "KBD", win.kbd_btn.height(), flush=True)
-assert len(nav) == 10 and all(b.height() >= 36 for b in nav) and win.kbd_btn.height() >= 36
+assert len(nav) == 7 and all(b.height() >= 44 for b in nav) and win.kbd_btn.height() >= 44
+win.more_btn.click()
+pump(0.3)
+tiles = [win.nav.button(win.page_index[n]) for n in ("PROP", "GRID", "ROTOR", "SECURE", "SETUP")]
+assert win.stack.currentIndex() == win.more_index and all(t.isVisible() and t.height() >= 64 for t in tiles)
+assert win.nav.checkedButton() is None and win.more_btn.isChecked()
+tiles[3].click()
+pump(0.3)
+assert win.stack.currentIndex() == win.page_index["SECURE"] and win.more_btn.isChecked()
+win.rail_buttons[0].click()
+pump(0.3)
+assert win.stack.currentIndex() == win.page_index["RIG"] and not win.more_btn.isChecked()
 last = win.kbd_btn.mapTo(win, QPoint(0, 0))
 assert last.y() + win.kbd_btn.height() <= win.height() - m
 

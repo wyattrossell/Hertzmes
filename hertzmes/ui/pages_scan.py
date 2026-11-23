@@ -5,17 +5,31 @@ internet, and nothing here can transmit."""
 
 from __future__ import annotations
 
+import math
 import time
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QListWidget, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import scan, sdr
+from .. import adsb, decoders, scan, sdr, sigstore, timesync
 from .waterfall import _lut
-from .widgets import TouchCombo, button, grid_of, label, touch_scroll
+from .widgets import FormDialog, TouchCombo, button, confirm, grid_of, label, touch_scroll
 
+FOUND, MARKS, HEARD, TEXT, TAPES, AIR = "found", "marks", "heard", "text", "tapes", "air"
+ADSB = "adsb"                # the view that puts a HackRF on 1090 MHz for aircraft positions
+
+
+def geo_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Initial bearing from one place to another, degrees from north."""
+    a1, a2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(a2)
+    x = math.cos(a1) * math.sin(a2) - math.sin(a1) * math.cos(a2) * math.cos(dl)
+    return math.degrees(math.atan2(y, x)) % 360.0
+SCAN_SETTLE_S = 0.9          # how long the scanner waits on a narrow-FM bookmark for its squelch to open
+SCAN_LISTEN_S = 4.0          # how long it stays on a bookmark in a mode that has no squelch
+SCAN_HANG_S = 3.0            # how long it stays after a transmission ends, for the reply
 COLS, ROWS = 1024, 160
 RANGE_DB = 45.0
 SCALE_H = 16
@@ -136,6 +150,7 @@ class WideFall(QWidget):
 class ScanPage(QWidget):
     rowReady = Signal(object, float, float)      # dB per bin, lowest frequency Hz, Hz per bin (from other threads)
     sweepError = Signal(str)
+    airTable = Signal(object)                    # the aircraft in range (from the aircraft decoder's thread)
 
     NEED_RADIO = ("To look around a frequency and to listen, connect an SDR receiver on the RIG page "
                   "(a preset of maker SDR). A HackRF can be swept across a band without that.")
@@ -158,6 +173,11 @@ class ScanPage(QWidget):
         self.where.addItem("LIVE: AROUND THE FREQUENCY TUNED", LIVE)
         for name, lo, hi in RANGES:
             self.where.addItem("SWEEP: " + name, f"{lo}:{hi}")
+        self.where.addItem("AIRCRAFT: POSITIONS ON 1090 MHz", ADSB)
+        self.planes: list = []                   # (km away or None, adsb.Aircraft), nearest first
+        self._air_make = None                    # a stand-in source for the aircraft view, set by checks
+        self.air = decoders.Aircraft(self._air_source, self.airTable.emit, self.sweepError.emit)
+        self.airTable.connect(self._air_table)
         self.where.activated.connect(lambda _: self._view())
         self.run_btn = button("STOP", checkable=True)
         self.run_btn.setChecked(True)
@@ -179,9 +199,19 @@ class ScanPage(QWidget):
         left.addWidget(self.wf, 1)
         left.addWidget(self.state)
 
+        self.show_what = TouchCombo()            # what the list below holds
+        for key, text in ((FOUND, "SIGNALS FOUND"), (MARKS, "BOOKMARKS"), (HEARD, "HEARD BEFORE"),
+                          (TEXT, "MESSAGES DECODED"), (TAPES, "RECORDINGS"), (AIR, "AIRCRAFT")):
+            self.show_what.addItem(text, key)
+        self.show_what.activated.connect(lambda _: self._fill())
         self.list = QListWidget()
         touch_scroll(self.list)
         self.list.currentRowChanged.connect(self._row_chosen)
+        self.save_btn = button("SAVE", on_click=self._save)
+        self.rec_btn = button("REC", checkable=True)
+        self.rec_btn.clicked.connect(self._record)
+        self.step_btn = button("SCAN", checkable=True)
+        self.step_btn.clicked.connect(self._scan_toggled)
         self.info = label("Tap a signal in the list or on the waterfall.", "status")
         self.info.setWordWrap(True)
         self.info.setAlignment(Qt.AlignTop)
@@ -196,9 +226,10 @@ class ScanPage(QWidget):
         right = QVBoxLayout()
         right.setSpacing(6)
         right.setContentsMargins(0, 0, 0, 0)
-        right.addWidget(label("SIGNALS FOUND (STRONGEST FIRST)", "caption"))
+        right.addWidget(self.show_what)
         right.addWidget(self.list, 1)
         right.addWidget(self.info)
+        right.addLayout(grid_of([self.save_btn, self.rec_btn, self.step_btn], 3, spacing=4))
         right.addLayout(grid_of(self.mode_btns.values(), 5, spacing=4))
         right.addWidget(self.listen_btn)
         rw = QWidget()
@@ -218,6 +249,14 @@ class ScanPage(QWidget):
         ctx.rig.connectionChanged.connect(lambda *_: self._view())
         ctx.rig.stateChanged.connect(self._rig_state)
         ctx.sdrState.connect(self._say)
+        ctx.decodedText.connect(self._decoded)
+        self._rows_of: list = []                 # what each row of the list stands for, in the view shown
+        self._playing = None                     # the recording being played instead of the receiver
+        self._scan_i, self._scan_until, self._scan_held = -1, 0.0, False
+        self.tick = QTimer(self)                 # the bookmark scanner, and the recorder's clock
+        self.tick.timeout.connect(self._tick)
+        self.tick.start(200)
+        self._fill()
 
     # ---- which view, and whether it runs ---------------------------------------------------------
     def showEvent(self, e):
@@ -225,8 +264,13 @@ class ScanPage(QWidget):
         self._view()
 
     def hideEvent(self, e):
+        self._stop_scan()
+        self._stop_recording()
+        self._play(None)
         self._live(False)
         self.sweep.stop()                        # the receiver is somebody else's again
+        self.air.stop()
+        self.ctx.activity.save(force=True)
         super().hideEvent(e)
 
     def _sweep_program(self):
@@ -239,10 +283,26 @@ class ScanPage(QWidget):
         want = self.where.currentData()
         run = self.run_btn.isChecked() and self.isVisible()
         self.run_btn.setText("STOP" if self.run_btn.isChecked() else "START")
-        if want == LIVE or not run:
+        if want in (LIVE, ADSB) or not run:
             self.sweep.stop()
+        if want != ADSB or not run:
+            self.air.stop()
         self._live(run and want == LIVE)
-        if run and want != LIVE:
+        if run and want == ADSB:
+            if self.air.running:
+                return
+            if self.ctx.settings.get("sdr_kind") != "hackrf":
+                self._refuse("Aircraft positions need a HackRF (SETUP > SDR): they are sent on 1090 MHz, "
+                             "two million pulses a second.")
+                return
+            self.ctx.set_voice(False)            # one program at a time has the HackRF
+            obs = self.ctx.observer()
+            self.air._pos = (obs.lat, obs.lon) if obs else None
+            self.planes = []
+            self.air.start()
+            self.show_what.select_data(AIR)
+            self._fill()
+        elif run and want != LIVE:
             lo, hi = (int(v) for v in want.split(":"))
             if self.sweep.running and (self.sweep.lo, self.sweep.hi) == (lo, hi):
                 return
@@ -282,6 +342,25 @@ class ScanPage(QWidget):
     def _quiet(self, block) -> None:             # the receiver's thread
         pass
 
+    # ---- aircraft: a HackRF on 1090 MHz, by itself -------------------------------------------------
+    def _air_source(self):
+        if self._air_make is not None:
+            return self._air_make()
+        return sdr.HackRfRaw(sdr.find_hackrf(self.ctx.settings.get("sdr_hackrf") or ""),
+                             decoders.ADSB_HZ, decoders.ADSB_RATE)
+
+    def _air_table(self, planes) -> None:
+        """The table of aircraft, about once a second. Nearest first when this station's place is known."""
+        obs = self.ctx.observer()
+        self.planes = []
+        for p in planes:
+            km = adsb.distance_km(obs.lat, obs.lon, p.lat, p.lon) if obs and p.lat is not None else None
+            self.planes.append((km, p))
+        self.planes.sort(key=lambda kp: (kp[0] is None, kp[0] or 0.0, -kp[1].seen))
+        if self.show_what.currentData() == AIR:
+            self._fill()
+        self._say()
+
     def _wide(self, iq, centre: float, rate: float) -> None:      # the receiver's thread
         db = sdr.spectrum(iq, 4096, 16)
         mid = len(db) // 2                       # the receiver's own spike in the very middle is not a signal
@@ -295,6 +374,10 @@ class ScanPage(QWidget):
         want, rx = self.where.currentData(), self.ctx.sdr
         if not self.run_btn.isChecked():
             text = "Stopped. START looks again."
+        elif want == ADSB:
+            where = "" if self.ctx.observer() else " Set your grid in SETUP > STATION to see how far away they are."
+            text = (f"HackRF on 1090 MHz: {len(self.planes)} aircraft in range, {self.air.frames} position and "
+                    f"identity messages so far.{where}" if self.air.running else "")
         elif want != LIVE:
             text = (f"Sweeping {self.sweep.lo:.0f} to {self.sweep.hi:.0f} MHz with the HackRF. LISTEN, or LIVE, "
                     "stops the sweep and goes to the signal chosen." if self.sweep.running else "")
@@ -328,17 +411,71 @@ class ScanPage(QWidget):
         f_lo, bin_hz = self._span
         self.found = scan.detect(self._avg, f_lo, bin_hz)
         self.wf.signals = self.found
-        keep = self.selected.freq if self.selected else None
+        now = timesync.now()
+        for s in self.found:                     # every signal found goes into the record of what was heard
+            g = self._guess(s)
+            if not g.what.startswith("HackRF's own clock"):
+                self.ctx.activity.note(s.freq, s.width, s.snr, g.what, now)
+        self.ctx.activity.save()
+        if self.show_what.currentData() == FOUND:
+            self._fill()
+        self._refine()
+
+    def _fill(self) -> None:
+        """Fill the list with what the selector above it asks for."""
+        view = self.show_what.currentData()
+        rows: list = []
+        texts: list[str] = []
+        if view == FOUND:
+            for s in self.found:
+                rows.append(s)
+                texts.append(f"{s.freq / 1e6:9.4f}  {s.snr:2.0f} dB  {self._guess(s).what[:22]}")
+        elif view == MARKS:
+            for b in self.ctx.bookmarks.items:
+                rows.append(b)
+                texts.append(f"{b.freq / 1e6:9.4f}  {b.mode:<3}  {b.name}")
+        elif view == HEARD:
+            now = timesync.now()
+            for h in self.ctx.activity.recent(now)[:200]:
+                ago = (now - h.last) / 60
+                when = "now" if ago < 2 else f"{ago:.0f} m" if ago < 90 else f"{ago / 60:.0f} h"
+                rows.append(h)
+                texts.append(f"{h.freq / 1e6:9.4f}  {when:>5}  x{h.count}  {h.what[:16]}")
+        elif view == TEXT:
+            for when, kind, freq, text in reversed(self.ctx.messages.items):
+                rows.append((when, kind, freq, text))
+                texts.append(f"{time.strftime('%H:%M', time.gmtime(when))} {kind}  {text[:30]}")
+        elif view == AIR:
+            for km, p in self.planes:
+                rows.append((km, p))
+                where = f"{km:4.0f} km" if km is not None else "   ?   "
+                alt = "ground" if p.on_ground else f"{p.altitude / 1000:4.1f}k ft" if p.altitude is not None else "   ?   "
+                texts.append(f"{(p.callsign or p.icao):<8} {alt}  {where}")
+        else:
+            if self._playing is not None:
+                rows.append(None)
+                texts.append("BACK TO THE RECEIVER")
+            for r in sigstore.recordings():
+                rows.append(r)
+                texts.append(r.label)
+        keep = self.selected.freq if self.selected and view == FOUND else None
+        self._rows_of = rows
         self.list.blockSignals(True)
         self.list.clear()
-        for s in self.found:
-            g = self._guess(s)
-            self.list.addItem(f"{s.freq / 1e6:9.4f}  {s.snr:2.0f} dB  {g.what[:22]}")
+        self.list.addItems(texts)
         if keep is not None:                     # the one chosen stays chosen while it is still there
+            bin_hz = self._span[1]
             near = [i for i, s in enumerate(self.found) if abs(s.freq - keep) <= max(s.width, 3 * bin_hz)]
             if near:
                 self.list.setCurrentRow(near[0])
+        if view == TAPES and self._playing is not None:      # the one being played stays chosen
+            playing = [i for i, r in enumerate(rows) if r is not None and r.path == self._playing.path]
+            if playing:
+                self.list.setCurrentRow(playing[0])
         self.list.blockSignals(False)
+        self.save_btn.setText("DELETE" if view in (MARKS, TAPES) else "CLEAR" if view == HEARD else "SAVE")
+
+    def _refine(self) -> None:
         if self._coarse and self.selected is not None and self.where.currentData() == LIVE:
             # it was picked out of a sweep, whose points are several kHz apart: now that the
             # live view shows it finely, go to where it really is (once)
@@ -365,8 +502,199 @@ class ScanPage(QWidget):
                              slack_hz=max(15_000.0, 1.5 * self._span[1]))
 
     def _row_chosen(self, row: int) -> None:
-        if 0 <= row < len(self.found):
-            self._select(self.found[row])
+        if not 0 <= row < len(self._rows_of):
+            return
+        item, view = self._rows_of[row], self.show_what.currentData()
+        if view == FOUND:
+            self._select(item)
+        elif view == MARKS:
+            self._go(item.freq, item.mode, f"{item.freq / 1e6:.4f} MHz. Bookmark: {item.name}.")
+        elif view == HEARD:
+            first = time.strftime("%d %b %H:%M", time.gmtime(item.first))
+            self._go(item.freq, "", f"{item.freq / 1e6:.4f} MHz. {item.what}. Found {item.count} time(s) since "
+                                    f"{first} UTC, at best {item.best:.0f} dB over the noise.")
+        elif view == TEXT:
+            when, kind, freq, text = item
+            self.info.setText(f"{time.strftime('%d %b %H:%M:%S', time.gmtime(when))} UTC, {kind} on "
+                              f"{freq / 1e6:.4f} MHz: {text}")
+        elif view == AIR:
+            km, p = item
+            obs = self.ctx.observer()
+            far = ""
+            if km is not None and obs is not None:
+                far = f" {km:.0f} km away, bearing {geo_bearing(obs.lat, obs.lon, p.lat, p.lon):03.0f}°."
+            climb = f" {'Climbing' if p.vertical_rate > 0 else 'Descending'} {abs(p.vertical_rate):,} ft a minute." \
+                if p.vertical_rate else ""
+            self.info.setText(f"{p.summary()}.{far}{climb} {p.messages} messages heard.")
+        else:
+            self._play(item)
+
+    def _go(self, freq: int, mode: str, text: str) -> None:
+        """Tune to a frequency that was kept (a bookmark, or something heard before)."""
+        self.selected = scan.Signal(float(freq), 0.0, 0.0, 0.0)
+        self._coarse = 0.0
+        self.wf.marker = float(freq)
+        self.wf.update()
+        self.info.setText(text)
+        if self.ctx.sdr_rx():
+            self.ctx.rig.set_freq(int(freq))
+            if mode:
+                self._mode(mode)
+
+    # ---- bookmarks, recordings, the scanner ------------------------------------------------------------
+    def _save(self) -> None:
+        """SAVE keeps the frequency chosen as a bookmark; in the other lists the button deletes."""
+        view, row = self.show_what.currentData(), self.list.currentRow()
+        item = self._rows_of[row] if 0 <= row < len(self._rows_of) else None
+        if view == MARKS:
+            if item is not None and confirm(self, f"Delete the bookmark '{item.name}'?", "DELETE"):
+                self.ctx.bookmarks.remove(item.freq)
+                self._fill()
+            return
+        if view == TAPES:
+            if item is not None and confirm(self, f"Delete the recording {item.label}?", "DELETE"):
+                if self._playing is not None and self._playing.path == item.path:
+                    self._play(None)             # the receiver's thread lets go of the file in a moment
+                if not sigstore.delete_recording(item):
+                    QTimer.singleShot(800, lambda: (sigstore.delete_recording(item), self._fill()))
+                self._fill()
+            return
+        if view == HEARD:
+            if confirm(self, "Forget every signal heard before?", "CLEAR"):
+                self.ctx.activity.clear()
+                self._fill()
+            return
+        freq = int(self.wf.marker) or (self.ctx.rig.state.freq if self.ctx.sdr_rx() else 0)
+        if not freq:
+            self.ctx.error("Choose a signal or tune somewhere first.")
+            return
+        old = self.ctx.bookmarks.at(freq)
+        guess = scan.identify(freq).what
+        v = FormDialog.ask(self.window(), f"BOOKMARK {freq / 1e6:.4f} MHz",
+                           [("name", "NAME", old.name if old else guess[:24], False)], "SAVE")
+        if v is not None:
+            b = self.ctx.bookmarks.put(v["name"], freq, self.ctx.sdr.mode)
+            self.ctx.info(f"Saved: {b.name}, {b.freq / 1e6:.4f} MHz {b.mode}. BOOKMARKS lists them; SCAN steps through them.")
+            if self.show_what.currentData() == MARKS:
+                self._fill()
+
+    def _record(self) -> None:
+        if not self.rec_btn.isChecked():
+            self._stop_recording()
+            return
+        rx = self.ctx.sdr
+        if not (self._live_on and rx.connected) or self._playing is not None:
+            self.ctx.error("Recording needs the LIVE view of a receiver that is running.")
+            self.rec_btn.setChecked(False)
+            return
+        rec = self.ctx.recorder
+        rec.start(rx.centre, rx.freq, rx.mode, timesync.now())
+        rx.tap = rec.samples
+        rx.add_sink(rec.audio)
+        self.ctx.info("Recording what the receiver hears (up to 15 minutes). REC again stops it.")
+
+    def _stop_recording(self) -> None:
+        rec, rx = self.ctx.recorder, self.ctx.sdr
+        if rx.tap is not None:
+            rx.tap = None
+            rx.remove_sink(rec.audio)
+        path = rec.stop()
+        self.rec_btn.setChecked(False)
+        self.rec_btn.setText("REC")
+        if path is not None:
+            self.ctx.info(f"Recorded {rec.seconds:.0f} s. RECORDINGS plays it back; the audio is also {path.with_suffix('.wav')}")
+            if self.show_what.currentData() == TAPES:
+                self._fill()
+
+    def _play(self, rec) -> None:
+        """Play a recording in place of the receiver (None = back to the receiver)."""
+        rx = self.ctx.sdr
+        if rec is None:
+            if self._playing is None:
+                return
+            self._playing, rx.override = None, None
+            rx.reconnect()
+            self._say()
+            if self.show_what.currentData() == TAPES:
+                self._fill()
+            return
+        if not self.ctx.sdr_rx():
+            self.ctx.error(self.NEED_RADIO)
+            return
+        self._stop_recording()
+        self._stop_scan()
+        self._playing = rec
+        rx.override = lambda: sigstore.Playback(rec)
+        self.ctx.rig.set_freq(rec.freq)
+        self._mode(rec.mode)
+        self.where.select_data(LIVE)
+        self.run_btn.setChecked(True)
+        rx.reconnect()
+        self._view()
+        self.info.setText(f"Playing the recording of {rec.label}, round and round. Tune, change mode and LISTEN as "
+                          "if it were live. BACK TO THE RECEIVER is at the top of RECORDINGS.")
+        self._fill()
+
+    def _scan_toggled(self) -> None:
+        if not self.step_btn.isChecked():
+            self._stop_scan()
+            return
+        if not self.ctx.bookmarks.items:
+            self.ctx.error("There are no bookmarks to step through yet: choose a signal and press SAVE.")
+        elif not self.ctx.sdr_rx():
+            self.ctx.error(self.NEED_RADIO)
+        else:
+            self._play(None)
+            self.where.select_data(LIVE)
+            self.run_btn.setChecked(True)
+            self._view()
+            self.show_what.select_data(MARKS)
+            self._fill()
+            self._scan_i, self._scan_until, self._scan_held = -1, 0.0, False
+            return
+        self.step_btn.setChecked(False)
+
+    def _stop_scan(self) -> None:
+        self._scan_i = -1
+        self.step_btn.setChecked(False)
+
+    def _tick(self) -> None:
+        rec = self.ctx.recorder
+        if self.rec_btn.isChecked():
+            if rec.running:
+                self.rec_btn.setText(f"{rec.seconds:.0f} s")
+            else:
+                self._stop_recording()           # it reached its limit and stopped by itself
+        if not self.step_btn.isChecked() or not self.isVisible():
+            return
+        marks, rx, now = self.ctx.bookmarks.items, self.ctx.sdr, time.monotonic()
+        if not marks or not self.ctx.sdr_rx():
+            self._stop_scan()
+            return
+        busy = rx.connected and rx.mode == sdr.NFM and rx.squelch_open
+        if busy:                                 # somebody is there: stay, and for a little after they stop
+            self._scan_held, self._scan_until = True, now + SCAN_HANG_S
+            return
+        if now < self._scan_until:
+            return
+        self._scan_i = (self._scan_i + 1) % len(marks)
+        b = marks[self._scan_i]
+        self._scan_held = False
+        # narrow FM is judged by its squelch after a moment; other modes have none, so they get a listen
+        self._scan_until = now + (SCAN_SETTLE_S if b.mode == sdr.NFM else SCAN_LISTEN_S)
+        self.ctx.rig.set_freq(b.freq)
+        self._mode(b.mode)
+        self.wf.marker = float(b.freq)
+        if self.show_what.currentData() == MARKS and self._scan_i < self.list.count():
+            self.list.blockSignals(True)
+            self.list.setCurrentRow(self._scan_i)
+            self.list.blockSignals(False)
+        self.info.setText(f"Scanning: {b.freq / 1e6:.4f} MHz {b.mode}, {b.name}. It stays where someone is "
+                          "transmitting. SCAN again stops it.")
+
+    def _decoded(self, kind: str, freq: int, text: str) -> None:
+        if self.show_what.currentData() == TEXT and self.isVisible():
+            self._fill()
 
     def _select(self, s: scan.Signal) -> None:
         self.selected = s

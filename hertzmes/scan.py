@@ -18,7 +18,7 @@ from . import sdr
 
 # ---- who uses what (United States; a guide, not a licence database) ------------------------
 # (from MHz, to MHz, what is there, how it is usually sent, what Hertzmes can do with it)
-_LISTEN, _DIGI = "Listen", "Tune it in USB, then DIGI decodes FT8, FT4, JS8, PSK31, RTTY and SSTV"
+_LISTEN, _DIGI = "Listen", "Tune it in USB, then DIGI decodes FT8, FT4, JS8, PSK31, RTTY and SSTV; Morse too if switched on"
 BANDPLAN = [
     (0.530, 1.705, "AM broadcast", sdr.AM, _LISTEN),
     (1.8, 2.0, "Amateur 160 m", sdr.LSB, _DIGI),
@@ -53,15 +53,18 @@ BANDPLAN = [
     (137.0, 138.0, "Weather satellites (Meteor LRPT)", "DIGITAL", "Not decoded yet"),
     (138.0, 144.0, "Military and federal land mobile", sdr.NFM, _LISTEN),
     (144.0, 148.0, "Amateur 2 m", sdr.NFM, _LISTEN),
-    (144.38, 144.40, "APRS, 144.390: amateur position and message packets", sdr.NFM, "Listen; packet decoding is not built yet"),
+    (144.38, 144.40, "APRS, 144.390: amateur position and message packets", sdr.NFM,
+     "Its packets are decoded: see MESSAGES DECODED"),
     (145.80, 146.0, "Amateur satellites and the space station", sdr.NFM, "Listen; the SAT page follows them"),
     (148.0, 150.8, "Military and federal", sdr.NFM, _LISTEN),
     (150.8, 156.0, "VHF high band: business, public safety, paging", sdr.NFM, _LISTEN),
     (156.0, 162.025, "Marine VHF", sdr.NFM, _LISTEN),
     (156.775, 156.825, "Marine channel 16: distress and calling", sdr.NFM, _LISTEN),
     (160.2, 161.6, "Railroads", sdr.NFM, _LISTEN),
-    (161.96, 162.04, "AIS: ship positions (161.975 and 162.025)", "DIGITAL", "Not decoded yet"),
-    (162.3875, 162.5625, "NOAA Weather Radio", sdr.NFM, "Listen; its alert bursts (SAME) are not decoded yet"),
+    (161.96, 162.04, "AIS: ship positions (161.975 and 162.025)", sdr.NFM,
+     "On either channel, ship positions are decoded: see MESSAGES DECODED"),
+    (162.3875, 162.5625, "NOAA Weather Radio", sdr.NFM,
+     "Listen; its alert bursts are decoded and shown as they are sent"),
     (162.5625, 174.0, "Federal land mobile", sdr.NFM, _LISTEN),
     (174.0, 216.0, "Television, channels 7 to 13", "DIGITAL", "Digital television: not decoded"),
     (216.0, 222.0, "Maritime, telemetry, wildlife tracking", sdr.NFM, _LISTEN),
@@ -83,7 +86,7 @@ BANDPLAN = [
     (902.0, 928.0, "Licence-free devices (meters, LoRa) and amateur 33 cm", "DIGITAL", "Not decoded"),
     (929.0, 932.0, "Paging", "DIGITAL", "Not decoded"),
     (960.0, 1215.0, "Aircraft navigation and transponders", "DIGITAL", "Not decoded yet"),
-    (1089.0, 1091.0, "ADS-B: aircraft positions, 1090", "DIGITAL", "Not decoded yet"),
+    (1089.0, 1091.0, "ADS-B: aircraft positions, 1090", "DIGITAL", "Choose AIRCRAFT at the top of this page"),
     (1240.0, 1300.0, "Amateur 23 cm", sdr.NFM, _LISTEN),
     (1559.0, 1610.0, "Satellite navigation (GPS L1, Galileo, GLONASS)", "DIGITAL", "Not decoded"),
     (1700.0, 2200.0, "Mobile phones", "DIGITAL", "Not decoded"),

@@ -127,7 +127,7 @@ sp.list.setCurrentRow(row)                           # choose it: tuned, named, 
 until(lambda: ctx.rig.state.freq == 162_475_000, 3, "tuned to the signal")
 print(sp.info.text(), flush=True)
 assert sp.info.text().startswith("162.4750 MHz. ") and "NOAA Weather Radio" in sp.info.text()
-assert "narrow FM" in sp.info.text() and "not decoded yet" in sp.info.text()
+assert "narrow FM" in sp.info.text() and "alert bursts are decoded" in sp.info.text()
 assert sp.mode_btns["NFM"].isChecked() and ctx.sdr.mode == "NFM" and sp.wf.marker == 162_475_000
 win.grab().save(os.path.join(out, "scan_live.png"))
 assert len(open(hack_log).read().splitlines()) == starts      # tuned inside what it already delivers

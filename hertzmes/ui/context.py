@@ -8,7 +8,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from .. import dxcc, gateway, lotw, sdr, secure, timesync, tracker, wsjtx
+from .. import decoders, dxcc, gateway, lotw, sdr, secure, sigstore, timesync, tracker, wsjtx
 from ..audio import AudioEngine
 from ..config import Settings
 from ..geo import grid_to_latlon
@@ -38,6 +38,7 @@ class Ctx(QObject):
     gatewayEvent = Signal(str)         # something the mail gateway did (from its own threads)
     sdrError = Signal(str)             # the SDR receiver could not carry on (from its own thread)
     sdrState = Signal()                # the SDR receiver connected or lost its connection
+    decodedText = Signal(str, int, str)   # a decoder produced text: kind, frequency Hz, the text
 
     def __init__(self):
         super().__init__()
@@ -90,9 +91,19 @@ class Ctx(QObject):
         self.sdr = sdr.Receiver(self._sdr_source, self._sdr_settings,
                                 on_error=self.sdrError.emit, on_state=self.sdrState.emit)
         self.sdrError.connect(lambda text: self.error(text[:1].upper() + text[1:]))
+        self.sdr.demod.nfm.quiet = float(self.settings.get("sdr_quiet") or sdr.QUIET)
         self.audio.sdr = self.voice.sdr = self.sdr
+        self.bookmarks = sigstore.Bookmarks()    # frequencies the operator has named
+        self.activity = sigstore.Activity()      # every signal the SCAN page has found
+        self.recorder = sigstore.Recorder()      # what the receiver delivers, kept for later
+        self.messages = sigstore.Messages()      # text the decoders have produced
+        # packet, weather alerts, ships and Morse, decoded from whatever the SDR is hearing
+        self.decoders = decoders.Bank(self.sdr, self.decodedText.emit,
+                                      morse=lambda: bool(self.settings.get("decode_morse")))
+        self.decoders.attach()
+        self.decodedText.connect(self._decoded)
         self._sdr_mode = ""
-        self._sdr_chosen = None                  # (radio mode, until when) of a mode just chosen for the SDR
+        self._sdr_chosen = None                 # (radio mode, until when) of a mode just chosen for the SDR
         self.rig.stateChanged.connect(self._sdr_follow)
         # Transmit protection is never restored from disk: every session starts in CLEAR.
         self.protect = "clear"         # "clear" | "sign" | "encrypt"
@@ -114,6 +125,8 @@ class Ctx(QObject):
             self.colors = theme.colors(value)
         elif key == "tx_timeout_s":
             self.rig.tx_timeout_s = value
+        elif key == "sdr_quiet":
+            self.sdr.demod.nfm.quiet = float(value)
         self.settingsChanged.emit(key)
 
     # ---- stations heard by WSJT-X ------------------------------------------------
@@ -222,6 +235,14 @@ class Ctx(QObject):
         if p.model.protocol == "sdr":            # a receiver by itself: nothing to talk into
             return self.voice.start(sdr.IN, "", listen_only=True)
         return self.voice.start(p.audio_in, p.audio_out)
+
+    def _decoded(self, kind: str, freq: int, text: str) -> None:
+        """A decoder produced something (this runs on the GUI thread): keep it, and make sure a
+        weather alert is seen whatever screen is showing."""
+        self.messages.add(kind, freq, text, timesync.now())
+        if kind == "ALERT":
+            QApplication.beep()
+            self.error(f"WEATHER RADIO ALERT on {freq / 1e6:.3f} MHz: {text}")
 
     # ---- SDR receiver -------------------------------------------------------------------
     def _sdr_source(self):
@@ -332,6 +353,9 @@ class Ctx(QObject):
         self.time.shutdown()
         self.voice.stop()
         self.audio.stop()
+        self.decoders.stop()
         self.sdr.stop()
+        self.recorder.stop()
+        self.activity.save(force=True)
         self.rig.shutdown()
         self.rotor.shutdown()

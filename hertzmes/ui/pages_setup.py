@@ -121,7 +121,7 @@ class RadiosTab(QWidget):
         self._serial_hint = self._iface_hint = ""
 
         self.list = QListWidget()
-        self.list.setFixedWidth(190)
+        self.list.setFixedWidth(160)
         touch_scroll(self.list)
         self.list.currentTextChanged.connect(self._select)
         left = QVBoxLayout()
@@ -876,6 +876,13 @@ class SdrTab(QWidget):
         g.addLayout(field(" ", self.test_btn), 1, 2)
         g.addLayout(field("VOICE: QUIET BETWEEN SIGNALS", self.squelch), 2, 0)
         g.addLayout(field("VOICE: NEEDS HEADPHONES", self.duplex), 2, 1)
+        self.quiet = TouchCombo()                # how good a signal has to be before the squelch opens
+        for text, level in (("WEAK SIGNALS TOO", 0.48), ("NORMAL", 0.35), ("CLEAR SIGNALS ONLY", 0.2)):
+            self.quiet.addItem(text, level)
+        if not self.quiet.select_data(float(s.get("sdr_quiet") or 0.35)):
+            self.quiet.select_data(0.35)
+        self.quiet.activated.connect(lambda _: self.ctx.set("sdr_quiet", float(self.quiet.currentData())))
+        g.addLayout(field("SQUELCH OPENS FOR", self.quiet), 2, 2)
         for col in range(3):
             g.setColumnStretch(col, 1)
         lay = QVBoxLayout(self)
