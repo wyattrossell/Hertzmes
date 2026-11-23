@@ -429,6 +429,9 @@ class GridPage(QWidget):
         self.detail = label("", "status")
         self.detail.setWordWrap(True)
         self.detail.setMinimumHeight(46)
+        self.detail.mousePressEvent = lambda _e: self._open_card()     # the full callbook entry
+        ctx.callbook.result.connect(lambda *_: self._describe())
+        ctx.nicknamesChanged.connect(self.refresh)
         self.path_btn = button("PATH", on_click=self._path)
         self.path_btn.setFixedWidth(68)
         self.path_btn.setEnabled(False)
@@ -581,7 +584,9 @@ class GridPage(QWidget):
         for sp in self.spots:
             band = band_for(sp.freq)
             key = self.keys[(sp.call, band)]
-            text = f"{sp.call:<9.9} {(key or '----'):<4.4} {sp.snr:+03d} {band or '?':>4} {age_text(now - sp.when):>4}"
+            # a station with a nickname is listed by it (the callsign is in the line below the map)
+            name = self.ctx.nicknames.get(sp.call) or sp.call
+            text = f"{name:<9.9} {(key or '----'):<4.4} {sp.snr:+03d} {band or '?':>4} {age_text(now - sp.when):>4}"
             item = QListWidgetItem(text)
             item.setData(Qt.UserRole, (sp.call, band))
             if not hears:
@@ -628,7 +633,12 @@ class GridPage(QWidget):
         self.map.selected = self.keys.get(self.choice, "")
         self.map.centre_on_key(self.map.selected)
         self.map.update()
+        self.ctx.callbook.request(self.choice[0])    # tapping a station looks it up (if a callbook is set up)
         self._describe()
+
+    def _open_card(self) -> None:
+        if self.choice:                              # the card is also where a nickname is given
+            self.ctx.callbook.show(self.window(), self.choice[0])
 
     def _mark_picked(self, key: str) -> None:
         here = self.map.spots_at(key)
@@ -643,6 +653,8 @@ class GridPage(QWidget):
             self.roster.clearSelection()
             self.roster.setCurrentRow(-1)
         self.map.update()
+        if self.choice:
+            self.ctx.callbook.request(self.choice[0])
         self._describe()
 
     def _describe(self) -> None:
@@ -661,7 +673,7 @@ class GridPage(QWidget):
         ent = self.ctx.worked.countries.lookup(sp.call)
         country = f"  {ent.counts_as}" if ent is not None else ""
         via = "  via PSK Reporter" if sp.source == "PSKR" else (f"  via {sp.source}" if sp.source else "")
-        who = f"{sp.call}  {sp.grid or 'no locator'}{country}  {band} {sp.mode}  {sp.snr:+d} dB  " \
+        who = f"{self.ctx.nicknames.named(sp.call)}  {sp.grid or 'no locator'}{country}  {band} {sp.mode}  {sp.snr:+d} dB  " \
               f"{age_text(now - sp.when)} ago{via}"
         notes = []
         if not hears:
@@ -678,10 +690,16 @@ class GridPage(QWidget):
             notes.append(f"{'' if sp.square else 'about '}{km:,.0f} km at {bearing:03.0f}°")
         if ent is not None:
             notes.append(f"CQ zone {ent.cq}")
+        uses = self.ctx.lotw_text(sp.call)             # from ARRL's list of LoTW users, once fetched
+        if uses:
+            notes.append(uses)
         others = [o.call for o in self.map.spots_at(self.keys.get(self.choice, "")) if o is not sp]
         if others:
             notes.append("also " + " ".join(others[:3]) + (f" +{len(others) - 3}" if len(others) > 3 else ""))
-        self.detail.setText(f"{who}\n{'  '.join(notes)}".rstrip())
+        book = self.ctx.callbook.summary(sp.call)      # from HamQTH, once the station has been tapped
+        text = f"{who}\n{'  '.join(notes)}".rstrip()
+        self.detail.setText(text + (f"\n{book} (tap for the full entry)" if book
+                                    else "\nTap here for the station card and its nickname."))
 
     def _path(self) -> None:
         sp = self._find(self.choice) if self.choice else None
@@ -710,22 +728,28 @@ class AwardsDialog(QDialog):
     def __init__(self, parent, ctx):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
         self.setWindowModality(Qt.WindowModal)
-        worked = ctx.worked
+        worked, confirmed = ctx.worked, ctx.confirmed
         table = label(awards_text(worked), "status")
         table.setTextInteractionFlags(Qt.TextSelectableByMouse)
         need = worked.missing_continents()
         zones = worked.missing_cq_zones()
-        lines = [f"From {worked.contacts} logged contact{'' if worked.contacts == 1 else 's'}. Worked means "
-                 "logged: this program does not know which contacts have been confirmed.",
-                 "Continents still needed: " + (" ".join(need) if need else "none, all six worked."),
-                 "CQ zones still needed: " + (" ".join(str(z) for z in zones) if zones else "none, all 40 worked.")]
+        lines = [f"Worked: from {worked.contacts} logged contact{'' if worked.contacts == 1 else 's'}. Confirmed: "
+                 f"the {confirmed.contacts} of them that LoTW has matched with the other station's log"
+                 + ("" if ctx.logger.lotw_ready() else " (LOG > ACCOUNTS > LoTW sets that up)") + ".",
+                 "Continents still to work: " + (" ".join(need) if need else "none, all six worked."),
+                 "CQ zones still to work: " + (" ".join(str(z) for z in zones) if zones else "none, all 40 worked.")]
         note = label("\n".join(lines), "note")
         note.setWordWrap(True)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
+        lay.setSpacing(6)
         lay.addWidget(label("WORKED SO FAR", "title"))
         lay.addWidget(table)
+        if confirmed.contacts or ctx.logger.lotw_ready():
+            lay.addWidget(label("CONFIRMED BY LoTW", "title"))
+            ctable = label(awards_text(confirmed), "status")
+            ctable.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            lay.addWidget(ctable)
         lay.addWidget(note)
         lay.addWidget(button("CLOSE", on_click=self.accept))
         win = parent.window() if parent else None

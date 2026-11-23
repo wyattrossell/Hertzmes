@@ -28,6 +28,7 @@ class RigState:
     ptt: bool = False
     smeter: float | None = None   # S-units; 9.0 = S9, 11.0 = S9+20 dB
     split: bool = False           # radio transmits on its other VFO, not on `freq`
+    tx_freq: int = 0              # Hz it will transmit on while in split (0 = the radio did not say)
 
 
 class RigError(Exception):
@@ -44,6 +45,13 @@ class Rig(ABC):
     #: can be noticed straight away. Otherwise that is only noticed once the radio has
     #: been seen to report transmit during this connection.
     ptt_readback = False
+    #: False for a radio the computer cannot tune (sound and a keying line only): what it is
+    #: "set" to is then only a note of where the operator has put it.
+    cat = True
+    #: True for a receiver with no transmitter at all (an SDR used by itself).
+    receive_only = False
+    #: True when set_tx_freq() works: the radio can be given a transmit frequency of its own.
+    tx_tune = False
 
     @abstractmethod
     def open(self) -> None: ...
@@ -66,6 +74,16 @@ class Rig(ABC):
     def set_line(self, line: str, on: bool) -> None:
         """Drive RTS/DTR on the CAT port (hardware PTT sharing the CAT cable)."""
         raise RigError("this connection has no RTS/DTR lines")
+
+    def set_tx_freq(self, hz: int) -> None:
+        """Transmit on `hz` while still receiving where set_freq() put the radio (split on,
+        the other VFO tuned). Satellites need it: the uplink is on another band."""
+        raise RigError("this radio type cannot be given a separate transmit frequency from here: "
+                       "set the uplink on the radio itself")
+
+    def split_off(self) -> None:
+        """Leave split: transmit on the frequency being received again."""
+        raise RigError("split cannot be switched off from here on this radio: use the radio's own control")
 
 
 class TransportRig(Rig):

@@ -267,12 +267,16 @@ class SlotPanel(QWidget):
         self.list = QListWidget()
         self.list.setObjectName("decodes")       # compact monospace rows (see theme.py)
         touch_scroll(self.list)
-        self.list.currentItemChanged.connect(lambda *_: self._update())
+        self.list.currentItemChanged.connect(lambda *_: self._row_changed())
 
         self.dx_lbl = label("--", "value")
         self.state_lbl = label("", "status")
         self.next_lbl = label("", "note")
         self.next_lbl.setWordWrap(True)
+        # with a station selected this line says who it is; a tap on it opens the full entry
+        self.next_lbl.mousePressEvent = lambda _e: self._open_card()
+        self.ctx.callbook.result.connect(lambda *_: self._update())
+        self.ctx.nicknamesChanged.connect(self._update)
         self.clock = SlotClock(self.ctx.colors)
         self.answer_btn = button("ANSWER", "primary", on_click=self.answer_selected)
         self.cq_btn = button("CALL CQ", on_click=self.call_cq)
@@ -498,7 +502,9 @@ class SlotPanel(QWidget):
             p = parse(d.text)
             to_me = bool(p and me and base_call(p.to) == me)
             color = c["ok"] if to_me else (c["accent"] if p and p.is_cq else None)
-            self._add_row(f"{d.snr:+03d} {d.dt:+4.1f} {d.freq:4.0f}  {d.text}", color, (d, idx),
+            # the operator's nickname for the sender follows the decode (it is not part of it)
+            who = self.ctx.nicknames.tag(p.de) if p and p.de else ""
+            self._add_row(f"{d.snr:+03d} {d.dt:+4.1f} {d.freq:4.0f}  {d.text}{who}", color, (d, idx),
                           bold=to_me)
             self.seq.heard(d.text, d.snr)
             if p and p.de:                       # every station heard goes to the PROP and GRID maps;
@@ -520,14 +526,44 @@ class SlotPanel(QWidget):
             self.tx_btn.setChecked(False)
         self._update()
 
+    def _selected_call(self) -> str:
+        """The station that sent the decode selected in the list ("" if none)."""
+        item = self.list.currentItem()
+        data = item.data(Qt.UserRole) if item else None
+        p = parse(data[0].text) if data else None
+        call = p.de.strip("<>") if p and p.de else ""
+        return call if any(ch.isdigit() for ch in call) else ""
+
+    def _row_changed(self) -> None:
+        call = self._selected_call()
+        if call:                                 # tapping a station looks it up (if a callbook is set up)
+            self.ctx.callbook.request(call)
+        self._update()
+
+    def _open_card(self) -> None:
+        call = self._selected_call()
+        if call:                                 # the card is also where a nickname is given
+            self.ctx.callbook.show(self.window(), call)
+
     def _update(self) -> None:
         self.dx_lbl.setText(self.seq.dx_call or "--")
         self.state_lbl.setText(STATE_NAMES[self.seq.state])
         nxt = self.seq.next_tx()
+        call = self._selected_call()
+        who = self.ctx.callbook.summary(call) if call else ""
+        uses = self.ctx.lotw_text(call) if call else ""
+        named = self.ctx.nicknames.named(call) if call else ""
         if nxt and self.tx_btn.isChecked():
             self.next_lbl.setText(f"NEXT TX ({'even' if self.tx_parity == 0 else 'odd'}):\n{nxt}")
         elif nxt:
             self.next_lbl.setText(f"READY (TX is off):\n{nxt}")
+        elif who:
+            self.next_lbl.setText(f"{named}: {who}" + (f"\n{uses[:1].upper()}{uses[1:]}." if uses else "")
+                                  + "\nTap here for the full entry.")
+        elif uses:                               # no callbook set up, but ARRL's list says this much
+            self.next_lbl.setText(f"{named}: {uses}.\nTap here to give a nickname.")
+        elif call:
+            self.next_lbl.setText(f"{named}\nTap here for the station card and its nickname.")
         else:
             self.next_lbl.setText("Select a station and tap ANSWER, or CALL CQ.")
         self.answer_btn.setEnabled(bool(self.list.currentItem()
@@ -546,6 +582,7 @@ class DigiPage(QWidget):
         self.tx_pending = False
         self._rows = 0
         self._tx_t0 = 0.0
+        self._split_told = -1e9
 
         self.wf = Waterfall(ctx.colors, ctx.settings.get("theme"))
         self.wf.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -689,7 +726,7 @@ class DigiPage(QWidget):
             sim = p.model.protocol == "sim"
             audio.sink = self._sink
             audio.scene = self._scene() if sim else None
-            audio.start(p.audio_in, p.audio_out, sim=sim)
+            audio.start(p.rx_in, p.audio_out, sim=sim)
         else:
             audio.sink = None
             audio.stop()
@@ -731,6 +768,9 @@ class DigiPage(QWidget):
         if not rig.connected or not audio.running:
             self.ctx.error("Cannot transmit: connect a radio and wait for audio to start.")
             return False
+        if rig.receive_only:
+            self.ctx.error("This is a receiver: nothing can be sent with it. Connect a transceiver to transmit.")
+            return False
         if audio.tx_active or self.tx_pending:
             self.ctx.error("Already transmitting.")
             return False
@@ -739,6 +779,14 @@ class DigiPage(QWidget):
             self.ctx.error(f"Message needs {seconds:.0f} s on air, longer than the TX "
                            "watchdog allows. Shorten it or raise the watchdog in SETUP.")
             return False
+        st = rig.state
+        if st.split and time.monotonic() - self._split_told > 60.0:
+            # Sound-card modes assume the radio sends where it listens. In split it does not:
+            # say so as the transmission starts (it still goes out; working split may be meant).
+            self._split_told = time.monotonic()
+            where = f"on {st.tx_freq / 1e6:.6f} MHz" if st.tx_freq else "on its other VFO"
+            self.ctx.error(f"The radio is in SPLIT: this is going out {where}, not on {st.freq / 1e6:.6f} MHz "
+                           "where you are listening. SPLIT OFF is on the RIG page.")
         self.tx_pending = True
         self._keyed = rig.preset.ptt != "none"          # VOX presets key from audio alone
         if self._keyed:

@@ -654,6 +654,78 @@ def test_telnet_login_and_full_exchange(tmp_path):
         t.write(b"x")                                        # exchange closed the transport
 
 
+def test_telnet_refused_login_is_reported_in_the_servers_words(tmp_path):
+    """A server that refuses the password says so and drops the connection at once. Mail offered
+    after that would make the network throw its words away (a reset): the session waits for the
+    refusal before it offers anything, so the operator is told what was wrong."""
+    import struct
+    box = Mailbox(tmp_path / "box")
+    box.save("outbox", new_message("LA5NTA", ["someone@example.com"], "Outbound", "Hello\n"))
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    log = {}
+
+    def cms():
+        conn, _ = srv.accept()
+        peer = log["peer"] = Peer(conn)
+        conn.sendall(b"Callsign :\r")
+        peer.line()
+        conn.sendall(b"Password :\r")
+        peer.line()
+        peer.send("[WL2K-5.0-B2FWIHJM$]", ";PQ: 23753528", "CMS via TEST >")
+        log["handshake"] = peer.lines(4)
+        time.sleep(0.2)                                      # it looks the account up
+        peer.send("*** [1] Secure login failed - account password does not match. - Disconnecting")
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("hh", 1, 0))
+        time.sleep(0.3)
+        conn.close()                                         # abruptly: a reset, as a busy server does
+
+    with ThreadPoolExecutor(1) as ex:
+        server = ex.submit(cms)
+        t = telnet.connect_cms("la5nta", "WRONG", host="127.0.0.1", port=srv.getsockname()[1], timeout=5)
+        events = []
+        res = telnet.exchange(t, box, "LA5NTA", "JO39EQ", "WRONG",
+                              on_event=lambda k, s: events.append((k, s)), timeout=5)
+        server.result(10)
+    srv.close()
+    assert res.login_failed, res.errors
+    assert "account password does not match" in res.errors[0]
+    assert not any(k == "tx" and s.startswith("F") for k, s in events)      # no mail was offered
+    assert len(box.list("outbox")) == 1 and box.list("sent") == []          # and it is still waiting
+
+
+def test_telnet_server_that_hangs_up_after_the_login_without_a_word(tmp_path):
+    """Nothing at all after the login answer, then the connection is gone: the operator is told
+    what that usually means, instead of only "connection lost"."""
+    box = Mailbox(tmp_path / "box")
+    box.save("outbox", new_message("LA5NTA", ["someone@example.com"], "Outbound", "Hello\n"))
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def cms():
+        conn, _ = srv.accept()
+        peer = Peer(conn)
+        conn.sendall(b"Callsign :\r")
+        peer.line()
+        conn.sendall(b"Password :\r")
+        peer.line()
+        peer.send("[WL2K-5.0-B2FWIHJM$]", ";PQ: 23753528", "CMS via TEST >")
+        peer.lines(4)
+        conn.close()
+
+    with ThreadPoolExecutor(1) as ex:
+        server = ex.submit(cms)
+        t = telnet.connect_cms("la5nta", "WRONG", host="127.0.0.1", port=srv.getsockname()[1], timeout=5)
+        res = telnet.exchange(t, box, "LA5NTA", "JO39EQ", "WRONG", timeout=5)
+        server.result(10)
+    srv.close()
+    assert not res.completed and not res.login_failed
+    assert "connection" in res.errors[0] and "did not accept the password" in res.errors[0], res.errors
+    assert len(box.list("outbox")) == 1
+
+
 def test_exchange_refuses_what_the_inbox_already_holds(tmp_path):
     box = Mailbox(tmp_path / "box")
     have = new_message("N0CALL", ["LA5NTA"], "Seen before", "x\n")

@@ -18,6 +18,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal
 
 from .dsp import FS, FirDecimator, lowpass_taps, upsample
+from .sdr import IN as SDR_IN
 
 DEVICE_FS = 48000
 RATIO = DEVICE_FS // FS
@@ -120,6 +121,8 @@ class AudioEngine(QObject):
         self.sim = False
         self.sink = None                  # callable(np.ndarray 12 kHz block), RX thread
         self.scene = None                 # simulated band content (see simband.py)
+        self.sdr = None                   # sdr.Receiver, for presets whose receive audio is the SDR
+        self._sdr_spec = Spectrum()
         self._ring = np.zeros(RING_SECONDS * FS, dtype=np.float32)
         self._ring_end = 0.0              # wall-clock time of the newest sample in the ring
         self._ring_lock = threading.Lock()
@@ -140,6 +143,18 @@ class AudioEngine(QObject):
         if sim:
             self._thread = threading.Thread(target=self._sim_loop, name="audio-sim", daemon=True)
             desc = "simulated band"
+        elif in_name == SDR_IN:
+            # receive audio comes from the SDR receiver, already at 12 kHz, on its own thread;
+            # transmit audio still goes to the radio's sound device
+            if self.sdr is None:
+                self.error.emit("No SDR receiver is set up.")
+                self.runningChanged.emit(False, "")
+                return
+            self._sdr_spec = Spectrum()
+            self.sdr.add_sink(self._sdr_block)
+            self.running = True
+            self.runningChanged.emit(True, "SDR receiver")
+            return
         else:
             try:
                 sd = _sd()
@@ -162,6 +177,8 @@ class AudioEngine(QObject):
     def stop(self) -> None:
         self.abort_tx()
         self._stop.set()
+        if self.sdr is not None:
+            self.sdr.remove_sink(self._sdr_block)
         if self._stream is not None:
             try:
                 self._stream.stop()
@@ -181,6 +198,9 @@ class AudioEngine(QObject):
             self.runningChanged.emit(False, "")
 
     # ---- receive -------------------------------------------------------------
+    def _sdr_block(self, block: np.ndarray) -> None:      # the SDR receiver's thread
+        self._process(block, self._sdr_spec)
+
     def _callback(self, indata, frames, time_info, status):
         try:
             self._q.put_nowait(indata[:, 0].copy())

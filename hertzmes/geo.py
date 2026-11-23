@@ -21,6 +21,11 @@ BANDS = [
 ]
 
 
+# FM simplex calling frequencies (US band plan), for a radio that only does FM
+FM_CALLING = {"10m": 29_600_000, "6m": 52_525_000, "2m": 146_520_000, "70cm": 446_000_000,
+              "23cm": 1_294_500_000}
+
+
 def band_for(freq_hz: int) -> str:
     for name, lo, hi, _, _ in BANDS:
         if lo <= freq_hz <= hi:

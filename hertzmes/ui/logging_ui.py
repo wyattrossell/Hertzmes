@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QGridLa
                                QHeaderView, QLineEdit, QListWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .. import logsync, timesync
+from .. import logsync, lotw, timesync
+from ..geo import band_for
 from ..logbook import LOG_MODES, Qso, log_mode_for
+from .callbook import NicknamesDialog
 from .widgets import TouchCombo, button, confirm, field, label, touch_scroll
 
 
@@ -24,11 +26,15 @@ class QsoDialog(QDialog):
 
     saved = Signal(object)                 # Qso
 
-    def __init__(self, parent, qso: Qso, title: str, save_text: str = "SAVE TO LOG"):
+    def __init__(self, parent, qso: Qso, title: str, save_text: str = "SAVE TO LOG", ctx=None):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
         self.setWindowModality(Qt.WindowModal)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.qso = qso
+        self.ctx = ctx
+        self.extra = dict(qso.extra or {})       # zones, state, QSL route...: carried, not all shown
+        self._auto: dict = {}                    # what a lookup put into which field
+        self._asked = ""
         t = time.gmtime(qso.ts or timesync.now())
         self.call = QLineEdit(qso.call)
         self.call.setMaxLength(14)
@@ -45,7 +51,11 @@ class QsoDialog(QDialog):
         self.grid.setMaxLength(8)
         self.name = QLineEdit(qso.name)
         self.notes = QLineEdit(qso.notes)
+        self.qth = QLineEdit(self.extra.get("qth", ""))
+        self.country = QLineEdit(self.extra.get("country", ""))
         self.problem = label("", "note")
+        self.found = label("", "note")           # what the callbook said
+        self.found.setWordWrap(True)
 
         g = QGridLayout()
         g.setHorizontalSpacing(8)
@@ -58,25 +68,109 @@ class QsoDialog(QDialog):
         g.addLayout(field("REPORT RECEIVED", self.rcvd), 1, 1)
         g.addLayout(field("GRID", self.grid), 1, 2)
         g.addLayout(field("NAME", self.name), 1, 3)
-        g.addLayout(field("NOTES", self.notes), 2, 0, 1, 4)
+        g.addLayout(field("QTH", self.qth), 2, 0)
+        g.addLayout(field("COUNTRY", self.country), 2, 1)
+        g.addLayout(field("NOTES", self.notes), 2, 2, 1, 2)
         row = QHBoxLayout()
         row.addWidget(button("DISCARD", on_click=self.reject))
+        self.lookup_btn = button("LOOK UP", on_click=lambda: self.look_up(fresh=True))
+        row.addWidget(self.lookup_btn)
         row.addWidget(button(save_text, "primary", on_click=self._save))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(8)
         lay.addWidget(label(title, "title"))
         lay.addLayout(g)
+        lay.addWidget(self.found)
         lay.addWidget(self.problem)
         lay.addLayout(row)
         host = parent.window() if parent else None
         self.setMinimumWidth(min(720, host.width() - 40) if host else 640)
         for w in (self.call, self.when, self.mhz, self.sent, self.rcvd, self.grid, self.name,
-                  self.notes):
+                  self.notes, self.qth, self.country):
             w.returnPressed.connect(self._save)
+        if ctx is not None:
+            ctx.callbook.result.connect(self._looked_up)
+            self.call.editingFinished.connect(self._call_edited)
+            self._found("")                      # whether the station uses LoTW is known without asking anyone
+            # a new contact is filled in from the callbook straight away; one being edited
+            # is left as it was saved unless LOOK UP is pressed
+            if qso.id is None and qso.call.strip() and ctx.callbook.available():
+                self.look_up()
+
+    # ---- callbook ------------------------------------------------------------------------
+    def _found(self, text: str) -> None:
+        """Show what a lookup said, followed by whether the station uses LoTW."""
+        call = self.call.text().strip()
+        uses = self.ctx.lotw_text(call) if self.ctx is not None and call else ""
+        nick = self.ctx.nicknames.get(call) if self.ctx is not None and call else ""
+        self.found.setText("   ".join(x for x in (f"Nickname: {nick}" if nick else "", text,
+                                                  uses[:1].upper() + uses[1:] if uses else "") if x))
+
+    def _call_edited(self) -> None:
+        """A nickname typed in place of the callsign becomes the callsign it stands for."""
+        typed = self.call.text().strip()
+        call = self.ctx.nicknames.resolve(typed) if self.ctx is not None else typed
+        if call != typed:
+            self.call.setText(call)
+        if self.ctx is not None and not self._asked:
+            self._found("")
+
+    def look_up(self, fresh: bool = False) -> None:
+        if self.ctx is None:
+            return
+        self._call_edited()
+        call = self.call.text().strip().upper()
+        if not call:
+            self.found.setText("Enter the callsign first.")
+            return
+        if not self.ctx.callbook.available():
+            self.found.setText(self.ctx.callbook.why_not())
+            return
+        self._asked = call
+        self.found.setText(f"Looking up {call} on HamQTH...")
+        self.ctx.callbook.request(call, fresh)
+
+    def _put(self, edit: QLineEdit, value: str) -> None:
+        """Fill a field from the callbook unless the operator (or the radio) has put something there."""
+        current = edit.text().strip()
+        if value and (not current or current == self._auto.get(edit)):
+            edit.setText(value)
+            self._auto[edit] = value
+
+    def _looked_up(self, call: str, station, problem: str) -> None:
+        try:
+            if call != self._asked:
+                return
+            if problem:
+                self.found.setText(problem)
+                return
+            if station is None:
+                self._found(f"HamQTH has no entry for {call}: fill in what you know.")
+                return
+            self._put(self.name, station.first_name)
+            self._put(self.qth, station.qth)
+            self._put(self.country, station.country)
+            heard = self.grid.text().strip().upper()
+            book = station.grid
+            # a locator heard on the air is kept; the callbook's only fills a gap or adds precision
+            if book and (not heard or heard == str(self._auto.get(self.grid, "")).upper()
+                         or (len(heard) == 4 and len(book) > 4 and book.upper().startswith(heard))):
+                self.grid.setText(book[:4].upper() + book[4:].lower())
+                self._auto[self.grid] = self.grid.text()
+            for key in ("state", "cnty", "dxcc", "cqz", "ituz", "cont", "iota", "qsl_via"):
+                self.extra.pop(key, None)
+            self.extra.update({k: v for k, v in station.extra().items() if k not in ("qth", "country")})
+            bits = [f"CQ {station.cq}" if station.cq else "", f"ITU {station.itu}" if station.itu else "",
+                    station.continent, station.state, f"IOTA {station.iota}" if station.iota else ""]
+            qsl = station.qsl_text()
+            self._found("HamQTH: " + "  ".join(b for b in bits if b) + (f"   QSL: {qsl}" if qsl else ""))
+        except RuntimeError:                         # the window closed while the answer was on its way
+            pass
 
     def result_qso(self) -> Qso | None:
         """The edited contact, or None (with self.problem set) if something is invalid."""
+        self._call_edited()
         call = self.call.text().strip().upper()
         if not call:
             self.problem.setText("Enter the other station's callsign.")
@@ -99,8 +193,10 @@ class QsoDialog(QDialog):
         # keep the original seconds if the minute was not changed
         if self.qso.ts and abs(self.qso.ts - ts) < 60:
             ts = self.qso.ts
+        extra = dict(self.extra)
+        extra["qth"], extra["country"] = self.qth.text().strip(), self.country.text().strip()
         return Qso(call, freq, self.mode.currentData(), self.sent.text(), self.rcvd.text(),
-                   self.grid.text(), self.name.text(), self.notes.text(), ts, self.qso.id)
+                   self.grid.text(), self.name.text(), self.notes.text(), ts, self.qso.id, extra)
 
     def _save(self):
         q = self.result_qso()
@@ -115,7 +211,9 @@ class LogCoordinator(QObject):
     operating modes (shown for confirmation), edits, and uploads to online logbooks."""
 
     changed = Signal()                       # log contents or upload marks changed
+    confirmationsDone = Signal(str, bool)    # what asking LoTW for confirmations came to; True if it worked
     _uploaded = Signal(object)               # [(service key, qso id, Result | None)] from worker
+    _confirmed = Signal(object, str, bool)   # lotw.Report or None, the problem, quiet (from worker)
 
     def __init__(self, ctx):
         super().__init__()
@@ -125,7 +223,68 @@ class LogCoordinator(QObject):
         self._dlg: QsoDialog | None = None
         self._busy = False
         self._again = False
+        self._asking_lotw = False
         self._uploaded.connect(self._store_results)
+        self._confirmed.connect(self._apply_confirmations)
+
+    # ---- LoTW confirmations ----------------------------------------------------------
+    def lotw_ready(self) -> bool:
+        """True when the LoTW website login is saved, so confirmations can be asked for."""
+        cfg = self.services().get("lotw") or {}
+        return bool(cfg.get("user") and cfg.get("web_password"))
+
+    def fetch_confirmations(self, quiet: bool = False) -> bool:
+        """Ask LoTW which contacts it has confirmed since the last time. The answer arrives as
+        confirmationsDone (and as a message, unless quiet and there is nothing new)."""
+        if not self.lotw_ready():
+            text = "Save your LoTW user name and website password first (LOG > ACCOUNTS > LoTW)."
+            if not quiet:
+                self.confirmationsDone.emit(text, False)
+                self.ctx.error(text)
+            return False
+        if self._asking_lotw:
+            return True
+        self._asking_lotw = True
+        cfg = self.services()["lotw"]
+        since = self.ctx.settings.get("lotw_last_qsl") or ""
+
+        def work():
+            try:
+                self._confirmed.emit(lotw.fetch_confirmations(cfg["user"], cfg["web_password"], since,
+                                                              cfg.get("report_url") or ""), "", quiet)
+            except lotw.LotwError as e:
+                self._confirmed.emit(None, str(e), quiet)
+            except Exception as e:               # a surprise must not leave "asking" set for ever
+                self._confirmed.emit(None, f"reading LoTW's answer failed: {e!r}", quiet)
+
+        threading.Thread(target=work, name="lotw-confirmations", daemon=True).start()
+        return True
+
+    def _apply_confirmations(self, report, problem: str, quiet: bool) -> None:
+        self._asking_lotw = False
+        self.ctx.settings.set("lotw_checked", timesync.now())    # asked today, whatever came of it
+        if report is None:
+            self.confirmationsDone.emit(problem, False)
+            self.ctx.error(problem)                              # also when quiet: a wrong password should not hide
+            return
+        done = lotw.apply(self.ctx.log, report)
+        if report.last_qsl:
+            self.ctx.settings.set("lotw_last_qsl", report.last_qsl)
+        if done.new or done.filled:
+            self.changed.emit()
+        if done.new:
+            names = ", ".join(f"{q.call} {band_for(q.freq)}" for q in done.new[:4])
+            more = f" and {len(done.new) - 4} more" if len(done.new) > 4 else ""
+            text = (f"LoTW has confirmed {len(done.new)} contact{'' if len(done.new) == 1 else 's'}: "
+                    f"{names}{more}.")
+        else:
+            text = "LoTW has no new confirmations."
+        if done.unmatched:
+            text += (f" ({done.unmatched} confirmation{' is' if done.unmatched == 1 else 's are'} for "
+                     "contacts that are not in this log.)")
+        self.confirmationsDone.emit(text, True)
+        if done.new or not quiet:
+            self.ctx.info(text)
 
     # ---- confirm and save -------------------------------------------------------
     def propose(self, qso: Qso, title: str = "CONTACT COMPLETE: CHECK AND SAVE") -> None:
@@ -137,7 +296,7 @@ class LogCoordinator(QObject):
         if self._dlg is not None or not self._queue:
             return
         qso, title = self._queue.pop(0)
-        dlg = QsoDialog(self.parent_widget, qso, title, "SAVE CHANGES" if qso.id else "SAVE TO LOG")
+        dlg = QsoDialog(self.parent_widget, qso, title, "SAVE CHANGES" if qso.id else "SAVE TO LOG", self.ctx)
         self._dlg = dlg
         dlg.saved.connect(self._save)
         dlg.finished.connect(self._closed)
@@ -149,6 +308,12 @@ class LogCoordinator(QObject):
 
     def _save(self, qso: Qso) -> None:
         new = qso.id is None
+        if not new:
+            # HamQTH keeps one record per contact: a correction replaces it there rather than
+            # adding a second one beside it, so remember what HamQTH has
+            old = self.ctx.log.get(qso.id)
+            if old is not None and self.ctx.log.upload_marks().get(qso.id, {}).get("hamqth"):
+                logsync.hamqth_replaces(old)
         try:
             qso_id = self.ctx.log.save(qso)
         except ValueError as e:
@@ -176,10 +341,13 @@ class LogCoordinator(QObject):
             out[key] = cfg
         return out
 
-    def save_service(self, key: str, values: dict, enabled: bool, auto: bool) -> None:
+    def save_service(self, key: str, values: dict, enabled: bool, auto: bool, lookup: bool | None = None) -> None:
         svc = logsync.SERVICES[key]
         stored = dict(self.ctx.settings.get("log_services") or {})
-        plain = {"enabled": enabled, "auto": auto}
+        plain = dict(stored.get(key) or {})          # keeps settings that have no box of their own
+        plain.update({"enabled": enabled, "auto": auto})
+        if lookup is not None:
+            plain["lookup"] = bool(lookup)
         for f in svc.fields:
             if f.secret:
                 self.ctx.secrets.set(f"log.{key}.{f.key}", values.get(f.key, ""))
@@ -296,11 +464,21 @@ class AccountsDialog(QDialog):
         self.enabled = button("UPLOADS OFF", checkable=True)
         self.enabled.toggled.connect(lambda on: self.enabled.setText("UPLOADS ON" if on else "UPLOADS OFF"))
         self.auto = button("SEND EACH QSO WHEN LOGGED", checkable=True)
+        self.lookup = button("LOOK UP CALLSIGNS", checkable=True)       # HamQTH only
         self.result = label("", "status")
         self.result.setWordWrap(True)
         toggles = QHBoxLayout()
         toggles.addWidget(self.enabled)
         toggles.addWidget(self.auto, 1)
+        toggles.addWidget(self.lookup)
+        # LoTW only: what it can be asked for
+        self.qsl_btn = button("GET CONFIRMATIONS", on_click=self._get_confirmations)
+        self.users_btn = button("GET LoTW USER LIST", on_click=self._get_users)
+        asks = QHBoxLayout()
+        asks.addWidget(self.qsl_btn)
+        asks.addWidget(self.users_btn)
+        ctx.logger.confirmationsDone.connect(self._asked)
+        ctx.lotwUsersDone.connect(self._asked)
         btns = QHBoxLayout()
         btns.addWidget(button("CLOSE", on_click=self.accept))
         self.test_btn = button("TEST", on_click=self._test)
@@ -313,6 +491,7 @@ class AccountsDialog(QDialog):
         right.addWidget(self.help)
         right.addLayout(self.form)
         right.addLayout(toggles)
+        right.addLayout(asks)
         right.addWidget(self.result, 1)
         right.addLayout(btns)
         lay = QHBoxLayout(self)
@@ -326,6 +505,7 @@ class AccountsDialog(QDialog):
         self.list.currentRowChanged.connect(self._show)
         self._fill_list()
         self.list.setCurrentRow(0)
+        self._show(0)            # the row is already current, so no signal fills the form in
 
     def _fill_list(self):
         row = max(0, self.list.currentRow())
@@ -349,6 +529,7 @@ class AccountsDialog(QDialog):
             for i in range(item.layout().count() if item.layout() else 0):
                 w = item.layout().itemAt(i).widget()
                 if w:
+                    w.hide()             # gone from the screen now, not when Qt gets round to deleting it
                     w.deleteLater()
         self.edits = {}
         for i, f in enumerate(svc.fields):
@@ -357,10 +538,45 @@ class AccountsDialog(QDialog):
                 e.setEchoMode(QLineEdit.Password)
             self.edits[f.key] = e
             self.form.addLayout(field(f.label + (" (optional)" if f.optional else ""), e), i // 2, i % 2)
-        stored = (self.ctx.settings.get("log_services") or {}).get(key) or {}
-        self.enabled.setChecked(bool(stored.get("enabled")))
-        self.auto.setChecked(bool(stored.get("auto")))
-        self.result.setText("")
+        saved = self.ctx.settings.get("log_services") or {}
+        stored = saved.get(key) or {}
+        # HamQTH is there to look stations up and to keep a copy of the log: until the operator
+        # has saved it once, both switches are offered as on (nothing happens before SAVE)
+        fresh = key == "hamqth" and key not in saved
+        self.enabled.setChecked(True if fresh else bool(stored.get("enabled")))
+        self.auto.setChecked(True if fresh else bool(stored.get("auto")))
+        self.lookup.setVisible(key == "hamqth")
+        self.lookup.setChecked(stored.get("lookup", True) is not False)
+        for b in (self.qsl_btn, self.users_btn):
+            b.setVisible(key == "lotw")
+        self.result.setText(self._lotw_state() if key == "lotw" else "")
+
+    def _lotw_state(self) -> str:
+        """Where LoTW stands: when confirmations were last asked for, and how old the user list is."""
+        s, users = self.ctx.settings, self.ctx.lotw_users
+        asked = float(s.get("lotw_checked") or 0)
+        parts = [f"{len(self.ctx.log.confirmations())} contacts confirmed by LoTW"
+                 + (time.strftime(", last asked %d %b %H:%MZ", time.gmtime(asked)) if asked else ", never asked yet")]
+        if users.last:
+            parts.append(f"User list: {len(users.last):,} stations, {users.age_s() / 86400:.0f} days old")
+        else:
+            parts.append("No LoTW user list yet: GET LoTW USER LIST downloads it (about 5 MB, no login)")
+        return ".  ".join(parts) + "."
+
+    def _get_confirmations(self):
+        self.result.setText("Asking LoTW...")
+        self.ctx.logger.fetch_confirmations(quiet=False)
+
+    def _get_users(self):
+        if self.ctx.fetch_lotw_users():
+            self.result.setText("Downloading the LoTW user list...")
+
+    def _asked(self, text: str, _ok: bool) -> None:
+        try:
+            if self.keys[self.list.currentRow()] == "lotw":
+                self.result.setText(text)
+        except RuntimeError:                         # the window has gone
+            pass
 
     def _values(self) -> tuple[str, dict]:
         key = self.keys[self.list.currentRow()]
@@ -373,12 +589,17 @@ class AccountsDialog(QDialog):
         if on and not logsync.configured(svc, values):
             self.result.setText("Fill in every field before switching uploads on.")
             return
-        self.ctx.logger.save_service(key, values, on, self.auto.isChecked())
+        self.ctx.logger.save_service(key, values, on, self.auto.isChecked(),
+                                     self.lookup.isChecked() if key == "hamqth" else None)
         self._fill_list()
         self.result.setText("Saved." + ("" if on else " Uploads to this logbook are off."))
 
     def _test(self):
         key, values = self._values()
+        # settings of this service that have no box here (a server address set for testing) apply too
+        stored = (self.ctx.settings.get("log_services") or {}).get(key) or {}
+        values = {**{k: v for k, v in stored.items() if k not in values and k not in ("enabled", "auto", "lookup")},
+                  **values}
         self.test_btn.setEnabled(False)
         self.result.setText("Checking...")
         threading.Thread(target=lambda: self._tested.emit(logsync.test(key, values)),
@@ -479,6 +700,7 @@ class LogPage(QWidget):
         entry.addLayout(field("RCVD", self.rcvd))
         entry.addLayout(field("GRID", self.grid))
         entry.addLayout(field("NOTES", self.notes), 3)
+        entry.addWidget(button("LOOK UP", on_click=self._look_up), 0, Qt.AlignBottom)
         entry.addWidget(button("LOG QSO", "primary", on_click=self._add), 0, Qt.AlignBottom)
 
         self.table = QTableWidget(0, len(self.COLS))
@@ -504,6 +726,7 @@ class LogPage(QWidget):
         foot.addWidget(button("EXPORT", on_click=lambda: ExportDialog(self, ctx).exec()))
         foot.addWidget(button("UPLOAD", "primary", on_click=lambda: ctx.logger.upload()))
         foot.addWidget(button("ACCOUNTS", on_click=self._accounts))
+        foot.addWidget(button("NICKNAMES", on_click=self._nicknames))
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -515,8 +738,16 @@ class LogPage(QWidget):
         self.call.returnPressed.connect(self._add)
         ctx.rig.stateChanged.connect(self._rig_state)
         ctx.logger.changed.connect(self._reload)
+        ctx.nicknamesChanged.connect(self._reload)
         self._last_rig_mode = None
         self._reload()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # once a day, opening the LOG page asks LoTW for new confirmations (if its login is saved)
+        if self.ctx.logger.lotw_ready() and \
+                timesync.now() - float(self.ctx.settings.get("lotw_checked") or 0) > 86400:
+            self.ctx.logger.fetch_confirmations(quiet=True)
 
     def _rig_state(self, st):
         mode = st.mode.value if st.mode else None
@@ -529,6 +760,18 @@ class LogPage(QWidget):
                 self.sent.setText(rst)
                 self.rcvd.setText(rst)
 
+    def _look_up(self):
+        """Who is this? The callbook card for the callsign typed, or for the contact selected below."""
+        call = self.ctx.nicknames.resolve(self.call.text().strip()) \
+            or (self._selected().call if self._selected() else "")
+        if not call:
+            self.ctx.error("Enter a callsign or a nickname, or select a contact, to look up.")
+            return
+        self.ctx.callbook.show(self.window(), call)
+
+    def _nicknames(self):
+        NicknamesDialog(self.window(), self.ctx).exec()
+
     def _add(self):
         """Manual entry: what the operator typed is offered in the same confirmation
         dialog as automatic entries, so everything is checked once before it is stored."""
@@ -536,7 +779,8 @@ class LogPage(QWidget):
         if not self.call.text().strip():
             self.ctx.error("Enter a callsign.")
             return
-        self.ctx.logger.propose(Qso(self.call.text(), freq, self.mode.currentData(), self.sent.text(),
+        call = self.ctx.nicknames.resolve(self.call.text().strip())      # a nickname may be typed instead
+        self.ctx.logger.propose(Qso(call, freq, self.mode.currentData(), self.sent.text(),
                                     self.rcvd.text(), self.grid.text(), "", self.notes.text()),
                                 "CHECK AND SAVE")
         for w in (self.call, self.grid, self.notes):
@@ -545,13 +789,17 @@ class LogPage(QWidget):
     def _reload(self):
         rows = self.ctx.log.entries(limit=300, newest_first=True)
         marks = self.ctx.log.upload_marks()
+        confirmed = self.ctx.log.confirmations()
         enabled = [k for k, c in self.ctx.logger.services().items() if c["enabled"]]
         self.table.setRowCount(len(rows))
         for r, q in enumerate(rows):
             m = marks.get(q.id, {})
             up = " ".join(logsync.SERVICES[k].short + ("" if m[k] else "!") for k in logsync.SERVICES
-                          if k in m)
-            vals = [time.strftime("%m-%d %H:%M", time.gmtime(q.ts)), q.call, f"{q.freq / 1e6:.4f}",
+                          if k in m and not (k == "lotw" and "lotw" in confirmed.get(q.id, {})))
+            if "lotw" in confirmed.get(q.id, {}):        # the other station's log agrees: a QSL
+                up = (up + " LoTW=QSL").strip()
+            vals = [time.strftime("%m-%d %H:%M", time.gmtime(q.ts)), self.ctx.nicknames.named(q.call),
+                    f"{q.freq / 1e6:.4f}",
                     q.mode, q.rst_sent, q.rst_rcvd, q.grid,
                     " / ".join(x for x in (q.name, q.notes) if x), up]
             for c, v in enumerate(vals):

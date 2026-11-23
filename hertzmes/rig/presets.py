@@ -6,11 +6,12 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
 from .. import config
+from ..sdr import IN as SDR_IN
 from . import models
 from .ascii_cat import KenwoodRig, YaesuRig
 from .base import Rig, RigError
 from .icom import IcomRig, XieguRig
-from .other import HamlibRig, SimRig
+from .other import HamlibRig, ManualRig, SdrRig, SimRig
 from .transport import SerialTransport, TcpTransport, parse_hostport
 from .yaesu_legacy import YaesuLegacyRig
 
@@ -35,6 +36,12 @@ class Preset:
     @property
     def model(self) -> models.RadioModel:
         return models.get(self.model_id)
+
+    @property
+    def rx_in(self) -> str:
+        """Where receive audio comes from: a sound device's name, "" for the system default,
+        or the SDR receiver (always, for a preset that is an SDR by itself)."""
+        return SDR_IN if self.model.protocol == "sdr" else self.audio_in
 
 
 def from_detection(det, name: str | None = None) -> Preset:
@@ -111,10 +118,20 @@ def build_rig(preset: Preset) -> Rig:
     proto = model.protocol
     if proto == "sim":
         return SimRig()
+    if proto == "sdr":
+        return SdrRig()
     if proto == "hamlib":
         host, port = parse_hostport(preset.host, 4532)
         return HamlibRig(lambda: TcpTransport(host, port), model)
     port = resolve_port(preset)
+    if proto == "manual":
+        # the port is only a keying line; with PTT on a port of its own, or none (VOX), no
+        # port is opened here at all
+        if preset.ptt in ("rts", "dtr") and not preset.ptt_port:
+            if not port:
+                raise RigError("select the serial port whose RTS or DTR line keys this radio")
+            return ManualRig(lambda: SerialTransport(port, 9600))
+        return ManualRig()
     if not port:
         raise RigError("no serial port selected for this preset")
     baud = preset.baud or model.baud

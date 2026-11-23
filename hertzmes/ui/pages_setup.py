@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import audio, openrotator
+from .. import audio, openrotator, sdr
 from ..geo import grid_to_latlon
 from ..rig import detect, models
 from ..rig.presets import PTT_METHODS, Preset, from_detection
 from ..rotor import ROTOR_TYPES
 from .theme import THEMES
 from .time_ui import TimeTab
-from .widgets import TouchCombo, button, confirm, field, label, restyle, touch_scroll
+from .widgets import FormDialog, TouchCombo, button, confirm, field, label, restyle, touch_scroll
 
 BAUDS = [4800, 9600, 19200, 38400, 57600, 115200]
 PTT_LABELS = {"cat": "CAT command", "rts": "RTS line", "dtr": "DTR line", "none": "None (VOX)"}
+MANUAL_HINT = ("No CAT: CAT PORT is the sound interface's serial port, whose RTS line keys the radio "
+               "(a Digirig does). Choose its two sound devices too. You tune the radio by hand.")
 ROTOR_LABELS = {"none": "None", "sim": "Simulator", "gs232": "Yaesu GS-232 / compatible",
                 "rotctld": "Hamlib rotctld", "openrotator": "Open Rotator"}
 
@@ -231,6 +233,8 @@ class RadiosTab(QWidget):
         for combo, names, cur in ((self.audio_in, ins, cur_in), (self.audio_out, outs, cur_out)):
             combo.clear()
             combo.addItem("(system default)", "")
+            if combo is self.audio_in:
+                combo.addItem("SDR receiver (SETUP > SDR)", sdr.IN)
             for n in names:
                 combo.addItem(n[:40], n)
             if cur and combo.findData(cur) < 0:
@@ -272,16 +276,24 @@ class RadiosTab(QWidget):
         if not mid:
             return
         m = models.get(mid)
-        serial = m.protocol not in ("hamlib", "sim")
+        serial = m.protocol not in ("hamlib", "sim", "sdr")
         if apply_defaults:
             if m.baud:
                 self.baud.select_data(m.baud)
             self.civ.setText(f"{m.civ:02X}" if m.protocol == "icom" else "")
-            self.ptt.select_data("cat" if m.cat_ptt else "rts")
-        for w in (self.port, self.baud, self.ptt_port):
+            self.ptt.select_data("none" if m.protocol == "sdr" else "cat" if m.cat_ptt else "rts")
+            if m.protocol == "manual":
+                self.status.setText(MANUAL_HINT)
+            elif m.protocol == "sdr":
+                self.audio_in.select_data(sdr.IN)
+                self.status.setText("A receiver by itself: nothing to fill in here. The device is chosen in "
+                                    "SETUP > SDR. It cannot transmit.")
+        for w in (self.port, self.ptt_port):
             w.setEnabled(serial)
+        self.baud.setEnabled(serial and m.protocol != "manual")
+        self.ptt.setEnabled(m.protocol != "sdr")
         for w in (self.audio_in, self.audio_out):
-            w.setEnabled(m.protocol != "sim")
+            w.setEnabled(m.protocol not in ("sim", "sdr"))
         self.civ.setEnabled(m.protocol == "icom")
         self.host.setEnabled(m.protocol == "hamlib")
 
@@ -306,7 +318,18 @@ class RadiosTab(QWidget):
                 self.ctx.error("CI-V address must be two hex digits, e.g. 94.")
                 return None
         port = self.port.currentData() or ""
-        if m.protocol not in ("hamlib", "sim") and not port:
+        if m.protocol == "manual":
+            # the port only keys the radio: it is needed for RTS / DTR keying unless that has
+            # a port of its own, and CAT keying is not on offer
+            if self.ptt.currentData() == "cat":
+                self.ctx.error("This radio has no CAT: choose RTS, DTR or NONE (VOX) as the PTT method.")
+                return None
+            if self.ptt.currentData() != "none" and not port and not self.ptt_port.currentData():
+                self.ctx.error("Select the serial port of the sound interface that keys the radio.")
+                return None
+        elif m.protocol == "sdr":
+            return Preset(name, mid, ptt="none", audio_in=sdr.IN)
+        elif m.protocol not in ("hamlib", "sim") and not port:
             self.ctx.error("Select the CAT serial port.")
             return None
         info = next((p for p in self._ports if p.device == port), None)
@@ -605,6 +628,388 @@ class SecurityTab(QWidget):
         self._show()
 
 
+class GatewayTab(QWidget):
+    """This station as a bridge between radio and e-mail: the switch, the mail account, who may
+    use it, which links it answers, and a running list of what it does."""
+
+    tested = Signal(str, bool)
+    NET = [("off", "OFF"), ("local", "THIS COMPUTER ONLY"), ("lan", "THIS NETWORK")]
+    MODEM = [("none", "NONE"), ("vara", "VARA"), ("ardop", "ARDOP")]
+    ACCOUNT_NOTE = ("The gateway sends and collects mail through this account; its inbox is only read, "
+                    "never changed. Gmail, Yahoo and iCloud want an \"app password\" made on their "
+                    "website, not your normal one. The password is stored encrypted by Windows.")
+    STATIONS_NOTE = ("A station gives this password when it connects (in the field: MSG > SEND / "
+                     "RECEIVE asks for it). Anyone a station has written to may answer; other mail "
+                     "goes on the air only from the addresses listed here.")
+
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx, self.gw = ctx, ctx.gateway
+        s = ctx.settings
+        self.toggle = button("", checkable=True, on_click=self._clicked)
+        self.toggle.setMinimumHeight(52)
+        self.state = label("", "note")
+        self.state.setWordWrap(True)
+        self.net = TouchCombo()
+        for key, text in self.NET:
+            self.net.addItem(text, key)
+        self.net.select_data(s.get("gateway_net"))
+        self.modem = TouchCombo()
+        for key, text in self.MODEM:
+            self.modem.addItem(text, key)
+        self.modem.select_data(s.get("gateway_modem"))
+        self.js8 = button("E-MAIL BY JS8", checkable=True)
+        self.js8.setChecked(bool(s.get("gateway_js8")))
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setPlaceholderText("What the gateway does is listed here.")
+        self.log.setPlainText("\n".join(self.gw.log))
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.account_btn = button("MAIL ACCOUNT", on_click=self._account)
+        self.stations_btn = button("STATIONS", on_click=self._stations)
+        self.test_btn = button("TEST ACCOUNT", on_click=self._test)
+        self.check_btn = button("CHECK MAIL", on_click=self._check)
+        for b in (self.account_btn, self.stations_btn, self.test_btn, self.check_btn):
+            row.addWidget(b)
+        links = QHBoxLayout()
+        links.setSpacing(12)
+        links.addLayout(field("ANSWER INTERNET LINKS", self.net), 1)
+        links.addLayout(field("ANSWER A RADIO MODEM", self.modem), 1)
+        links.addLayout(field("SHORT MESSAGES", self.js8), 1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+        lay.addWidget(self.toggle)
+        lay.addWidget(self.state)
+        lay.addLayout(row)
+        lay.addLayout(links)
+        lay.addWidget(self.log, 1)
+
+        self.net.activated.connect(lambda _: self._set("gateway_net", self.net.currentData()))
+        self.modem.activated.connect(lambda _: self._set("gateway_modem", self.modem.currentData()))
+        self.js8.toggled.connect(lambda on: self._set("gateway_js8", on))
+        self.tested.connect(self._tested)
+        ctx.gatewayEvent.connect(self._event)
+        ctx.settingsChanged.connect(lambda key: key == "callsign" and self._apply())
+        self._show()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._show()
+
+    def _set(self, key: str, value) -> None:
+        self.ctx.settings.set(key, value)
+        self._apply()
+
+    def _apply(self) -> None:
+        self.gw.apply()
+        self._show()
+
+    def _event(self, _text: str) -> None:
+        self.log.setPlainText("\n".join(self.gw.log))
+        self.log.verticalScrollBar().setValue(self.log.verticalScrollBar().maximum())
+        self._show()
+
+    def _show(self) -> None:
+        gw, s = self.gw, self.ctx.settings
+        on = gw.enabled()
+        self.toggle.setChecked(on)
+        self.toggle.setText("MAIL GATEWAY: ON" if on else "MAIL GATEWAY: OFF")
+        kind = "primary" if gw.running else ""
+        if self.toggle.property("kind") != kind:
+            self.toggle.setProperty("kind", kind)
+            restyle(self.toggle)
+        if not on:
+            text = ("Off. Switched on, this station takes mail from your stations in the field, sends "
+                    "it through your own e-mail account, and holds the answers until they next call.")
+        elif not gw.running:
+            text = "On, but it cannot run yet: " + "; ".join(gw.problems()) + "."
+        else:
+            parts = []
+            if gw.port:
+                parts.append(f"internet links on port {gw.port}")
+            if s.get("gateway_modem") in ("vara", "ardop"):
+                parts.append(f"{s.get('gateway_modem').upper()} calls to {gw.modem_call()}")
+            if gw.js8_on():
+                parts.append("JS8 messages (keep the JS8 screen open with AUTO REPLY on)")
+            out, held = gw.waiting()
+            waiting = f" Waiting to go out as e-mail: {out}." if out else ""
+            if held:
+                waiting += " Held for " + ", ".join(f"{c} ({n})" for c, n in sorted(held.items())) + "."
+            text = "Running. It answers " + ("; ".join(parts) if parts else "nothing: choose a link below") \
+                   + "." + waiting
+        self.state.setText(text)
+
+    def _clicked(self) -> None:
+        want = self.toggle.isChecked()
+        self.ctx.settings.set("gateway_enabled", want)
+        self._apply()
+        if want and not self.gw.running:
+            self.ctx.error("The gateway is on but cannot run yet: " + "; ".join(self.gw.problems()) + ".")
+
+    def _account(self) -> None:
+        s = self.ctx.settings
+        cfg = dict(s.get("gateway_mail") or {})
+        saved = bool(self.ctx.secrets.get("gateway_mail_password"))
+        v = FormDialog.ask(self.window(), "MAIL ACCOUNT", [
+            ("address", "E-MAIL ADDRESS OF THE GATEWAY", cfg.get("address", ""), False),
+            ("password", "PASSWORD (EMPTY = KEEP THE SAVED ONE)" if saved else "PASSWORD", "", True),
+            ("smtp", "SENDING SERVER (SMTP), HOST:PORT - EMPTY = WORK IT OUT", cfg.get("smtp", ""), False),
+            ("imap", "RECEIVING SERVER (IMAP), HOST:PORT - EMPTY = WORK IT OUT", cfg.get("imap", ""), False),
+            ("user", "LOGIN NAME (EMPTY = THE ADDRESS)", cfg.get("user", ""), False)], "SAVE",
+            self.ACCOUNT_NOTE)
+        if v is None:
+            return
+        s.set("gateway_mail", {k: v[k].strip() for k in ("address", "smtp", "imap", "user")})
+        if v["password"]:
+            self.ctx.secrets.set("gateway_mail_password", v["password"])
+        self._apply()
+        problem = self.gw.account().problem()
+        if problem:
+            self.ctx.error(f"Mail account saved, but {problem}.")
+        else:
+            self.ctx.info("Mail account saved. TEST ACCOUNT tries the login without sending anything.")
+
+    def _stations(self) -> None:
+        s = self.ctx.settings
+        saved = bool(self.gw.password())
+        v = FormDialog.ask(self.window(), "STATIONS AND SENDERS", [
+            ("stations", "CALLSIGNS THAT MAY USE THE GATEWAY", s.get("gateway_stations") or "", False),
+            ("password", "STATION PASSWORD (EMPTY = KEEP THE SAVED ONE)" if saved else "STATION PASSWORD",
+             "", True),
+            ("senders", "E-MAIL ADDRESSES THAT MAY WRITE IN (OPTIONAL)", s.get("gateway_senders") or "",
+             False)], "SAVE", self.STATIONS_NOTE)
+        if v is None:
+            return
+        s.set("gateway_stations", v["stations"].upper().strip())
+        s.set("gateway_stations", " ".join(self.gw.stations()))
+        s.set("gateway_senders", " ".join(w.lower() for w in v["senders"].replace(",", " ").split()))
+        if v["password"]:
+            self.ctx.secrets.set("gateway_password", v["password"])
+        self._apply()
+
+    def _test(self) -> None:
+        self.test_btn.setEnabled(False)
+        self.ctx.info("Trying the mail account...")
+
+        def work():
+            try:
+                text, ok = self.gw.test_account(), True
+            except Exception as e:
+                text, ok = f"Mail account: {e}", False
+            self.tested.emit(text, ok)
+
+        threading.Thread(target=work, name="gateway-test", daemon=True).start()
+
+    def _tested(self, text: str, ok: bool) -> None:
+        self.test_btn.setEnabled(True)
+        (self.ctx.info if ok else self.ctx.error)(text)
+        if ok:
+            self.gw.check_now()
+
+    def _check(self) -> None:
+        if not self.gw.running:
+            self.ctx.error("Switch the gateway on first.")
+            return
+        self.gw.check_now()
+        self.ctx.info("Sending what is waiting and looking for new mail now.")
+
+
+class SdrTab(QWidget):
+    """The SDR receiver: where rtl_tcp answers, gain, frequency correction, and how voice sounds."""
+
+    tested = Signal(str, bool)
+    GAINS = ["auto", "0", "10", "20", "30", "40", "49"]
+    KINDS = [("rtl", "RTL-SDR (RTL_TCP)"), ("hackrf", "HACKRF ONE")]
+    WHERE = {"rtl": "RTL_TCP ADDRESS (HOST:PORT)", "hackrf": "HACKRF_TRANSFER PROGRAM (EMPTY = FIND IT)"}
+    USE = ("To receive through it, choose \"SDR receiver\" as AUDIO FROM RADIO in a radio's preset "
+           "(SETUP > RADIOS): it then listens wherever that radio is tuned, and goes on listening while "
+           "the radio transmits. Narrow FM only so far")
+    HELP = {"rtl": "An RTL-SDR dongle is reached through rtl_tcp, the small server that comes with the "
+                   "RTL-SDR tools (the dongle needs the WinUSB driver first, put on once with Zadig). Start "
+                   "rtl_tcp, then press TEST. " + USE + ", 24 to 1766 MHz.",
+            "hackrf": "A HackRF One is received through its own program, hackrf_transfer, which Hertzmes "
+                      "starts and stops itself and only ever in receive: the HackRF is never made to "
+                      "transmit. The program comes with the HackRF tools (radioconda has them for Windows); "
+                      "give its place here if TEST cannot find it. " + USE + ", 1 MHz to 6 GHz."}
+
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        s = ctx.settings
+        self.kind = TouchCombo()
+        for key, text in self.KINDS:
+            self.kind.addItem(text, key)
+        if not self.kind.select_data(s.get("sdr_kind")):
+            self.kind.select_data("rtl")
+        self.where_cap = label("", "caption")
+        self.addr = QLineEdit()
+        where = QVBoxLayout()
+        where.setSpacing(2)
+        where.addWidget(self.where_cap)
+        where.addWidget(self.addr)
+        self.gain = TouchCombo()
+        for g in self.GAINS:
+            self.gain.addItem("AUTOMATIC" if g == "auto" else f"{g} dB", g)
+        self.gain.select_data(str(s.get("sdr_gain")))
+        self.ppm = QLineEdit(str(s.get("sdr_ppm") or 0))
+        self.ppm.setMaxLength(4)
+        self.squelch = button("SQUELCH", checkable=True)
+        self.squelch.setChecked(bool(s.get("sdr_squelch")))
+        self.duplex = button("HEAR WHILE TALKING", checkable=True)
+        self.duplex.setChecked(bool(s.get("sdr_duplex")))
+        self.test_btn = button("TEST", "primary", on_click=self._test)
+        self.state = label("", "status")
+        self.state.setWordWrap(True)
+        self.help = label("", "note")
+        self.help.setWordWrap(True)
+        self.test_btn.setMinimumWidth(120)
+        g = QGridLayout()
+        g.setHorizontalSpacing(12)
+        g.setVerticalSpacing(8)
+        g.addLayout(field("RECEIVER", self.kind), 0, 0)
+        g.addLayout(where, 0, 1, 1, 2)
+        g.addLayout(field("GAIN", self.gain), 1, 0)
+        g.addLayout(field("CORRECTION (PPM)", self.ppm), 1, 1)
+        g.addLayout(field(" ", self.test_btn), 1, 2)
+        g.addLayout(field("VOICE: QUIET BETWEEN SIGNALS", self.squelch), 2, 0)
+        g.addLayout(field("VOICE: NEEDS HEADPHONES", self.duplex), 2, 1)
+        for col in range(3):
+            g.setColumnStretch(col, 1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+        lay.addLayout(g)
+        lay.addWidget(self.state)
+        lay.addWidget(self.help)
+        lay.addStretch(1)
+
+        self._kind_shown()
+        self.kind.activated.connect(lambda _: self._kind())
+        self.addr.editingFinished.connect(self._addr)
+        self.ppm.editingFinished.connect(self._ppm)
+        self.gain.activated.connect(lambda _: self._set("sdr_gain", self.gain.currentData()))
+        self.squelch.toggled.connect(lambda on: self._voice("sdr_squelch", on))
+        self.duplex.toggled.connect(lambda on: self._voice("sdr_duplex", on))
+        self.tested.connect(self._tested)
+        ctx.sdrState.connect(self._show)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._show)
+        self._show()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.timer.start(1000)
+        self._show()
+
+    def hideEvent(self, e):
+        self.timer.stop()
+        super().hideEvent(e)
+
+    def _set(self, key: str, value) -> None:
+        self.ctx.settings.set(key, value)
+        self.ctx.sdr.retune()
+
+    def _voice(self, key: str, on: bool) -> None:
+        self.ctx.settings.set(key, bool(on))
+        if self.ctx.voice.running:               # takes effect the next time LISTEN is switched on
+            self.ctx.info("That applies the next time LISTEN / VOICE is switched on.")
+
+    def _hackrf(self) -> bool:
+        return self.ctx.settings.get("sdr_kind") == "hackrf"
+
+    def _kind_shown(self) -> None:
+        """Captions, help and the address box for the kind of receiver chosen."""
+        s = self.ctx.settings
+        kind = "hackrf" if self._hackrf() else "rtl"
+        self.where_cap.setText(self.WHERE[kind])
+        self.addr.setText(str(s.get("sdr_hackrf") or "") if kind == "hackrf"
+                          else str(s.get("sdr_addr") or sdr.DEFAULT_ADDR))
+        self.help.setText(self.HELP[kind])
+
+    def _kind(self) -> None:
+        if self.kind.currentData() == self.ctx.settings.get("sdr_kind"):
+            return
+        self.ctx.settings.set("sdr_kind", self.kind.currentData())
+        self._kind_shown()
+        self.ctx.sdr.reconnect()
+        self._show()
+
+    def _addr(self) -> None:
+        if self._hackrf():
+            text = self.addr.text().strip().strip('"')
+            if text == (self.ctx.settings.get("sdr_hackrf") or ""):
+                return
+            if text and not sdr.find_hackrf(text):
+                self.ctx.error("There is no hackrf_transfer there: give the program itself or the folder it is in.")
+                return
+            self.ctx.settings.set("sdr_hackrf", text)
+            self.ctx.sdr.reconnect()
+            return
+        text = self.addr.text().strip() or sdr.DEFAULT_ADDR
+        if text == self.ctx.settings.get("sdr_addr"):
+            return
+        try:
+            sdr.parse_addr(text)
+        except sdr.SdrError as e:
+            self.ctx.error(str(e))
+            return
+        self.ctx.settings.set("sdr_addr", text)
+        self.ctx.sdr.reconnect()
+
+    def _ppm(self) -> None:
+        try:
+            ppm = int(self.ppm.text().strip() or 0)
+        except ValueError:
+            self.ctx.error("The correction is a whole number of parts per million, such as -2.")
+            return
+        if ppm != self.ctx.settings.get("sdr_ppm"):
+            self._set("sdr_ppm", ppm)
+
+    def _show(self) -> None:
+        rx = self.ctx.sdr
+        if not rx.running:
+            text = "Not in use. It starts when a radio whose preset receives through it is being listened to."
+        elif not rx.connected:
+            text = ("Starting hackrf_transfer..." if self._hackrf()
+                    else f"Trying to reach rtl_tcp at {self.ctx.settings.get('sdr_addr')}...")
+        else:
+            text = (f"Receiving {rx.freq / 1e6:.4f} MHz FM. Tuner {rx.tuner}, signal {rx.level_db:.0f} dB, "
+                    f"squelch {'OPEN' if rx.squelch_open else 'shut'}.")
+        self.state.setText(text)
+
+    def _test(self) -> None:
+        self._addr()
+        self.test_btn.setEnabled(False)
+        addr, hackrf = self.ctx.settings.get("sdr_addr"), self._hackrf()
+        if self.ctx.sdr.running:                 # one program at a time has the receiver: this one, already
+            self.tested.emit(self.state.text() if self.ctx.sdr.connected
+                             else "The receiver is not answering yet.", self.ctx.sdr.connected)
+            return
+        program = sdr.find_hackrf(self.ctx.settings.get("sdr_hackrf") or "") if hackrf else ""
+
+        def work():
+            try:
+                if not hackrf:
+                    text = sdr.probe(addr)
+                elif not program:
+                    raise sdr.SdrError("the hackrf_transfer program was not found. Install the HackRF tools "
+                                       "(radioconda has them) and give the program's place above.")
+                else:
+                    text = sdr.hackrf_info(program) + f" Tools at {program}."
+                self.tested.emit(text, True)
+            except sdr.SdrError as e:
+                self.tested.emit(str(e)[:1].upper() + str(e)[1:], False)
+
+        threading.Thread(target=work, name="sdr-test", daemon=True).start()
+
+    def _tested(self, text: str, ok: bool) -> None:
+        self.test_btn.setEnabled(True)
+        (self.ctx.info if ok else self.ctx.error)(text)
+
+
 class SetupPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
@@ -619,6 +1024,10 @@ class SetupPage(QWidget):
         tabs.addTab(self.time_tab, "TIME")
         self.security_tab = SecurityTab(ctx)
         tabs.addTab(self.security_tab, "SECURITY")
+        self.gateway_tab = GatewayTab(ctx)
+        tabs.addTab(self.gateway_tab, "GATEWAY")
+        self.sdr_tab = SdrTab(ctx)
+        tabs.addTab(self.sdr_tab, "SDR")
         self.tabs = tabs
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)

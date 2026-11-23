@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -16,26 +17,179 @@ C_KM_S = 299_792.458
 _A = 6378.137                       # WGS-84 equatorial radius, km
 _E2 = 6.69437999014e-3
 
-# Common FM/linear birds: name fragment -> (downlink Hz, uplink Hz, mode)
-TRANSPONDERS = {
-    "ISS": (437_800_000, 145_990_000, "FM"),
-    "SO-50": (436_795_000, 145_850_000, "FM"),
-    "AO-91": (145_960_000, 435_250_000, "FM"),
-    "AO-27": (436_795_000, 145_850_000, "FM"),
-    "PO-101": (145_900_000, 437_500_000, "FM"),
-    "RS-44": (435_640_000, 145_965_000, "USB"),
-    "AO-7": (145_950_000, 432_150_000, "USB"),
-    "FO-29": (435_850_000, 145_950_000, "USB"),
-    "IO-117": (435_310_000, 435_310_000, "DATA-U"),
-}
+FM, LINEAR, DOWNLINK = "FM", "LINEAR", "DOWNLINK"
 
 
-def transponder_for(name: str):
+@dataclass(frozen=True)
+class Transponder:
+    """One way of using a satellite. Frequencies are the satellite's own (no Doppler), in Hz;
+    for a linear transponder they are the middle of its passband."""
+    names: tuple            # how element sets name the satellite (whole words, any one of them)
+    label: str              # shown to the operator
+    kind: str               # FM (a repeater with an offset), LINEAR, or DOWNLINK (receive only)
+    down: int
+    up: int = 0             # 0 = nothing to transmit to
+    mode: str = "FM"        # receive mode
+    up_mode: str = ""       # transmit mode where it differs (an inverting transponder)
+    tone: float = 0.0       # CTCSS tone the uplink needs, Hz
+    arm_tone: float = 0.0   # CTCSS tone that switches the satellite on first
+    invert: bool = False    # tuning up on the downlink means tuning down on the uplink
+    width: int = 0          # passband width, Hz
+    note: str = ""
+
+    @property
+    def tx_mode(self) -> str:
+        return self.up_mode or self.mode
+
+    def describe(self) -> str:
+        """Everything about it that is not a frequency, for the operator."""
+        bits = []
+        if self.tone:
+            bits.append(f"Uplink tone {self.tone:g} Hz.")
+        if self.arm_tone:
+            bits.append(f"Switch it on first with {self.arm_tone:g} Hz for two seconds.")
+        if self.kind == LINEAR:
+            bits.append(f"Passband {self.width / 1000:g} kHz, "
+                        f"{'inverting' if self.invert else 'not inverting'}: "
+                        f"transmit {self.tx_mode}, receive {self.mode}.")
+        if self.note:
+            bits.append(self.note)
+        return " ".join(bits)
+
+
+def _fm(names, down, up, tone=0.0, arm=0.0, note="", label="FM REPEATER"):
+    return Transponder(tuple(names), label, FM, int(round(down * 1e6)), int(round(up * 1e6)), "FM",
+                       tone=tone, arm_tone=arm, note=note)
+
+
+def _lin(names, label, up_lo, up_hi, down_lo, down_hi, invert, note=""):
+    return Transponder(tuple(names), label, LINEAR, int(round((down_lo + down_hi) * 5e5)),
+                       int(round((up_lo + up_hi) * 5e5)), "USB", "LSB" if invert else "USB",
+                       invert=invert, width=int(round((down_hi - down_lo) * 1e6)), note=note)
+
+
+# AMSAT's FM and linear satellite frequency summaries (amsat.org), as they stood on
+# 15 November 2026 and 31 October 2026. The two ISS downlinks at the end are ARISS's
+# long-standing ones and are not on those pages.
+TRANSPONDERS: tuple = (
+    _fm(("ISS",), 437.800, 145.990, 67.0, note="Crew schedules decide whether the repeater is on."),
+    _fm(("SO-50", "SAUDISAT 1C", "SAUDISAT-1C"), 436.795, 145.850, 67.0, 74.4,
+        note="A ten-minute timer: if nothing is heard, arm it again."),
+    _fm(("AO-91", "RADFXSAT", "FOX-1B"), 145.960, 435.250,
+        note="Not while the satellite is in the Earth's shadow (its battery is failing)."),
+    _fm(("AO-123", "ASRTU-1"), 435.400, 145.850, 67.0),
+    _fm(("PO-101", "DIWATA-2", "DIWATA-2B"), 145.900, 437.500, 141.3,
+        note="Switched on by schedule; reported to be failing."),
+    _fm(("IO-86", "LAPAN-A2"), 435.880, 145.880, 88.5,
+        note="Only reachable within about 30 degrees of the equator; switched on by schedule."),
+    _fm(("CAS-3H", "LILACSAT-2", "LILACSAT 2"), 437.200, 144.350,
+        note="No set schedule: when the repeater is off a telemetry beacon is heard instead."),
+    _fm(("RS95S", "QMR-KWT-2"), 436.950, 145.920, 67.0, note="On during testing; also sends SSTV pictures."),
+    _fm(("SO-131", "UNNE-1B"), 436.888, 145.925, note="Telemetry bursts interrupt the downlink."),
+    _fm(("SO-132", "HADES-L"), 436.665, 29.472, note="The uplink is on 10 m."),
+    _fm(("TEVEL2", "TEVEL2-1", "TEVEL2-2", "TEVEL2-3", "TEVEL2-4", "TEVEL2-5", "TEVEL2-6", "TEVEL2-7",
+         "TEVEL2-8", "TEVEL2-9"), 436.400, 145.970, note="Their owner says the repeaters are not reliable."),
+    _lin(("RS-44", "DOSAAF-85"), "LINEAR V/U", 145.935, 145.995, 435.610, 435.670, True,
+         "CW beacon 435.605 MHz."),
+    _lin(("AO-7", "OSCAR 7"), "LINEAR MODE B", 432.125, 432.175, 145.925, 145.975, True,
+         "Only in sunlight; the satellite changes mode by itself. Beacon 29.502 MHz."),
+    _lin(("AO-7", "OSCAR 7"), "LINEAR MODE A (10 m)", 145.850, 145.950, 29.400, 29.500, False,
+         "Only in sunlight. The downlink is on 10 m: an HF radio can hear it."),
+    _lin(("AO-73", "FUNCUBE-1"), "LINEAR U/V", 435.130, 435.150, 145.950, 145.970, True,
+         "Telemetry on 145.935 MHz."),
+    _lin(("FO-29", "JAS-2", "JAS 2"), "LINEAR V/U", 145.900, 146.000, 435.800, 435.900, True,
+         "Switched on by schedule. CW beacon 435.795 MHz."),
+    _lin(("JO-97", "JY1SAT"), "LINEAR U/V", 435.100, 435.120, 145.855, 145.875, True),
+    _lin(("TO-108", "CAS-6"), "LINEAR U/V", 435.270, 435.290, 145.915, 145.935, True,
+         "Reported to cut in and out every few seconds. CW beacon 145.910 MHz."),
+    Transponder(("ISS",), "SSTV PICTURES", DOWNLINK, 145_800_000,
+                note="Only during ARISS picture events. They are sent in PD120, which DIGI > SSTV "
+                     "cannot decode yet."),
+    Transponder(("ISS",), "PACKET 145.825", FM, 145_825_000, 145_825_000,
+                note="1200 baud packet digipeater: same frequency both ways."),
+)
+
+_WORD = "A-Z0-9"
+
+
+def transponders_for(name: str) -> list[Transponder]:
+    """Every transponder on file for a satellite, by the name its orbital elements carry."""
     up = name.upper()
-    for key, val in TRANSPONDERS.items():
-        if key in up:
-            return val
-    return None
+    return [t for t in TRANSPONDERS
+            if any(re.search(rf"(?<![{_WORD}]){re.escape(n)}(?![{_WORD}])", up) for n in t.names)]
+
+
+def transponder_for(name: str, label: str = "") -> Transponder | None:
+    """The transponder called `label`, or the satellite's first."""
+    found = transponders_for(name)
+    return next((t for t in found if t.label == label), found[0] if found else None)
+
+
+@dataclass
+class Tuning:
+    """What the radio has to be on for a transponder at one moment."""
+    rx: float               # Hz to receive on
+    tx: float               # Hz to transmit on (0 = receive only)
+
+
+def tuning(tp: Transponder, range_rate: float, offset: float = 0.0) -> Tuning:
+    """Doppler-corrected frequencies. `range_rate` is km/s, positive when the satellite is
+    going away; `offset` moves along a linear transponder's passband (Hz on the downlink).
+
+    The satellite's signal arrives raised while it approaches, so the receiver goes up; the
+    transmitter goes down by the same proportion so that it arrives where the satellite listens."""
+    k = 1.0 - range_rate / C_KM_S
+    up = tp.up + (-offset if tp.invert else offset) if tp.up else 0.0
+    return Tuning((tp.down + offset) * k, up / k if up else 0.0)
+
+
+def dial(hz: float, step: int) -> int:
+    """The nearest frequency a radio that tunes in steps can be set to."""
+    return int(round(hz / step)) * step
+
+
+HAND_TX_BELOW = 160_000_000       # Hz: FM uplinks under this are left alone on a hand-tuned radio
+
+
+def hand_tuning(tp: Transponder, range_rate: float, step: int) -> tuple[int, int]:
+    """(receive, transmit) for a radio tuned by hand in steps of `step` Hz.
+
+    The receiver follows the Doppler shift to the nearest step. An FM uplink on 2 m is not
+    moved at all: it is never more than about 3.5 kHz off, which an FM satellite's receiver
+    takes, and leaving it alone is the usual practice (five memories for SO-50, not fifteen).
+    An uplink on 70 cm shifts three times as far and is stepped like the receiver."""
+    tn = tuning(tp, range_rate)
+    if not tn.tx:
+        return dial(tn.rx, step), 0
+    still = tp.kind == FM and tp.up < HAND_TX_BELOW
+    return dial(tn.rx, step), dial(tp.up if still else tn.tx, step)
+
+
+@dataclass
+class DialStep:
+    """One line of a tuning plan: from `at`, have the radio on these two frequencies."""
+    at: datetime
+    rx: int
+    tx: int
+    el: float
+
+
+def dial_plan(sat: Satrec, obs: Observer, p: "Pass", tp: Transponder, step: int = 5000,
+              every_s: float = 2.0) -> list[DialStep]:
+    """For a radio the computer cannot tune: which frequencies to set, and when, to stay as
+    close as its tuning step allows through one pass."""
+    plan: list[DialStep] = []
+    t = p.aos
+    while t <= p.los:
+        try:
+            lk = look(sat, obs, t)
+        except ValueError:
+            break
+        rx, tx = hand_tuning(tp, lk.range_rate, step)
+        if not plan or (rx, tx) != (plan[-1].rx, plan[-1].tx):
+            plan.append(DialStep(t, rx, tx, lk.el))
+        t += timedelta(seconds=every_s)
+    return plan
 
 
 def utcnow() -> datetime:

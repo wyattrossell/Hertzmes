@@ -16,6 +16,9 @@ from .geo import BANDS, band_for
 from .prop import clean_grid
 
 AWARD_BANDS = [name for name, *_ in BANDS[:11]]          # 160 m to 6 m: the columns of the table
+US_ENTITIES = ("United States", "Alaska", "Hawaii")      # the three DXCC entities that make up the 50 states
+US_STATES = frozenset("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ "
+                      "NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
 REPEAT_S = 3600.0                                        # the same alert is not repeated within this time
 
 
@@ -26,6 +29,7 @@ class Tally:
     cq: set = field(default_factory=set)
     itu: set = field(default_factory=set)
     continents: set = field(default_factory=set)
+    states: set = field(default_factory=set)             # US states, when a callbook or LoTW named one
 
 
 class Worked:
@@ -42,20 +46,33 @@ class Worked:
             tallies = [self.all, self.bands.setdefault(band_for(q.freq), Tally())]
             square = clean_grid((q.grid or "")[:4])
             ent = self.countries.lookup(q.call)
+            # what a callbook or a LoTW confirmation said about this very station beats the
+            # country file's one zone for a whole country
+            extra = getattr(q, "extra", None) or {}
+            cq = int(extra["cqz"]) if extra.get("cqz", "").isdigit() else (ent.cq if ent else 0)
+            itu = int(extra["ituz"]) if extra.get("ituz", "").isdigit() else (ent.itu if ent else 0)
+            cont = extra.get("cont", "").upper() or (ent.continent if ent else "")
+            state = extra.get("state", "").upper()
+            in_usa = ent is not None and ent.counts_as in US_ENTITIES
             for t in tallies:
                 if square:
                     t.squares.add(square)
                 if ent is not None:
                     t.entities.add(ent.counts_as)
-                    t.cq.add(ent.cq)
-                    t.itu.add(ent.itu)
-                    t.continents.add(ent.continent)
+                if 1 <= cq <= 40:
+                    t.cq.add(cq)
+                if 1 <= itu <= 90:
+                    t.itu.add(itu)
+                if cont in dxcc.CONTINENTS:
+                    t.continents.add(cont)
+                if in_usa and state in US_STATES:
+                    t.states.add(state)
 
     def table(self) -> list[tuple[str, int, list[int]]]:
         """Rows for the awards window: (what, total, count on each of AWARD_BANDS)."""
         rows = []
         for title, key in (("GRID SQUARES", "squares"), ("DXCC ENTITIES", "entities"), ("CQ ZONES /40", "cq"),
-                           ("ITU ZONES", "itu"), ("CONTINENTS /6", "continents")):
+                           ("ITU ZONES", "itu"), ("CONTINENTS /6", "continents"), ("US STATES /50", "states")):
             per_band = [len(getattr(self.bands[b], key)) if b in self.bands else 0 for b in AWARD_BANDS]
             rows.append((title, len(getattr(self.all, key)), per_band))
         return rows

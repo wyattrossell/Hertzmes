@@ -49,6 +49,11 @@ class KenwoodRig(_AsciiRig):
         self._codes = {v: k for k, v in self._modes.items()}
         self._mode: Mode | None = None
         self._smeter_ok = True
+        self._txf_ok = True
+        self._split = False
+        self.qrplabs =bool(model and model.protocol == "qrplabs")
+        # a real QMX was seen to report "transmitting" in its IF reply while keyed
+        self.ptt_readback = self.qrplabs
 
     def poll(self) -> RigState:
         r = self._query("IF")
@@ -56,6 +61,13 @@ class KenwoodRig(_AsciiRig):
             raise RigError(f"unexpected IF reply: {r!r}")
         st = RigState(freq=int(r[:11]), ptt=r[26] == "1", mode=self._modes.get(r[27]),
                       split=r[30:31] == "1")
+        self._split = st.split
+        if st.split and self._txf_ok:            # where will it transmit? (FT names the transmit VFO)
+            try:
+                vfo = "FB" if self._query("FT")[:1] == "1" else "FA"
+                st.tx_freq = int(self._query(vfo)[:11])
+            except (RigError, ValueError):
+                self._txf_ok = False
         if self.has_da and st.mode in _DATA_OF:
             try:
                 if self._query("DA")[:1] == "1":
@@ -99,6 +111,23 @@ class KenwoodRig(_AsciiRig):
             self._send("TX1")    # transmit audio from the rear/USB data input
         else:
             self._send("TX")
+
+    tx_tune = True
+
+    def set_tx_freq(self, hz: int) -> None:
+        """VFO B is the transmit one. Not tried on a radio (the QMX has no satellite band)."""
+        self._send(f"FB{hz:011d}")
+        if not self._split:
+            self._send("SP1" if self.qrplabs else "FT1")
+            self._split = True
+
+    def split_off(self) -> None:
+        self._split = False
+        if self.qrplabs:
+            self._send("SP0")    # checked on a real QMX: SP0 puts receive and transmit both on VFO A
+        else:
+            # Kenwood and Elecraft: transmit on whichever VFO is receiving
+            self._send("FT" + (self._query("FR")[:1] or "0"))
 
 
 # --------------------------------------------------------------------------

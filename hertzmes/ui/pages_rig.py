@@ -5,7 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from ..geo import BANDS, band_for
+from ..geo import BANDS, FM_CALLING, band_for
 from ..rig import Mode
 from .widgets import FreqDisplay, SMeter, TouchCombo, button, grid_of, restyle
 
@@ -70,8 +70,20 @@ class RigPage(QWidget):
         self.latch.setFixedWidth(112)
         self.latch.setChecked(bool(ctx.settings.get("ptt_latch")))
         self.latch.toggled.connect(self._latch_toggled)
+        # only there while the radio is in split: one tap puts transmit back on the frequency shown
+        self.split_btn = button("SPLIT OFF", "danger", on_click=rig.split_off)
+        self.split_btn.setFixedWidth(112)
+        self.split_btn.hide()
+        # speech through the computer: the radio is heard on the speaker, and the microphone
+        # goes to the radio while PTT is held (for a radio on a sound-card interface)
+        self.voice_btn = button("VOICE", checkable=True)
+        self.voice_btn.setFixedWidth(112)
+        self.voice_btn.clicked.connect(self._voice_clicked)
+        ctx.voice.runningChanged.connect(self.voice_btn.setChecked)
         right = QVBoxLayout()
         right.setSpacing(8)
+        right.addWidget(self.voice_btn)
+        right.addWidget(self.split_btn)
         right.addWidget(self.ptt, 1)
         right.addWidget(self.latch)
 
@@ -87,6 +99,7 @@ class RigPage(QWidget):
         ctx.presetsChanged.connect(self._load_presets)
         ctx.settingsChanged.connect(self._setting)
         self._tx = False
+        self._mic_on = self._mic_keyed = False
         self._load_presets()
         self._connection(False, "")
 
@@ -130,9 +143,18 @@ class RigPage(QWidget):
         self.freq.set_active(connected)
         for b in list(self.band_btns.values()) + list(self.mode_btns.values()) + [self.ptt]:
             b.setEnabled(connected)
+        p = self.ctx.rig.preset if connected else None
+        if p is not None and p.model.protocol == "manual":
+            # a radio tuned by hand does FM only, and perhaps only some bands
+            bands = p.model.bands
+            for name, b in self.band_btns.items():
+                b.setEnabled(not bands or name in bands)
+            for m, b in self.mode_btns.items():
+                b.setEnabled(m in (Mode.FM, Mode.DATA_FM))
         if not connected:
             self.meter.set_value(None, False)
             self._show_tx(False)
+            self.split_btn.hide()
 
     # ---- radio state -------------------------------------------------------
     def _state(self, st):
@@ -143,6 +165,12 @@ class RigPage(QWidget):
             b.setChecked(name == band)
         for m, b in self.mode_btns.items():
             b.setChecked(m == st.mode)
+        self.split_btn.setVisible(bool(st.split))
+        if self._mic_on:                         # the microphone was opened by this page's PTT button
+            if st.ptt:
+                self._mic_keyed = True
+            elif self._mic_keyed:
+                self._mic(False)                 # unkeyed by something else (the TX watchdog): close it
         self._show_tx(st.ptt)
 
     def _show_tx(self, tx):
@@ -153,29 +181,45 @@ class RigPage(QWidget):
             restyle(self.ptt)
 
     def _band(self, freq, mode):
-        self.ctx.rig.set_freq(freq)
-        self.ctx.rig.set_mode(Mode(mode))
+        rig = self.ctx.rig
+        if not rig.cat:
+            # an FM radio tuned by hand: note the band's FM calling frequency, not a data frequency
+            freq, mode = FM_CALLING.get(band_for(freq), freq), "FM"
+        rig.set_freq(freq)
+        rig.set_mode(Mode(mode))
 
     # ---- PTT -----------------------------------------------------------------
     def _ptt_pressed(self):
-        if self.latch.isChecked():
-            self.ctx.rig.set_ptt(not self._tx)
-        else:
-            self.ctx.rig.set_ptt(True)
+        on = not self._tx if self.latch.isChecked() else True
+        self.ctx.rig.set_ptt(on)
+        self._mic(on)
 
     def _ptt_released(self):
         if not self.latch.isChecked():
             self.ctx.rig.set_ptt(False)
+            self._mic(False)
+
+    def _mic(self, on):
+        """With VOICE on, the computer's microphone goes to the radio for this button's
+        transmissions only: never for one keyed by a digital mode or the mail gateway."""
+        self._mic_on, self._mic_keyed = on, False
+        self.ctx.voice.talk(on)
+
+    def _voice_clicked(self):
+        self.ctx.set_voice(self.voice_btn.isChecked())
+        self.voice_btn.setChecked(self.ctx.voice.running)
 
     def _latch_toggled(self, on):
         self.ctx.settings.set("ptt_latch", on)
         if not on and self._tx:
             self.ctx.rig.set_ptt(False)
+            self._mic(False)
 
     def hideEvent(self, e):
         # never leave a momentary PTT keyed when the operator leaves this page
         if self._tx and not self.latch.isChecked():
             self.ctx.rig.set_ptt(False)
+        self._mic(False)                         # the microphone never stays open behind another page
         super().hideEvent(e)
 
     def _setting(self, key):

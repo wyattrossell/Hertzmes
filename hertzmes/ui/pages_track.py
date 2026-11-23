@@ -6,15 +6,18 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QSizePolicy,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
+                               QSizePolicy, QVBoxLayout, QWidget)
 
 from .. import openrotator, sat
 from ..rig import Mode
-from .widgets import PolarView, button, confirm, field, grid_of, label, touch_scroll
+from .widgets import (PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
+                      touch_scroll)
 
 
 PREPOSITION_S = 300.0        # how long before a pass the rotator is turned to where the satellite rises
+DOPPLER_CAT, DOPPLER_MANUAL = "DOPPLER > RIG", "DIAL PROMPTS"
+STEPS = (2500, 5000, 6250, 10000, 12500)         # tuning steps a hand-tuned FM radio offers, Hz
 
 
 def _value(caption: str):
@@ -241,6 +244,90 @@ class RotatorTools(QDialog):
         self.result.setText(f"Controller: {reply}")
 
 
+class SatRadio(QDialog):
+    """A satellite's transponders: choose one, read what it needs (tone, arming, schedule),
+    and see the frequencies to set through the next pass on a radio that tunes in steps."""
+
+    def __init__(self, parent, ctx, name: str, satrec, current, next_pass):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.ctx, self.satrec, self.next_pass = ctx, satrec, next_pass
+        self.found = sat.transponders_for(name)
+        self.chosen = current
+        self.plan: list = []
+        self.pick = TouchCombo()
+        for tp in self.found:
+            self.pick.addItem(tp.label, tp.label)
+        if current is not None:
+            self.pick.select_data(current.label)
+        self.pick.activated.connect(lambda _: self._chosen())
+        self.step = TouchCombo()
+        for hz in STEPS:
+            self.step.addItem(f"{hz / 1000:g} kHz", hz)
+        if not self.step.select_data(int(ctx.settings.get("sat_step") or 5000)):
+            self.step.select_data(5000)
+        self.step.activated.connect(lambda _: self._stepped())
+        self.info = label("", "status")
+        self.info.setWordWrap(True)
+        self.plan_cap = label("", "caption")
+        self.plan_cap.setWordWrap(True)
+        self.rows = QListWidget()
+        self.rows.setFocusPolicy(Qt.NoFocus)
+        self.rows.setSelectionMode(QListWidget.NoSelection)
+        self.rows.setMinimumHeight(132)
+        touch_scroll(self.rows)
+        top = QHBoxLayout()
+        top.setSpacing(10)
+        top.addLayout(field("TRANSPONDER", self.pick), 2)
+        top.addLayout(field("RADIO'S TUNING STEP", self.step), 1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(label(f"{name}: RADIO", "title"))
+        lay.addLayout(top)
+        lay.addWidget(self.info)
+        lay.addWidget(self.plan_cap)
+        lay.addWidget(self.rows, 1)
+        lay.addWidget(button("CLOSE", on_click=self.accept))
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(620, win.width() - 60) if win else 620)
+        if win:
+            self.setMaximumHeight(win.height() - 40)
+        self._show()
+
+    def _chosen(self) -> None:
+        self.chosen = next((t for t in self.found if t.label == self.pick.currentData()), self.chosen)
+        self._show()
+
+    def _stepped(self) -> None:
+        self.ctx.set("sat_step", int(self.step.currentData()))
+        self._show()
+
+    def _show(self) -> None:
+        tp, p = self.chosen, self.next_pass
+        self.rows.clear()
+        self.plan = []
+        if tp is None:
+            self.info.setText("No frequencies are on file for this satellite. It can still be tracked.")
+            self.plan_cap.setText("")
+            return
+        text = f"Downlink {tp.down / 1e6:.4f} MHz {tp.mode}"
+        if tp.up:
+            text += f", uplink {tp.up / 1e6:.4f} MHz {tp.tx_mode}"
+        self.info.setText(f"{text}. {tp.describe()}".strip())
+        obs = self.ctx.observer()
+        if p is None or obs is None:
+            self.plan_cap.setText("No pass above 5° in the next 24 hours to plan for.")
+            return
+        self.plan = sat.dial_plan(self.satrec, obs, p, tp, int(self.step.currentData()))
+        pairs = len({(s.rx, s.tx) for s in self.plan})
+        self.plan_cap.setText(f"PASS {p.aos:%H:%M:%S} TO {p.los:%H:%M:%S} UTC, UP TO {p.max_el:.0f}°: SET THE RADIO TO "
+                              f"THESE, IN TURN ({pairs} PAIR{'S' if pairs != 1 else ''} TO STORE AS MEMORIES)")
+        for s in self.plan:
+            tx = f"transmit {s.tx / 1e6:.4f}" if s.tx else "receive only"
+            self.rows.addItem(f"{s.at:%H:%M:%S}   receive {s.rx / 1e6:.4f}   {tx}   at {max(0.0, s.el):2.0f}°")
+
+
 class SatPage(QWidget):
     tleDone = Signal(object)
 
@@ -252,6 +339,10 @@ class SatPage(QWidget):
         self.passes: list[sat.Pass] = []
         self._last_rotor = (None, None)
         self._parked = None                      # AOS of the pass the rotator has been turned towards
+        self.tp: sat.Transponder | None = None   # the transponder being worked
+        self._sent = (None, None)                # receive and transmit frequencies last given to the radio
+        self._split_set = False                  # this page put the radio in split
+        self._talking = self._keyed = False      # TALK is held; the radio has been seen to transmit
 
         self.list = QListWidget()
         self.list.setFixedWidth(180)
@@ -270,27 +361,44 @@ class SatPage(QWidget):
         g.setHorizontalSpacing(14)
         self.vals = {}
         for i, (key, cap) in enumerate((("az", "AZIMUTH"), ("el", "ELEVATION"),
-                                        ("rng", "RANGE km"), ("dop", "DOWNLINK"))):
+                                        ("rx", "RECEIVE ON"), ("tx", "TRANSMIT ON"))):
             box, v = _value(cap)
             self.vals[key] = v
             g.addLayout(box, i // 2, i % 2)
+        # which of the satellite's transponders is in use; opens its details and tuning plan
+        self.radio_btn = button("", on_click=self._radio)
+        self.passes_cap = label("NEXT PASSES (UTC)", "caption")
         self.passes_lbl = label("", "status")
         self.passes_lbl.setWordWrap(True)
         self.passes_lbl.setAlignment(Qt.AlignTop)
         self.track_btn = button("ROTOR TRACK", checkable=True)
         self.track_btn.toggled.connect(self._track_toggled)
-        self.doppler_btn = button("DOPPLER > RIG", checkable=True)
+        self.doppler_btn = button(DOPPLER_CAT, checkable=True)
         self.doppler_btn.toggled.connect(self._doppler_toggled)
         toggles = QHBoxLayout()
+        toggles.setSpacing(6)
         toggles.addWidget(self.track_btn)
         toggles.addWidget(self.doppler_btn)
+        # speech through the computer: LISTEN plays the radio on the speaker, TALK is held to transmit
+        self.listen_btn = button("LISTEN", checkable=True)
+        self.listen_btn.clicked.connect(self._listen)
+        self.talk_btn = button("TALK", "ptt")
+        self.talk_btn.setEnabled(False)
+        self.talk_btn.pressed.connect(lambda: self._talk(True))
+        self.talk_btn.released.connect(lambda: self._talk(False))
+        speech = QHBoxLayout()
+        speech.setSpacing(6)
+        speech.addWidget(self.listen_btn)
+        speech.addWidget(self.talk_btn)
         right = QVBoxLayout()
         right.setSpacing(6)
         right.setContentsMargins(0, 0, 0, 0)
         right.addLayout(g)
-        right.addWidget(label("NEXT PASSES (UTC)", "caption"))
+        right.addWidget(self.radio_btn)
+        right.addWidget(self.passes_cap)
         right.addWidget(self.passes_lbl, 1)
         right.addLayout(toggles)
+        right.addLayout(speech)
         rw = QWidget()
         rw.setLayout(right)
         rw.setFixedWidth(260)
@@ -304,6 +412,9 @@ class SatPage(QWidget):
 
         self.tleDone.connect(self._fetched)
         ctx.settingsChanged.connect(self._setting)
+        ctx.voice.runningChanged.connect(self._voice)
+        ctx.rig.connectionChanged.connect(self._rig_changed)
+        ctx.rig.stateChanged.connect(self._rig_state)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(1000)
@@ -317,7 +428,7 @@ class SatPage(QWidget):
 
     def _fill(self):
         keep = self.current
-        names = sorted(self.sats, key=lambda n: (sat.transponder_for(n) is None, n))
+        names = sorted(self.sats, key=lambda n: (not sat.transponders_for(n), n))
         self.list.blockSignals(True)
         self.list.clear()
         self.list.addItems(names)
@@ -367,10 +478,14 @@ class SatPage(QWidget):
         self.ctx.info(f"Rotator turning to {nxt.aos_az:03.0f}° for the {nxt.aos:%H:%M} UTC pass of {self.current}.")
 
     def _select(self, name):
+        changed = name != self.current
         self.current = name if name in self.sats else None
         self._parked = None
         self.passes, self.view.track = [], []
         obs = self.ctx.observer()
+        if changed and self.doppler_btn.isChecked():
+            self.doppler_btn.setChecked(False)   # another satellite: the radio is not retuned unasked
+        self._show_radio()
         if not self.current:
             return
         if not obs:
@@ -400,15 +515,146 @@ class SatPage(QWidget):
             self.view.track = pts
         self._tick()
 
-    def _doppler_toggled(self, on):
-        if on and (not self.current or not sat.transponder_for(self.current)):
-            self.ctx.error("No downlink frequency on file for this satellite.")
+    # ---- the transponder in use ---------------------------------------------------------
+    def _show_radio(self) -> None:
+        """Pick the transponder for the satellite now selected and name it on its button."""
+        chosen = (self.ctx.settings.get("sat_radio") or {}).get(self.current or "", "")
+        self.tp = sat.transponder_for(self.current, chosen) if self.current else None
+        self._sent = (None, None)
+        tp = self.tp
+        if tp is None:
+            self.radio_btn.setText("NO FREQUENCIES ON FILE")
+        else:
+            self.radio_btn.setText(tp.label + (f"   TONE {tp.tone:g}" if tp.tone else ""))
+        for key in ("rx", "tx"):
+            self.vals[key].setText("--")
+
+    def _radio(self) -> None:
+        if not self.current:
+            return
+        dlg = SatRadio(self, self.ctx, self.current, self.sats[self.current], self.tp,
+                       next((p for p in self.passes if p.los > sat.utcnow()), None))
+        dlg.exec()
+        if dlg.chosen is not None and dlg.chosen != self.tp:
+            saved = dict(self.ctx.settings.get("sat_radio") or {})
+            saved[self.current] = dlg.chosen.label
+            self.ctx.set("sat_radio", saved)
+            if self.doppler_btn.isChecked():
+                self.doppler_btn.setChecked(False)
+            self._show_radio()
+            self._tick()
+
+    def _manual(self) -> bool:
+        """True when the connected radio is tuned by hand."""
+        return self.ctx.rig.connected and not self.ctx.rig.cat
+
+    def _step(self) -> int:
+        """The tuning step of a radio tuned by hand."""
+        return max(100, int(self.ctx.settings.get("sat_step") or 5000))
+
+    def _rig_changed(self, connected, _name) -> None:
+        self.doppler_btn.setText(DOPPLER_MANUAL if self._manual() else DOPPLER_CAT)
+        self._sent, self._split_set = (None, None), False
+        if not connected:
             self.doppler_btn.setChecked(False)
-        elif on and not self.ctx.rig.connected:
+            self._talk(False)
+
+    def _doppler_toggled(self, on):
+        rig = self.ctx.rig
+        if not on:
+            if self._split_set and rig.connected:
+                rig.split_off()                  # give the radio back the way an HF operator expects it
+            self._sent, self._split_set = (None, None), False
+            return
+        if not self.current or self.tp is None:
+            self.ctx.error("No frequencies on file for this satellite.")
+            self.doppler_btn.setChecked(False)
+        elif not rig.connected:
             self.ctx.error("Connect a radio first.")
             self.doppler_btn.setChecked(False)
-        elif on:
-            self.ctx.rig.set_mode(Mode(sat.transponder_for(self.current)[2]))
+        elif self._manual():
+            self._sent = (None, None)
+            self.ctx.info("This radio is tuned by hand: you will be told each time it has to be moved. "
+                          "The button above NEXT PASSES lists the whole pass beforehand.")
+        else:
+            self._sent = (None, None)
+            rig.set_mode(Mode(self.tp.mode))
+            if self.tp.up and not rig.tx_tune:
+                self.ctx.info("Receive is tuned for you. This radio type cannot be given the uplink "
+                              "from here: set TRANSMIT ON on the radio yourself.")
+
+    def _follow(self, rx: int, tx: int) -> None:
+        """DOPPLER is on and the satellite is up: keep the radio (or the operator) on frequency."""
+        rig = self.ctx.rig
+        if self._manual() and self.ctx.sdr_rx():
+            # the SDR receives and follows the shift by itself (it is tuned to the frequency
+            # noted for the radio), also during a transmission; only the transmitter is the
+            # operator's to move
+            last_rx, last_tx = self._sent
+            if last_rx is None or abs(rx - last_rx) >= (250 if self.tp.mode == "FM" else 20):
+                rig.set_freq(rx)
+                last_rx = rx
+            if tx != last_tx and tx:
+                if last_tx is not None:
+                    QApplication.beep()
+                self.ctx.info(f"DIAL NOW: transmit {tx / 1e6:.4f} MHz (the SDR receiver is following the downlink)")
+            self._sent = (last_rx, tx)
+            return
+        if rig.state.ptt:
+            return                               # never retune in the middle of a transmission
+        if self._manual():
+            if (rx, tx) != self._sent:
+                first = self._sent == (None, None)
+                self._sent = (rx, tx)
+                rig.set_freq(rx)                 # a note of where the radio is, for the log
+                rig.set_mode(Mode(self.tp.mode))
+                if not first:
+                    QApplication.beep()
+                self.ctx.info(f"DIAL NOW: receive {rx / 1e6:.4f}"
+                              + (f", transmit {tx / 1e6:.4f}" if tx else "") + " MHz")
+            return
+        slack = 250 if self.tp.mode == "FM" else 20        # Hz the radio may be off before it is moved
+        last_rx, last_tx = self._sent
+        if last_rx is None or abs(rx - last_rx) >= slack:
+            rig.set_freq(rx)
+            last_rx = rx
+        if tx and rig.tx_tune and (last_tx is None or abs(tx - last_tx) >= slack):
+            rig.set_tx_freq(tx)
+            last_tx, self._split_set = tx, True
+        self._sent = (last_rx, last_tx)
+
+    # ---- speech through the computer ------------------------------------------------------
+    def _listen(self) -> None:
+        self.ctx.set_voice(self.listen_btn.isChecked())
+        self._voice(self.ctx.voice.running)
+
+    def _voice(self, running: bool) -> None:
+        self.listen_btn.setChecked(running)
+        self.talk_btn.setEnabled(running)
+        if not running:
+            self._talk(False)
+
+    def _rig_state(self, st) -> None:
+        if self._talking:
+            if st.ptt:
+                self._keyed = True
+            elif self._keyed:
+                self._talk(False)                # unkeyed by something else (the TX watchdog)
+
+    def _talk(self, on: bool) -> None:
+        if on == self._talking or (on and not self.ctx.voice.running):
+            return
+        self._talking, self._keyed = on, False
+        self.ctx.voice.talk(on)
+        if self.ctx.rig.connected:
+            self.ctx.rig.set_ptt(on)             # through the rig manager, so the TX watchdog applies
+        self.talk_btn.setProperty("tx", "true" if on else "false")
+        self.talk_btn.setText("ON AIR" if on else "TALK")
+        restyle(self.talk_btn)
+
+    def hideEvent(self, e):
+        self._talk(False)                        # never leave the radio keyed behind another page
+        super().hideEvent(e)
 
     def _tick(self):
         obs = self.ctx.observer()
@@ -422,15 +668,20 @@ class SatPage(QWidget):
             return
         self.vals["az"].setText(f"{lk.az:05.1f}°")
         self.vals["el"].setText(f"{lk.el:+05.1f}°")
-        self.vals["rng"].setText(f"{lk.range_km:,.0f}")
-        tp = sat.transponder_for(self.current)
+        self.passes_cap.setText(f"NEXT PASSES (UTC)   RANGE {lk.range_km:,.0f} km")
+        tp = self.tp
         if tp:
-            rx = tp[0] + lk.doppler(tp[0])
-            self.vals["dop"].setText(f"{rx / 1e6:.4f}")
+            if self._manual():
+                rx, tx = sat.hand_tuning(tp, lk.range_rate, self._step())
+                if self.ctx.sdr_rx():            # the SDR does the receiving, and is tuned exactly
+                    rx = sat.dial(sat.tuning(tp, lk.range_rate).rx, 10)
+            else:
+                tn = sat.tuning(tp, lk.range_rate)
+                rx, tx = sat.dial(tn.rx, 10), sat.dial(tn.tx, 10) if tn.tx else 0
+            self.vals["rx"].setText(f"{rx / 1e6:.4f}")
+            self.vals["tx"].setText(f"{tx / 1e6:.4f}" if tx else "--")
             if self.doppler_btn.isChecked() and self.ctx.rig.connected and lk.el > 0:
-                self.ctx.rig.set_freq(int(round(rx / 10) * 10))
-        else:
-            self.vals["dop"].setText("--")
+                self._follow(rx, tx)
         self.view.target = (lk.az, lk.el)
         if self.ctx.rotor.connected:
             self.view.heading = (self.ctx.rotor.az, self.ctx.rotor.el)

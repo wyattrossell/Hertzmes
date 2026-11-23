@@ -71,6 +71,15 @@ DEFAULTS: dict[str, Any] = {
     "secure_enabled": False,  # secured messaging (SECURE page); off until the operator accepts the notice
     "last_preset": "",
     "ptt_latch": False,
+    "sdr_kind": "rtl",       # which receiver: "rtl" (RTL-SDR through rtl_tcp) or "hackrf"
+    "sdr_hackrf": "",        # where hackrf_transfer is (the program or its folder); blank = look for it
+    "sdr_addr": "127.0.0.1:1234",   # where rtl_tcp (the RTL-SDR's server) answers
+    "sdr_gain": "auto",      # tuner gain in dB, or "auto"
+    "sdr_ppm": 0,            # the dongle's frequency error, parts per million
+    "sdr_squelch": True,     # voice through the SDR: silence instead of noise between signals
+    "sdr_duplex": False,     # voice through the SDR: go on listening while talking (headphones)
+    "sat_step": 5000,       # Hz: tuning step of a radio set by hand, for satellite dial prompts
+    "sat_radio": {},         # satellite name -> which of its transponders was chosen
     "osk": False,            # built-in on-screen keyboard
     "tx_level": 50,          # digital transmit audio level, percent
     "digi_freq": 1000,       # audio frequency for keyboard modes, Hz
@@ -111,6 +120,8 @@ DEFAULTS: dict[str, Any] = {
     "gps_baud": 9600,
     "log_services": {},      # online logbook accounts (secrets are kept in secrets.json)
     "last_export_ts": 0,
+    "lotw_last_qsl": "",     # LoTW's own time stamp of the newest confirmation fetched (sent back next time)
+    "lotw_checked": 0,       # when LoTW was last asked for confirmations (Unix time)
     "winlink_host": "cms.winlink.org:8772",
     "winlink_link": "telnet",
     "winlink_target": "",
@@ -118,6 +129,17 @@ DEFAULTS: dict[str, Any] = {
     "vara_ports": [8300, 8301],   # command, data
     "vara_bandwidth": "2300",     # 500, 2300 or 2750 (VARA HF)
     "ardop_ports": [8515, 8516],
+    # mail gateway (SETUP > GATEWAY): this station as the bridge between radio and e-mail
+    "gateway_enabled": False,
+    "gateway_stations": "",       # callsigns that may use it
+    "gateway_senders": "",        # e-mail addresses whose mail may be put on the air ("@example.com" = all of it)
+    "gateway_mail": {},           # address, user, smtp, imap (the password is kept in secrets.json)
+    "gateway_net": "local",       # answer internet links: off | local (this computer) | lan (its network too)
+    "gateway_port": 8772,
+    "gateway_modem": "none",      # also answer calls through a modem: none | vara | ardop
+    "gateway_modem_call": "",     # the callsign the modem answers to ("" = own callsign with -10)
+    "gateway_js8": True,          # take "MSG EMAIL address text" on JS8
+    "js8_gateway": "",            # in the field: the gateway last used for e-mail by JS8
     "rotor": {"type": "none", "port": "", "baud": 9600, "host": "127.0.0.1:4533"},
 }
 

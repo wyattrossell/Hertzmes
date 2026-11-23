@@ -53,7 +53,12 @@ class KenwoodEmu:
     def __init__(self, id_code="021", baud=115200, elecraft=False):
         self.id_code, self.baud, self.elecraft = id_code, baud, elecraft
         self.freq, self.mode, self.da, self.tx = 14_074_000, "2", "0", "0"
+        self.freq_b, self.fr, self.ft = 14_200_000, "0", "0"       # VFO B; which VFO receives, which transmits
         self.log = []
+
+    @property
+    def split(self):
+        return "1" if self.ft != self.fr else "0"
 
     def feed(self, data):
         out = b""
@@ -66,10 +71,17 @@ class KenwoodEmu:
         if c == "ID":
             return f"ID{self.id_code};"
         if c == "IF":
-            # freq(11) step(5) rit(5) rit/xit(2) bank(1) ch(2) tx(1) mode(1) misc(7)
-            return f"IF{self.freq:011d}     +000000000{self.tx}{self.mode}0000000;"
+            # freq(11) step(5) rit(6) rit/xit(2) bank(1) ch(2) tx(1) mode(1) vfo(1) scan(1) split(1) tone(3) shift(1)
+            return f"IF{self.freq:011d}     +000000000{self.tx}{self.mode}{self.fr}0{self.split}000 ;"
         if c == "FA":
             return f"FA{self.freq:011d};"
+        if c == "FB":
+            return f"FB{self.freq_b:011d};"
+        if c in ("FR", "FT"):
+            return f"{c}{self.fr if c == 'FR' else self.ft};"
+        if c in ("FR0", "FR1", "FT0", "FT1"):
+            setattr(self, c[:2].lower(), c[2])
+            return ""
         if c.startswith("FA") and len(c) == 13 and c[2:].isdigit():
             self.freq = int(c[2:])
             return ""
@@ -215,6 +227,8 @@ class X6100Emu(IcomEmu):
             return b"\xfb"
         if cmd == 0x15 and arg == b"\x02":
             return b"\x15\x02\x02\x42" if self.tx else b"\x15\x02\x00\x13"
+        if cmd == 0x25 and arg == b"\x01":               # the VFO not in use: 7.050000 MHz on the real radio
+            return b"\x25\x01" + bytes.fromhex("0000050700")
         return super().handle(p)
 
 

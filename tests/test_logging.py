@@ -182,6 +182,26 @@ def test_qrz(web):
     assert not logsync.test("qrz", {"key": "nope", "url": bad.url}).ok
 
 
+def test_qrz_says_why_it_refused(web):
+    # what the real server sent for an unknown key on 2026-11-22: 401, reason in the body
+    unknown = web(lambda path, p: (401, "STATUS=AUTH&RESULT=AUTH&REASON=invalid api key\n&EXTENDED="))
+    r = logsync.test("qrz", {"key": " nope ", "url": unknown.url})
+    assert not r.ok and "does not know this key" in r.detail and "invalid api key" in r.detail
+    assert unknown.requests[0][2]["KEY"] == "nope"       # spaces from a paste are dropped
+    res = logsync.upload("qrz", {"key": "nope", "url": unknown.url}, QSOS, "N0ABC")
+    assert res[0].stop and res[1:] == [None, None] and "does not know" in res[0].detail
+
+    # a refusal with a reason of its own is passed on, with the usual cause
+    paid = web(lambda path, p: (403, "RESULT=AUTH&REASON=user does not have a valid QRZ subscription"))
+    r = logsync.test("qrz", {"key": "KEY-1", "url": paid.url})
+    assert not r.ok and "valid QRZ subscription" in r.detail and "paid QRZ subscription" in r.detail
+
+    # a page from something in front of QRZ, not QRZ's own answer
+    page = web(lambda path, p: (403, "<html><body><h1>Access denied</h1></body></html>"))
+    r = logsync.test("qrz", {"key": "KEY-1", "url": page.url})
+    assert not r.ok and "HTTP 403" in r.detail and "Access denied" in r.detail
+
+
 def test_clublog(web):
     def reply(path, p):
         assert (p["email"], p["password"], p["callsign"], p["api"]) == ("me@example.org", "app-pw", "N0ABC", "APIKEY")

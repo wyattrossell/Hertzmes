@@ -33,11 +33,13 @@ and CE82 programming software for Vertex radios) and `OpenRotator-printed-parts-
 | --- | --- |
 | RIG | Frequency, band, mode, S-meter, PTT (CAT / RTS / DTR), TX watchdog |
 | SETUP | Radio presets, serial auto-detect, station details, themes, touch dead-border, time source |
-| LOG | Confirm-and-edit popup after each contact, ADIF export, upload to QRZ, Club Log, eQSL, Wavelog/Cloudlog and LoTW |
-| SAT | Pass prediction, live az/el, Doppler-corrected downlink to the rig, rotor tracking (the antenna is turned to the rise bearing five minutes before a pass) |
+| LOG | Confirm-and-edit popup after each contact, filled in from the HamQTH callbook; callsign lookup; ADIF export; upload to HamQTH, QRZ, Club Log, eQSL, Wavelog/Cloudlog and LoTW |
+| SAT | Pass prediction, live az/el, rotor tracking (the antenna is turned to the rise bearing five minutes before a pass); each satellite's transponders with uplink, downlink and tone; Doppler correction of both, sent to a radio with CAT or given as dial prompts and a pass plan for a radio tuned by hand; LISTEN and TALK through the computer |
 | ROTOR | Yaesu GS-232A/B, Hamlib rotctld, Open Rotator (USB, Bluetooth, WiFi, Ethernet), tap-the-compass pointing |
 | DIGI | Waterfall; FT8 and FT4 with automatic contact sequencing and logging; JS8 (JS8Call-compatible) messaging with inbox, relay, stored mail and groups; PSK31 and RTTY keyboard modes; SSTV pictures |
+| SCAN | For an SDR receiver (HackRF, RTL-SDR) used by itself, receive only: a wide live waterfall, a HackRF swept across whole bands, the signals found listed and named from a frequency guide built into the program (no internet), tap to tune, listen in narrow FM, AM, broadcast FM, USB or LSB |
 | MSG | Winlink mail: inbox/outbox/sent, compose, send-receive over internet (telnet) or a VARA / ARDOP modem |
+| GATEWAY | SETUP > GATEWAY: this station as your own bridge between radio and ordinary e-mail, through your own mail account; answers over the internet, a VARA / ARDOP modem, or JS8 |
 | SECURE | Off until enabled in SETUP > SECURITY. AES-256-GCM encryption, readable signed messages, passphrase-protected keystore |
 | Keyboard | Built-in on-screen keyboard, switched with the KBD button |
 | PROP | Solar flux, A and K from NOAA or entered by hand; day/night map; band-by-hour forecast for a path, short way or long way round; stations heard |
@@ -55,9 +57,44 @@ The QRP Labs QMX driver has been checked on a real radio (auto-detect, frequency
 CAT PTT, receive audio and a tone transmission into a dummy load). The Xiegu X6100 driver
 has been checked on a real radio too (see below). The other drivers are verified against
 protocol emulators in `tests/` only. Test PTT into a dummy load the first time you key a
-new radio. If the radio is in split, the status strip shows a red SPLIT warning: it will
-transmit on its other VFO, not on the frequency displayed. Split is read from QRP Labs,
-Kenwood, Xiegu and newer Icom radios; older Icoms cannot be asked.
+new radio.
+
+**Split.** If the radio is in split it transmits on its other VFO, not on the frequency
+displayed. The status strip then shows, in red, the frequency it will transmit on
+(`SPLIT: TX 14.07400`), a SPLIT OFF button appears on the RIG page (one tap puts transmit
+back where you are listening), and a digital transmission started in split puts up a
+message saying where it is going. The transmission still goes out, because working split
+can be what you mean. Split is read from QRP Labs, Kenwood, Elecraft, Xiegu and newer
+Icom radios; older Icoms and Yaesu radios cannot be asked. Checked on a real QMX: it was
+found in split (listening on 14.077, set to transmit on 14.074), Hertzmes showed both
+frequencies, and SPLIT OFF ended it. For the other makes this follows their documented
+commands and is tested against emulators only.
+
+If PTT is on but the radio itself reports that it is receiving, a red message says that
+nothing is going out. That is noticed straight away on the X6100 and the QMX, and on
+other radios once they have been seen to report transmit.
+
+**A radio with no CAT** (a handheld such as a Baofeng, or any FM set, on a Digirig or
+similar sound interface): SETUP > RADIOS, maker Generic, model "No CAT: audio + PTT line".
+CAT PORT is then the interface's serial port, whose RTS line keys the radio; choose the
+interface's two sound devices as well. Hertzmes cannot tune such a radio: the frequency it
+shows is a note of where you put it (the SAT page keeps it for you), so that the log knows
+the band. Not yet tried on a real handheld.
+
+The TYT TH-9800 (10 m, 6 m, 2 m, 70 cm) and Baofeng handhelds have entries of their own
+under their makers' names: the RIG page then offers only the bands the radio has, notes
+each band's FM calling frequency when its button is tapped, and offers only the FM modes.
+A Digirig needs Silicon Labs' CP210x driver before Windows gives it a COM port; without it
+the sound works but nothing can key the radio.
+
+**Voice through the computer.** A sound interface takes the radio's speaker and microphone
+sockets, so VOICE on the RIG page (LISTEN on the SAT page) plays the radio on the
+computer's speaker, and while that page's PTT or TALK button is held the computer's
+microphone goes to the radio. The microphone is passed on for those buttons only, never
+for a transmission keyed by a digital mode or the mail gateway, and keying goes through
+the same TX watchdog as everything else. It needs the preset to name the radio's own
+sound devices, and Windows' default microphone and speaker to be the computer's own.
+Tested against stand-in sound devices only.
 
 ### Xiegu X6100
 
@@ -100,9 +137,13 @@ not been compared with the radio's own meter.
     hertzmes/js8/      JS8 frames, dictionary compression, decoder, station logic (GPLv3)
     hertzmes/winlink/  Winlink message format, B2F protocol, mailbox
     hertzmes/tnc.py    VARA and ARDOP modem links
+    hertzmes/gateway.py  mail gateway: radio to e-mail and back through your own mail account
     hertzmes/simband.py simulated band for the SIMULATOR radio
     hertzmes/secure.py encryption, signing, keystore
-    hertzmes/sat.py    SGP4 tracking, passes, Doppler
+    hertzmes/sat.py    SGP4 tracking, passes, satellite frequencies, Doppler, tuning plans
+    hertzmes/voice.py  speech through the computer for a radio on a sound interface
+    hertzmes/sdr.py    SDR receivers (RTL-SDR, HackRF) as a source of receive audio; listening modes
+    hertzmes/scan.py   band sweeps, picking signals out of a spectrum, the offline frequency guide
     hertzmes/rotor.py  rotator drivers
     hertzmes/openrotator.py      Open Rotator: links, status, tools, firmware check
     hertzmes/openrotator_sim.py  pretend Open Rotator controller
@@ -116,8 +157,128 @@ not been compared with the radio's own meter.
     hertzmes/spaceweather.py  solar numbers from NOAA
     hertzmes/logbook.py   contact log and ADIF
     hertzmes/logsync.py   uploads to online logbooks
+    hertzmes/hamqth.py    HamQTH.com: callbook lookups and its logbook
+    hertzmes/lotw.py      LoTW: confirmations and the list of LoTW users
     hertzmes/secretstore.py  API keys and passwords, protected by Windows
     hertzmes/timesync.py  station clock: internet time, GPS, decoded signals
+
+## Satellites
+
+The SAT page lists the satellites in the stored orbital elements (UPDATE ELEMENTS fetches
+the amateur set from CelesTrak), those with frequencies on file first.
+
+**Frequencies.** `hertzmes/sat.py` holds AMSAT's FM and linear satellite frequency
+summaries as they stood on 15 November and 31 October 2026: uplink, downlink, the CTCSS
+tone the uplink needs, SO-50's arming tone, and each linear transponder's passband and
+whether it inverts. Two ISS downlinks (pictures on 145.800, packet on 145.825) are ARISS's
+long-standing ones and are not from those pages. The button under the frequencies names
+the transponder in use; tapping it opens a window to choose another (the choice is kept
+per satellite) and to read what it needs. Satellites come and go: check AMSAT's status
+page before relying on one.
+
+**Doppler.** RECEIVE ON and TRANSMIT ON are what the radio has to be on at this moment:
+the receive frequency goes up while the satellite approaches and the transmit frequency
+goes down by the same proportion, and the other way once it has passed.
+
+- A radio with CAT: DOPPLER > RIG sets the mode, keeps the receive frequency within
+  250 Hz (FM) or 20 Hz (SSB), and puts the radio in split with the uplink on its other VFO.
+  It never retunes during a transmission, and switching it off takes the radio out of
+  split again. A transmit frequency of its own is sent to Icom (command 25h), Kenwood,
+  Elecraft and Hamlib radios; on Yaesu radios only receive is tuned and you set the uplink
+  yourself. Linear transponders are tuned to the middle of their passband. All of this is
+  tested against the simulator and by the bytes sent: no radio with a satellite band has
+  been connected yet.
+- A radio tuned by hand: the button reads DIAL PROMPTS. The two frequencies are shown to
+  the radio's tuning step (5 kHz unless changed), and each time the radio has to be moved
+  a message says so, with a beep. The transponder window lists the whole next pass
+  beforehand, as the handful of frequency pairs to store as memories. An FM uplink on 2 m
+  is left alone (it is never more than about 3.5 kHz off, which is the usual practice);
+  one on 70 cm is stepped like the receiver.
+
+**Weather pictures.** NOAA-15, 18 and 19, the satellites that sent APT pictures on
+137 MHz, were all switched off for good in 2025 (18 in June, 19 and 15 in August), so
+there is nothing left on the air for an APT decoder to receive and Hertzmes has none. The
+Russian Meteor-M satellites still send pictures on 137 MHz, but digitally (LRPT) in a
+signal about 120 kHz wide: that needs a software-defined receiver, not a radio's speaker
+audio. ISS picture events are sent in SSTV mode PD120, which the SSTV screen does not
+decode yet.
+
+## SCAN: finding, naming and hearing signals with an SDR alone
+
+An SDR does not need a transceiver beside it. SETUP > RADIOS, maker SDR, gives a preset
+for the receiver by itself (which device it is, is chosen in SETUP > SDR). Such a radio
+is receive only: PTT, TALK and every digital mode's transmit button refuse, with a
+message, and nothing is keyed. The RIG page tunes it, the DIGI page decodes through it,
+and the SCAN page is made for it. None of this uses the internet.
+
+- **LIVE** shows everything the receiver delivers around the frequency it is on: 2.4 MHz
+  with a HackRF, 240 kHz with an RTL-SDR. A spectrum line sits over a waterfall; the
+  frequency scale is in MHz.
+- **SWEEP** (HackRF only) runs the HackRF's `hackrf_sweep` program across a whole band,
+  several times a second: FM broadcast, aircraft, 2 m, VHF 136-174, 70 cm, UHF 400-520,
+  30-520, 30-1000 MHz or HF. Passes are averaged, which steadies the noise.
+- **SIGNALS FOUND** lists what stands out of the noise (8 dB or more), strongest first,
+  with what each probably is. That comes from a frequency guide inside the program
+  (`scan.BANDPLAN`: United States allocations, written from general knowledge as a guide,
+  not from a licence database) and from the signal's own width.
+- Tap a signal in the list, or on the waterfall, and the receiver goes there, in the mode
+  that fits; the text under the list says what it is and what Hertzmes can do with it. A
+  frequency read from a sweep is only good to a few kHz, so the live view then finds the
+  signal exactly. LISTEN plays it on the computer's speaker (it ends a sweep: a HackRF
+  cannot sweep and listen at once).
+- Listening modes: NFM, AM, WFM (broadcast), USB, LSB. In USB or LSB the DIGI page's
+  decoders work on what the SDR hears: FT8, FT4, JS8, PSK31, RTTY and SSTV.
+- A HackRF hears its own 10 MHz clock on every multiple of 10 MHz (150.000, 160.000,
+  440.000...). Narrow signals there are listed as "HackRF's own clock?".
+
+What it does NOT decode yet, though the guide names them: packet / APRS, NOAA Weather
+Radio's alert bursts (SAME), ship positions (AIS), aircraft positions (ADS-B), broadcast
+FM's station text (RDS), weather satellites. Pagers, phones, television and anything
+encrypted are outside what this program is for.
+
+Tried on a real HackRF One with no antenna on it: a sweep of 88 to 108 MHz took well
+under a second for seventeen passes and found a dozen FM broadcast stations. Listening
+through the SCAN page on the real device, and anything on an antenna, is still to be tried.
+
+## SDR receiver (RTL-SDR)
+
+An SDR (an RTL-SDR dongle or a HackRF One) can be the receive side of any radio preset. It is tuned by the computer, so on a
+satellite pass it follows the Doppler shift exactly while a hand-tuned transmitter stays
+where it is, and it goes on receiving while the transmitter is keyed.
+
+- SETUP > SDR holds the address of `rtl_tcp` (the small server that comes with the RTL-SDR
+  tools; the dongle needs the WinUSB driver, put on once with Zadig), the tuner gain, the
+  frequency correction, and TEST. Hertzmes does not start `rtl_tcp` itself yet.
+- In a radio's preset choose "SDR receiver" as AUDIO FROM RADIO. From then on the SDR
+  listens wherever that radio is tuned (for a radio with no CAT: wherever the RIG page or
+  the SAT page says it is), and its audio goes to everything that takes receive audio: the
+  waterfall and every decoder on the DIGI page, and VOICE / LISTEN. Transmit audio and
+  keying still go to the radio.
+- On the SAT page with such a preset, RECEIVE ON is exact and is followed automatically;
+  only the transmit frequency is prompted for.
+- Voice has a squelch (silence instead of noise between signals; it can be switched off)
+  and HEAR WHILE TALKING, which keeps the speaker on while you transmit so that you hear
+  your own downlink from a satellite. Use headphones with it, or the speaker feeds the
+  microphone.
+- Narrow FM only so far, on 24 to 1766 MHz. The dongle is tuned 60 kHz to one side of the
+  wanted signal to keep its own centre spike out of the channel.
+
+**HackRF One.** Choose HACKRF ONE as RECEIVER in SETUP > SDR. Hertzmes then starts the
+HackRF's own program, `hackrf_transfer`, itself, and only ever with `-r` (receive): the
+HackRF is never made to transmit, and its RF amplifier is left off. The program comes with
+the HackRF tools; on Windows the HackRF project points to radioconda for them. If TEST
+cannot find it on the PATH or in radioconda's usual place, give its place in the box.
+`hackrf_transfer` cannot change frequency while it runs, so the HackRF is left on one
+centre frequency at 2.4 million samples a second and the wanted signal is picked out in
+software: a satellite's Doppler shift, or a move of a few hundred kHz, costs nothing, and
+only a bigger move restarts the program (about a second). The gain setting moves the LNA
+(0 to 40 dB in steps of 8; AUTOMATIC means 24 dB) with 20 dB of baseband gain. The
+HackRF's makers recommend 8 million samples a second or more; at 2.4 million strong
+signals a megahertz or two away are filtered less well than they could be.
+
+`hertzmes/sdr.py` is written from rtl_tcp's protocol and hackrf_transfer's options and is
+tested against stand-ins (`tests/rtl_server.py`, `tests/fake_hackrf.py`): neither a real
+dongle nor a real HackRF has been received through it yet.
 
 ## Rotators
 
@@ -192,8 +353,17 @@ certified for any government or military use.
 - FT8/FT4 need the clock within about a second of UTC. The DT column shows how late each
   station appears; if every station shows a similar large DT, pick a better time source in
   SETUP > TIME (see Time below).
-- **Winlink** follows wl2k-go (MIT). It is tested against a stand-in server only, never a
-  real Winlink gateway. VARA and ARDOP are separate programs that must be installed and
+- **Winlink** follows wl2k-go (MIT). It is tested against a stand-in server; of the real
+  server only the greeting has been seen (2026-11-22: `cms.winlink.org:8772` answers
+  `Callsign :`, then `[WL2K-5.0-B2FWIHJM$]`, a `;PQ:` challenge and `CMS>`, which the
+  program reads correctly). **The main Winlink servers turn Hertzmes away**: they admit
+  only client programs known to Winlink's developers, and answer any other with "Unknown
+  client types are not allowed on production servers -- use cms-z.winlink.org". Until
+  Hertzmes has been accepted by the Winlink development team, internet mail on the real
+  system does not work; the server box on the MSG page can be pointed at Winlink's test
+  server (`cms-z.winlink.org:8772`) instead. The last session is kept in `winlink\last_session.txt` in the data folder
+  (without the login answer) so a failure can be read afterwards. The password is asked
+  for again after any session that did not run to its end. VARA and ARDOP are separate programs that must be installed and
   running; Hertzmes drives them and keys the radio when they ask. Those links are tested
   against stand-ins written from the modems' documented interfaces, not the real modems.
 - **JS8** is a port of the protocol from JS8Call. It decodes JS8Call's own test recordings
@@ -235,15 +405,182 @@ has gone.
 
 | Service | What you enter | Checked against |
 | --- | --- | --- |
-| QRZ Logbook | Logbook API key (needs a QRZ XML subscription) | a stand-in server only; request format written from memory |
+| HamQTH.com | Your HamQTH callsign and password | a stand-in server, written from HamQTH's API v2 guide |
+| QRZ Logbook | Logbook API key (every action needs a paid QRZ subscription; without one, export ADIF and import it on QRZ's website) | a stand-in server; the request format matches QRZ's Logbook API guide, and the real server answers it (a real key without a subscription is refused) |
 | Club Log | Email, application password, callsign, and an API key that Club Log issues on request | a stand-in server only; request format written from memory |
 | eQSL | User name, password, optional QTH nickname | a stand-in server, format taken from eQSL's documentation |
 | Wavelog / Cloudlog | Site address, API key, station profile number | a stand-in server, format taken from Wavelog's documentation |
-| LoTW | Station location name as set up in TQSL (TQSL must be installed) | a stand-in for TQSL, command line taken from its documentation |
+| LoTW | Station location name as set up in TQSL (TQSL must be installed); for confirmations, your LoTW website user name and password | stand-ins for TQSL and for LoTW's website, from ARRL's documentation |
 
 None of these has been tried against the real service yet. Keys and passwords are stored in
 `secrets.json`, encrypted by Windows for your user account (DPAPI); they are not readable
 on another PC or under another login.
+
+## HamQTH: who is that, and a copy of the log
+
+Data provided by HamQTH.com. HamQTH is a free callbook and logbook; all it asks of programs
+that use it is to say so, and of operators to register at hamqth.com and keep their own
+entry up to date, because the callbook is only as good as the entries in it.
+
+Enter your HamQTH callsign and password once under LOG > ACCOUNTS > HamQTH.com (TEST checks
+them, SAVE keeps them). Three switches there, all offered as on:
+
+- **LOOK UP CALLSIGNS.** Tap a station and Hertzmes asks HamQTH who it is:
+  - FT8 / FT4: tap a decode; the panel beside the list says who sent it.
+  - JS8: tap a station; a line naming it is added to the list.
+  - GRID: tap a station in the roster or on the map; a third line appears under the map.
+  - LOG: type a callsign (or select a contact) and press LOOK UP.
+  Tapping that line opens the full entry: name, QTH, country, zones, state and county,
+  IOTA, locator with distance and bearing, how the station QSLs, and its postal address
+  if it shows one. An answer is remembered for a day, so a station is asked about once.
+- **Filling in the log.** When the check-and-save window opens for a new contact it looks
+  the station up and fills in NAME, QTH, COUNTRY and GRID, and carries the zones, state,
+  county, IOTA and QSL route along with the contact (they are saved, exported in ADIF and
+  sent with uploads). It never overwrites what you typed or what was heard on the air: a
+  locator received from the station stays, and the callbook's only fills a gap or adds
+  the last two letters. LOOK UP in that window asks again, for a corrected callsign.
+  Nothing is stored until you press SAVE.
+- **UPLOADS ON** with **SEND EACH QSO WHEN LOGGED**: every contact you save goes to your
+  log on HamQTH straight away. If HamQTH cannot be reached the contact waits (the LOG
+  page counts those) and UPLOAD sends it later. A contact you correct here replaces the
+  one on HamQTH while the program is still running; after a restart a correction is
+  added as a new record instead. Deleting a contact here does not delete it there.
+
+What leaves this computer: your HamQTH callsign and password (to HamQTH's login, in the
+body of the request, never in a web address), each callsign you look up, and the contacts
+you save. A wrong password is sent once, not over and over: HamQTH locks a login out after
+several. Lookups happen only when you tap, log or press LOOK UP, never for every station
+heard.
+
+Written from HamQTH's API v2 guide and tested against a stand-in server built from it. On
+2026-11-22 the operator reported that the connection with a real account worked.
+
+## Logbook of The World (ARRL)
+
+LoTW is not a callbook, so it does three other things. All are set up under LOG > ACCOUNTS
+> LoTW.
+
+- **Uploading.** LoTW accepts only logs signed by ARRL's TQSL program with your callsign
+  certificate, so TQSL must be installed and working first (it was not on the computer
+  this was written on). Enter the name of your station location as TQSL knows it, and the
+  certificate password if it has one; with UPLOADS ON and SEND EACH QSO WHEN LOGGED, each
+  contact you save is handed to TQSL to sign and upload. The LOG page shows `LoTW` beside
+  a contact that has gone.
+- **Confirmations.** Enter your LoTW website user name and password. Hertzmes then asks
+  LoTW which of your contacts the other station has confirmed: once a day when you open
+  the LOG page, and whenever you press GET CONFIRMATIONS. Each time it asks only for
+  what is new since the last answer. A confirmed contact shows `LoTW=QSL` on the LOG
+  page, and the AWARDS window on the GRID page counts confirmed squares, countries, zones,
+  continents and states beside the worked ones. What LoTW knows about the other station
+  (state, county, zones, locator) is added to the contact where your log had nothing;
+  it never replaces what is there. A confirmation is matched to a contact by callsign,
+  band and a start time within half an hour, as LoTW itself does. Confirmations of
+  contacts that are not in this log (uploaded from another program) are counted and left.
+- **Does this station use LoTW?** GET LoTW USER LIST downloads ARRL's public list of
+  every LoTW user and the day each last uploaded (about 5 MB, no login; refreshed weekly
+  at start-up once LoTW is set up). After that the check-and-save window, the station
+  card, the FT8 panel and the GRID page say of a station "LoTW user, uploaded 3 days
+  ago", "LoTW user, but no upload since 2019", or "not a LoTW user": worth knowing before
+  you chase a contact for an award.
+
+What leaves this computer: your LoTW user name and website password, to lotw.arrl.org
+only, each time confirmations are asked for. ARRL's interface takes them in the web address
+of the request (over HTTPS); that is how LoTW is built, not a choice made here. The user
+list needs no login. Uploads are TQSL's own business with ARRL.
+
+Written from ARRL's developer pages (the confirmations query, the user list, the TQSL
+command line) and tested against stand-ins built from them. On 2026-11-22 the operator
+reported that the connection to LoTW with a real account worked (as did HamQTH and eQSL).
+Uploading through a real TQSL has still not been tried.
+
+## Nicknames
+
+A name is easier to remember than a callsign, so any station can be given a nickname of
+your own: "Bob" for K1ABC.
+
+- **Giving one.** Tap a station on the FT8, JS8 or GRID screen and then the line that
+  describes it (or press LOOK UP on the LOG page): the station card has a NICKNAME button.
+  If HamQTH knows the station, its own nickname or first name is offered as a start.
+  LOG > NICKNAMES lists them all, to add, change and remove.
+- **Where it shows.** Beside the callsign in the log table, the station card, the
+  check-and-save window, the line under the GRID map and Winlink mail; in place of the
+  callsign in the GRID roster and on the JS8 TO button; and as `[Bob]` after an FT8 or
+  JS8 line that names the sender (the decoded text itself is never altered).
+- **Typing one.** Wherever a callsign is asked for (the LOG page, the check-and-save
+  window, the address of a Winlink message) the nickname can be typed instead and
+  becomes the callsign.
+
+A nickname is never transmitted and never stored in the log: what goes on the air, into
+the log and to the online logbooks is always the callsign. One nickname belongs to one
+callsign, K1ABC/P counts as K1ABC, and a nickname may not look like a callsign (typing it
+could then mean either). They are kept in `nicknames.json` in the data folder.
+
+## Mail gateway: your own radio-to-e-mail bridge
+
+Winlink's servers do not admit Hertzmes (see Digital modes below), so Hertzmes can be its
+own gateway. One copy runs at home, on a computer with internet: that is the **gateway**.
+The copy in the field hands it mail by radio; the gateway sends it on as ordinary e-mail
+through **your own mail account**, collects the answers from that account, and holds them
+until the field station next asks. Nobody else's network is involved, and its reach is
+wherever your field radio can reach your home station.
+
+**Setting up the gateway (SETUP > GATEWAY, at home).**
+1. MAIL ACCOUNT: the e-mail address the gateway uses and its password. For Gmail, Yahoo,
+   iCloud and some others the two server boxes can stay empty, and the password must be
+   an "app password" made on the provider's website. TEST ACCOUNT tries the login without
+   sending anything.
+2. STATIONS: the callsigns that may use the gateway, and the station password they must
+   give. Optionally, e-mail addresses that may write in without having been written to.
+3. Choose what it answers, and switch MAIL GATEWAY on. It stays on across restarts.
+
+**The three ways in.**
+
+| Link | In the field | Notes |
+| --- | --- | --- |
+| Internet | MSG page, INTERNET link, the gateway's address in the server box (`127.0.0.1:8772` on the same computer) | For trying it out, and for any network path you have (a LAN, a mesh). THIS NETWORK must be chosen at the gateway for anything but the same computer |
+| VARA / ARDOP | MSG page, RADIO link, the gateway's callsign with `-10` (K1ABC-10) | Full messages with attachments. The modem program must be running at both ends. Not yet tried against the real modems |
+| JS8 | DIGI > JS8 > INBOX > E-MAIL and GET MAIL | No modem program at all, works at low power; a line or two of capitals. The gateway must sit on the JS8 screen with AUTO REPLY on |
+
+The MSG page asks for a password when it connects: give the station password. A field
+station with the same callsign as the gateway uses the callsign with `/P` (SETUP >
+STATION) so that JS8 can tell the two apart; the gateway treats K1ABC, K1ABC/P and
+K1ABC-7 as the same station.
+
+**By JS8** the request is an ordinary JS8 message, `K1ABC MSG EMAIL bob@example.com
+RUNNING LATE BACK AT 5`, which E-MAIL writes for you; the gateway acknowledges it and
+sends the e-mail. An answer is held the JS8 way (its first 160 characters), and GET MAIL
+asks for it and for any more, one after another. The whole answer also waits at the
+gateway for the next time the station connects with a faster link.
+
+**What the gateway will and will not do.**
+- Only the listed callsigns get in, and only with the password. The password is asked as
+  a challenge and never travels; that is identification, the mail itself is in clear.
+- A station can only hand over mail written under its own callsign.
+- E-mail goes on the air only when it is an answer to a message one of your stations
+  sent through the gateway, or comes from an address you listed under STATIONS (those
+  may write at any time; their mail goes to the first station listed). Everything else,
+  automatic replies, and mail your provider marks as forged, is left alone and named in
+  the gateway's list of events. The account can therefore be one you also use for
+  ordinary mail, though an account of its own is tidier.
+- The mail account's inbox is only read, never changed, and only mail that arrives after
+  the gateway first looked is considered.
+- What goes on the air is cut down: the text only, without the quoted copy of your own
+  message, at most 6,000 characters; attachments are named, not carried. Mail from the
+  field carries its attachments out.
+- Every e-mail ends with two lines saying it came by amateur radio, that an answer
+  travels by radio, and that radio can be heard by anyone.
+- Mail that cannot be delivered comes back to the station as a short note.
+- A refused mail login is not tried again until the account is changed or TEST ACCOUNT
+  is pressed (repeated failures lock accounts).
+
+You are the control operator of the gateway and responsible for what it transmits,
+including e-mail from other people. In the United States an unattended station that
+answers calls on HF is limited in where and how it may do so (47 CFR 97.221), and
+messages for third parties have their own rules (97.115); VHF and UHF are simpler.
+
+Mail waiting, sent and held is kept in `gateway\` in the data folder, with the last
+session in `gateway\last_session.txt`. Tested against stand-in mail servers and a
+stand-in modem; **no real mail account, VARA, ARDOP or radio has been used with it yet.**
 
 ## Time
 
@@ -327,13 +664,14 @@ band, how long ago).
   callsigns, grid squares and grid fields (`3Y0J JA FN42 FN`) and always alerts, in red.
   Everything decoded in one period is gathered into one message, the same news is given
   at most once an hour, and logging the contact ends it. ALERT SOUND adds a beep.
-- **AWARDS** adds up the logbook: grid squares, DXCC entities, CQ zones, ITU zones and
-  continents, in total and band by band, and which continents and CQ zones are still
-  needed. These are contacts *logged*: Hertzmes does not know which have been confirmed
-  by LoTW or by card. Zones come from the country, so a country that spans several zones
-  (the United States, Canada, Russia, Australia) counts as its one usual zone; the zone
-  totals are a guide, not an award application. Worked All States is not counted,
-  because nothing on the air says which state a station is in.
+- **AWARDS** adds up the logbook: grid squares, DXCC entities, CQ zones, ITU zones,
+  continents and US states, in total and band by band, and which continents and CQ zones
+  are still to work. Once LoTW is set up (see Logbook of The World below) a second table
+  counts the same things for the contacts LoTW has *confirmed*. Zones and states come
+  from what HamQTH or a LoTW confirmation said about the station itself when there is
+  such a thing; otherwise the zone is the country's one usual zone (the whole United
+  States counts as CQ zone 5) and the state is not known. The totals are a guide, not
+  an award application: for that, use LoTW's own award pages.
 - **HEARS ME** (the first box at the top) turns the page round: the stations that
   reported hearing *you*, from PSK Reporter. It is off until PSK REPORTER is switched on
   under OPTIONS, because asking means sending your callsign to pskreporter.info; that
@@ -353,8 +691,7 @@ What has been checked: the page against stations fed in by the simulator and by 
 stand-in for WSJT-X that sends real UDP datagrams built from WSJT-X's published message
 format, and against a stand-in for PSK Reporter; one real question to PSK Reporter (about
 W1AW) was read correctly. It has not yet been run beside a real WSJT-X. Still not there,
-compared with GridTracker: confirmations (LoTW), Worked All States, reporting your own
-decodes to PSK Reporter, and its chat.
+compared with GridTracker: reporting your own decodes to PSK Reporter, and its chat.
 
 ## SSTV
 
@@ -383,7 +720,8 @@ licence. Other third-party material: FT8/FT4 tables and test recordings from ft8
 David L. Mills's minimuf 3.5 (permissive licence, reproduced in `hertzmes/prop.py`), the
 map outline from Natural Earth (public domain), and the country file `cty.dat` by Jim
 Reisert AD1C (country-files.com), included unchanged as it is with WSJT-X and most
-logging programs.
+logging programs. Callbook data is provided by HamQTH.com at the time of each lookup;
+none of it is stored in this folder.
 
 ## Audio
 

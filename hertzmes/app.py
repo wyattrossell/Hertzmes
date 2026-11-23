@@ -27,6 +27,9 @@ def main(argv=None) -> int:
         ctx.rig.connect_preset(last)
     ctx.time.apply_startup()                  # restore the chosen time source
     ctx.apply_wsjtx()                         # listen for WSJT-X's reports if that is switched on
+    ctx.apply_gateway()                       # the mail gateway, if it is switched on (SETUP > GATEWAY)
+    if ctx.lotw_in_use():                    # an operator who uses LoTW gets its user list kept fresh (weekly)
+        ctx.fetch_lotw_users(only_if_stale=True)
     rotor_cfg = ctx.settings.get("rotor")
     if rotor_cfg.get("type", "none") != "none":
         ctx.rotor.connect_rotor(rotor_cfg)

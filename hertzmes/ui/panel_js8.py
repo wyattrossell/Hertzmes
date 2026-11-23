@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 
@@ -18,9 +19,10 @@ from ..js8.station import Js8Station, parse_groups
 from ..js8.varicode import format_snr
 from ..logbook import Qso
 from .pages_digi import SEND_LABEL, SlotClock
-from .widgets import TouchCombo, button, confirm, label, restyle, touch_scroll
+from .widgets import FormDialog, TouchCombo, button, confirm, label, restyle, touch_scroll
 
 SPEEDS = ["SLOW", "NORMAL", "FAST", "TURBO"]
+COLLECT_S = 30 * 60.0            # GET MAIL keeps following the gateway's answers for this long
 
 
 class Js8Panel(QWidget):
@@ -34,6 +36,9 @@ class Js8Panel(QWidget):
         self.station.relay = bool(self.ctx.settings.get("js8_relay"))
         self.station.hb_ack = bool(self.ctx.settings.get("js8_hb_ack"))
         self._after_sent = None                  # runs when the automatic reply in the queue has gone out
+        self.ctx.gateway.js8_inbox = self.station.inbox      # where the mail gateway holds notes for JS8 stations
+        self._collect = None                     # GET MAIL in progress: (gateway callsign, until when)
+        self._next_text = ""                     # what to send once the transmission in hand is over
         name = self.ctx.settings.get("js8_speed")
         self.mode = codec.SUBMODES.get(name, codec.NORMAL)
         self.bandwidth = self.mode.bandwidth
@@ -46,6 +51,8 @@ class Js8Panel(QWidget):
         self._done: dict[str, int] = {}
         self._lock = threading.Lock()
         self._row_sender: dict[tuple[str, int], str] = {}
+        self._told: set[str] = set()             # stations whose callbook line is already in the list
+        self.ctx.callbook.result.connect(self._looked_up)
 
         self.list = QListWidget()
         self.list.setObjectName("decodes")
@@ -147,6 +154,9 @@ class Js8Panel(QWidget):
             done, self._after_sent = self._after_sent, None
             if done:
                 done()
+            text, self._next_text = self._next_text, ""
+            if text:
+                self._enqueue(text)
             scene = self.ctx.audio.scene
             if self.ctx.audio.sim and hasattr(scene, "user_sent"):
                 scene.user_sent(self._queue_shown)       # simulated stations have now heard it all
@@ -174,12 +184,34 @@ class Js8Panel(QWidget):
     # ---- operator actions ----------------------------------------------------------
     def select(self, call: str) -> None:
         self.selected = call
-        self.to_btn.setText(f"TO: {call}" if call else "TO: ALL")
+        # a station with a nickname is shown by it; the callsign is what is sent
+        self.to_btn.setText(f"TO: {self.ctx.nicknames.get(call) or call}" if call else "TO: ALL")
 
     def _row_tapped(self, item) -> None:
         call = item.data(Qt.UserRole)
-        if call:
-            self.select(call)
+        if not call:
+            return
+        if item.data(Qt.UserRole + 1) == "card":         # the "who is this" line: open the full entry
+            self.ctx.callbook.show(self.window(), call)
+            self.select(self.selected)                   # a nickname may have been given there
+            return
+        self.select(call)
+        if not self.ctx.callbook.request(call) and call.upper() not in self._told \
+                and any(ch.isdigit() for ch in call):
+            # no callbook to ask: the line that opens the station card is offered all the same
+            self._told.add(call.upper())
+            self._add_row(f"    {self.ctx.nicknames.named(call)}: tap here for the station card and nickname",
+                          self.ctx.colors["dim"], call)
+            self.list.item(self.list.count() - 1).setData(Qt.UserRole + 1, "card")
+
+    def _looked_up(self, call: str, station, problem: str) -> None:
+        """Say who the selected station is, once, as a line in the list."""
+        if call != self.selected.upper() or call in self._told or problem:
+            return
+        self._told.add(call)
+        text = station.summary() if station is not None else "not in the HamQTH callbook"
+        self._add_row(f"    {self.ctx.nicknames.named(call)}: {text}", self.ctx.colors["dim"], call)
+        self.list.item(self.list.count() - 1).setData(Qt.UserRole + 1, "card")
 
     def _ready(self) -> bool:
         self._identity()
@@ -256,9 +288,58 @@ class Js8Panel(QWidget):
         if dlg.reply_to:
             self.select(dlg.reply_to)
             self.tx_edit.setFocus()
+        if dlg.action and dlg.action[0] == "email":
+            self.send_email(*dlg.action[1:])
+        elif dlg.action:
+            self.get_mail(dlg.action[1])
+
+    # ---- e-mail through a gateway station (SETUP > GATEWAY at the other end) ---------------
+    def send_email(self, gateway: str, address: str, text: str) -> bool:
+        """Ask a gateway station to send an e-mail: an ordinary JS8 MSG that begins EMAIL."""
+        if not self._ready():
+            return False
+        try:
+            payload = self.ctx.protect_text(text)
+        except secure.SecureError as e:
+            self.ctx.error(str(e))
+            return False
+        return self._enqueue(f"{gateway} MSG EMAIL {address} {payload}")
+
+    def get_mail(self, gateway: str) -> bool:
+        """Ask a gateway what it holds for this station, then fetch each message it names."""
+        if not self._ready():
+            return False
+        self._collect = (gateway, timesync.now() + COLLECT_S)
+        return self._enqueue(f"{gateway} QUERY MSGS")
+
+    def _collecting(self, msg, entry) -> None:
+        """GET MAIL in progress: the gateway's YES names a message, which is asked for; a message
+        that arrives is followed by asking for the next; its NO ends it."""
+        if not self._collect:
+            return
+        gateway, until = self._collect
+        if timesync.now() > until:
+            self._collect = None
+            return
+        if msg.sender != gateway or msg.to != self.station.mycall:
+            return
+        text = ""
+        number = re.match(r"MSG ID (\d+)", msg.body) if msg.cmd == " YES" else None
+        if number:
+            text = f"{gateway} QUERY MSG {number.group(1)}"
+        elif msg.cmd == " NO":
+            self._collect = None
+            self.ctx.info(f"No more mail is waiting at {gateway}.")
+        elif entry is not None:
+            text = f"{gateway} QUERY MSGS"
+        if text and self.queue:
+            self._next_text = text                       # after the acknowledgement that is going out
+        elif text:
+            self._enqueue(text)
 
     def halt(self) -> None:
         self._after_sent = None
+        self._collect, self._next_text = None, ""
         self.queue.clear()
         self._queue_total = 0
         self.page.stop_tx()
@@ -349,9 +430,11 @@ class Js8Panel(QWidget):
             sender = frame.compound or (frame.directed[0] if frame.directed else "")
             if sender and sender != "<....>":
                 self._row_sender[key] = sender
+            # the operator's nickname follows a frame that names its sender (it is not part of it)
+            who = self.ctx.nicknames.tag(sender) if sender and sender != "<....>" else ""
             sender = self._row_sender.get(key, "")
             dim = frame.is_heartbeat and not frame.is_alt
-            self._add_row(f"{stamp} {d.snr:+03d} {d.freq:4.0f} {mode.letter}  {frame.message}",
+            self._add_row(f"{stamp} {d.snr:+03d} {d.freq:4.0f} {mode.letter}  {frame.message}{who}",
                           c["dim"] if dim else (c["accent"] if frame.is_alt else None), sender)
             if msg is None:
                 continue
@@ -364,19 +447,28 @@ class Js8Panel(QWidget):
             mine = ("@ALLCALL", *self.station.groups)
             if msg.to == self.station.mycall or (msg.frames > 1 and msg.is_for(self.station.mycall, mine)):
                 note = "" if msg.checksum_ok is not False else "  (CHECKSUM FAILED)"
-                self._add_row(f" >> {msg.text}{note}", c["ok"], msg.sender, bold=True)
+                self._add_row(f" >> {msg.text}{note}{self.ctx.nicknames.tag(msg.sender)}", c["ok"], msg.sender,
+                              bold=True)
             self._check_protected(msg)
             entry = self.station.receive(msg)
-            if entry:                            # a MSG for this station or its group: kept whatever else happens
+            asked = None
+            if entry and not entry.to.startswith("@"):   # "MSG EMAIL address text": for the mail gateway?
+                asked = self.ctx.gateway.js8_message(entry.sender, entry.text)
+            if asked:
+                self.station.inbox.set_type(entry.id, box.READ)      # the gateway's business, not unread mail
+                self._add_row(f" >> {asked}", c["ok"], entry.sender, bold=True)
+            elif entry:                          # a MSG for this station or its group: kept whatever else happens
                 via = f" via {entry.path.split('>')[0]}" if entry.path else ""
                 group = f" to {entry.to}" if entry.to.startswith("@") else ""
-                self._add_row(f" >> INBOX: message from {entry.sender}{group}{via}", c["ok"], entry.sender, bold=True)
-                self.ctx.info(f"JS8 message from {entry.sender}{group} is in the INBOX.")
+                who = self.ctx.nicknames.named(entry.sender)
+                self._add_row(f" >> INBOX: message from {who}{group}{via}", c["ok"], entry.sender, bold=True)
+                self.ctx.info(f"JS8 message from {who}{group} is in the INBOX.")
                 self._show_inbox_count()
             if self.auto_btn.isChecked() and not self.queue:
                 reply = self.station.reply_for(msg, when)
                 if reply and self._enqueue(reply):
                     self._after_sent = self.station.after_sent
+            self._collecting(msg, entry)
 
     def _check_protected(self, msg) -> None:
         """Show decrypted or verified text for protected traffic."""
@@ -411,6 +503,7 @@ class InboxDialog(QDialog):
         self.setWindowModality(Qt.WindowModal)
         self.panel, self.inbox = panel, panel.station.inbox
         self.reply_to = ""
+        self.action = None                       # ("email", gateway, address, text) or ("get", gateway)
         ctx = panel.ctx
         self.list = QListWidget()
         self.list.setObjectName("decodes")
@@ -440,6 +533,8 @@ class InboxDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(6)
         row.addWidget(button("REPLY", "primary", on_click=self._reply))
+        row.addWidget(button("E-MAIL", on_click=self._email))
+        row.addWidget(button("GET MAIL", on_click=self._get_mail))
         row.addWidget(button("DELETE", "danger", on_click=self._delete))
         row.addWidget(button("CLOSE", on_click=self.accept))
         lay = QVBoxLayout(self)
@@ -470,7 +565,8 @@ class InboxDialog(QDialog):
             if e.type in (box.UNREAD, box.READ):
                 via = f"  (via {e.path})" if e.path else ""
                 group = f" TO {e.to}" if e.to.startswith("@") else ""
-                text = f"{'NEW  ' if e.type == box.UNREAD else ''}{stamp}  FROM {e.sender}{group}{via}\n{e.text}"
+                who = self.panel.ctx.nicknames.named(e.sender)
+                text = f"{'NEW  ' if e.type == box.UNREAD else ''}{stamp}  FROM {who}{group}{via}\n{e.text}"
                 color = c["ok"] if e.type == box.UNREAD else None
             else:
                 state = "HOLDING" if e.type == box.STORE else "DELIVERED"
@@ -499,6 +595,54 @@ class InboxDialog(QDialog):
             return
         self.reply_to = e.sender
         self.accept()
+
+    # ---- e-mail through a gateway station ------------------------------------------------------
+    EMAIL_NOTE = ("Sent as a JS8 message to a station that runs the Hertzmes mail gateway, which passes "
+                  "it on as e-mail. JS8 is slow and carries capitals only: keep it to a line or two. "
+                  "GET MAIL collects the answer.")
+
+    def _gateway(self, text: str) -> str:
+        """The gateway's callsign as typed (or the nickname given to it), remembered for next time."""
+        ctx = self.panel.ctx
+        call = ctx.nicknames.resolve(text.strip()).upper()
+        if not call or not any(ch.isdigit() for ch in call) or call == self.panel.station.mycall:
+            ctx.error("Enter the callsign of the gateway station (not your own: in the field, use "
+                      "your callsign with /P).")
+            return ""
+        ctx.settings.set("js8_gateway", call)
+        return call
+
+    def _email(self) -> None:
+        ctx = self.panel.ctx
+        gateway = ctx.settings.get("js8_gateway") or self.panel.selected
+        v = {"gw": gateway, "to": "", "text": ""}
+        while True:
+            v = FormDialog.ask(self, "E-MAIL BY JS8", [("gw", "GATEWAY STATION", v["gw"], False),
+                                                       ("to", "TO (E-MAIL ADDRESS)", v["to"], False),
+                                                       ("text", "MESSAGE", v["text"], False)],
+                               "SEND", self.EMAIL_NOTE)
+            if v is None:
+                return
+            address, text = v["to"].strip(), " ".join(v["text"].split())
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address) or not text:
+                ctx.error("An e-mail needs an address and some text.")
+                continue
+            gateway = self._gateway(v["gw"])
+            if gateway:
+                self.action = ("email", gateway, address, text)
+                self.accept()
+                return
+
+    def _get_mail(self) -> None:
+        ctx = self.panel.ctx
+        v = FormDialog.ask(self, "GET MAIL", [("gw", "GATEWAY STATION",
+                                               ctx.settings.get("js8_gateway") or self.panel.selected, False)],
+                           "ASK", "Asks the gateway what it is holding for you and fetches each message, "
+                           "one after another. They arrive in this inbox.")
+        gateway = self._gateway(v["gw"]) if v else ""
+        if gateway:
+            self.action = ("get", gateway)
+            self.accept()
 
     def _delete(self) -> None:
         e = self._entry()

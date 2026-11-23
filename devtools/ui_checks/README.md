@@ -34,5 +34,53 @@ data folder, never your real Hertzmes settings.
   windows, a contact logged in WSJT-X, and a stand-in PSK Reporter on 127.0.0.1 (never
   the real site); about fifteen seconds.
 
+- `15_split.py` puts the simulated radio in split: the transmit frequency in the status
+  strip, SPLIT OFF on the RIG page, the message when a digital transmission starts in
+  split; about ten seconds.
+
+- `16_hamqth.py` drives the HamQTH account, LOOK UP, the self-filling check-and-save
+  window, the upload after SAVE, a corrected contact, and tapping stations on the FT8, JS8
+  and GRID screens, all against the stand-in in `tests/hamqth_server.py` on 127.0.0.1
+  (never hamqth.com); about fifteen seconds.
+
+- `17_lotw.py` drives the LoTW account, the user list, confirmations (by the button and
+  by the daily check), the QSL mark, the confirmed award counts and "uses LoTW" on three
+  screens, against the stand-in in `tests/lotw_server.py` on 127.0.0.1 (never
+  lotw.arrl.org); about fifteen seconds.
+
+- `18_nicknames.py` drives nicknames: the NICKNAMES window on the LOG page, a nickname
+  given from a station card with no callbook account, and nicknames shown or typed on the
+  LOG, FT8, JS8, GRID and MSG screens. It talks to no server; about fifteen seconds.
+
+- `19_gateway.py` drives the mail gateway: SETUP > GATEWAY, a message sent from the MSG
+  page through the gateway in the same program and its answer collected again, and e-mail
+  by JS8 at both ends (the INBOX window's E-MAIL and GET MAIL). The mail account is the
+  pair of stand-ins in `tests/mail_server.py` on 127.0.0.1 (never a real provider), and
+  the gateway listens on a spare port; about fifteen seconds.
+
+- `20_satellite_radio.py` drives satellite radio work on the SAT page: the transponder
+  window, Doppler to the simulated radio (receive and transmit), dial prompts and the pass
+  plan for a radio tuned by hand, LISTEN / TALK and the RIG page's VOICE, and the SETUP
+  form for a radio with no CAT. The keying line and the sound devices are stand-ins, and
+  the page's clock is moved into a pass; about half a minute.
+
+- `21_sdr_receiver.py` drives the SDR receiver: SETUP > SDR and its TEST, a TH-9800 preset
+  that receives through the SDR (its bands on the RIG page, VOICE, the DIGI page's
+  waterfall), a satellite pass where the SDR follows the downlink, and what is said when
+  rtl_tcp is not there. rtl_tcp is the stand-in in `tests/rtl_server.py` on a spare port
+  of 127.0.0.1 (never the real port 1234); about forty seconds.
+
+- `22_scan.py` drives the SCAN page with an SDR receiver as the only radio: the live wide
+  waterfall, the signals found and their names, choosing one and listening, the listening
+  modes, a band sweep, going from a sweep to the exact frequency, and the refusals to
+  transmit. The HackRF is the stand-in program `tests/fake_hackrf.py` (the receiver's
+  `_make` and the page's `_program` are pointed at it before anything runs); under a minute.
+
+A modal window that nobody answers hangs a check for ever: give each run a time limit and
+stop only that check's own process.
+
+A check that fills in an account must have the stand-in's address stored in the settings
+before it presses any button: `16` once sent a made-up login to the real hamqth.com.
+
 No screen check touches a real radio. Checks of a connected radio are done by hand with
 `devtools/cat_check.py` (never keys).

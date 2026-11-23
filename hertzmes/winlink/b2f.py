@@ -202,6 +202,26 @@ class _Reader:
             if time.monotonic() - started < 0.005:
                 time.sleep(0.005)            # a transport that polls instead of waiting
 
+    def arrives_within(self, seconds: float) -> bool:
+        """True as soon as something is waiting to be read; False if nothing came in that time."""
+        end = time.monotonic() + seconds
+        while self._pos >= len(self._buf):
+            left = end - time.monotonic()
+            if left <= 0:
+                return False
+            if self._aborted():
+                raise LinkLost("session aborted")
+            started = time.monotonic()
+            try:
+                data = self._t.read_some(min(left, 0.25))
+            except Exception as e:
+                raise LinkLost(f"connection lost: {e}") from e
+            if data:
+                self._buf += data
+            elif time.monotonic() - started < 0.005:
+                time.sleep(0.005)            # a transport that polls instead of waiting
+        return True
+
     def byte(self) -> int:
         while self._pos >= len(self._buf):
             self._fill()
@@ -270,6 +290,7 @@ class Session:
                  on_received: Callable[[Message], None] | None = None,
                  on_sent: Callable[[str, bool], None] | None = None,
                  master: bool = False,
+                 collect_all: bool = False,
                  motd: Iterable[str] = (),
                  timeout: float = 120.0):
         """
@@ -281,12 +302,17 @@ class Session:
         on_received  called with each message as soon as it has arrived; an
                      exception aborts the session so the remote keeps the message.
         on_sent      called as (mid, already_had) once the remote has confirmed.
+        collect_all  for a master that is a gateway to somewhere else, as a CMS is: it
+                     names no stations it collects for, so the caller hands over all its
+                     mail, and `outbound` is offered as given (the owner has already
+                     chosen what this caller may have).
         timeout      seconds of silence after which the link is given up.
         """
         self.mycall = mycall.upper()
         self.target = target.upper()
         self.grid = grid
         self.master = master
+        self.collect_all = collect_all
         self.result = SessionResult()
         self.remote_fw: list[str] = []      # stations the remote collects mail for
         self._t = transport
@@ -307,6 +333,9 @@ class Session:
         self._quit_sent = False
         self._quit_received = False
         self._started = False
+        self._login_answered = False                  # a ;PR: answer went out...
+        self._heard_since = False                     # ...and the remote has said something since
+        self._starred = ""                            # the last '***' line of the remote's greeting
 
     def abort(self) -> None:
         """Stop the session from another thread; run() returns with an error."""
@@ -331,6 +360,7 @@ class Session:
 
     def _next_line(self, remote_errors: bool = True) -> str:
         line = _clean(self._rd.until(0x0D, 4096))
+        self._heard_since = True
         self._event("rx", line)
         if remote_errors:
             err = _remote_error(line)
@@ -355,7 +385,15 @@ class Session:
             self.result.completed = True
             self._event("status", "session complete")
         except LinkLost as e:
-            self._fail(str(e))
+            text = str(e)
+            if self._starred and not self.result.remote_sid and not self._abort:
+                # hung up before the session began, after a '***' line: those were its reasons
+                text = self._starred
+            elif self._login_answered and not self._heard_since and not self._abort:
+                # the usual reason for a server going silent at exactly this point
+                text += (". The server ended the connection straight after the login was answered, "
+                         "without a word: that usually means it did not accept the password")
+            self._fail(text)
         except _Told as e:
             self._fail(str(e))
         except Exception as e:
@@ -388,6 +426,13 @@ class Session:
             raise WinlinkError("no SID in handshake")
         if not self.master:
             self._send_handshake(challenge)
+            # A server that refuses the login says so and hangs up at once. Over the internet,
+            # anything sent after that makes the network discard its words before they are read
+            # (Windows reports only "connection reset"), so the refusal is waited for first.
+            grace = float(getattr(self._t, "login_grace", 0) or 0)
+            if challenge and grace and self._rd.arrives_within(grace) \
+                    and self._rd.peek_line_start() == ord("*"):
+                self._next_line()            # raises with what the server said
         elif self._challenge:
             expect = secure_login_response(self._challenge, self._password)
             if self._response != expect:
@@ -405,6 +450,7 @@ class Session:
             # (From a station that called us they are errors; the reference
             # ignores those too and then waits for the link to drop.)
             line = self._next_line(remote_errors=self.master)
+            self._starred = _remote_error(line) or self._starred
             if line.startswith("[") and line.endswith("]"):
                 sid = parse_sid(line)
                 if "B2" not in sid:
@@ -423,12 +469,14 @@ class Session:
         if challenge and not self._password:
             raise WinlinkError("the remote station asks for a password (secure login) "
                                "and none is set")
-        self._send_line(f";FW: {self.mycall}")
+        if not self.collect_all:
+            self._send_line(f";FW: {self.mycall}")
         self._send_line(f"[Hertzmes-{__version__.replace('-', '.')}-{LOCAL_SID}]")
         if self._challenge:
             self._send_line(f";PQ: {self._challenge}")
         if challenge:
             self._send_line(f";PR: {secure_login_response(challenge, self._password)}")
+            self._login_answered, self._heard_since = True, False
         self._send_line(f"; {self.target} DE {self.mycall} ({self.grid})"
                         + (">" if self.master else ""))
 
@@ -439,7 +487,8 @@ class Session:
             mid = m.mid
             # A station collecting for certain calls only gets mail addressed to
             # (and only to) one of them; a CMS names none and takes everything.
-            if self.remote_fw and not any(m.is_only_receiver(a) for a in self.remote_fw):
+            if self.remote_fw and not self.collect_all \
+                    and not any(m.is_only_receiver(a) for a in self.remote_fw):
                 continue
             try:
                 p = self._props.get(mid) or m.proposal()

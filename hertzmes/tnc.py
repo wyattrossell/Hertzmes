@@ -43,6 +43,7 @@ class _Tnc(Transport):
         self._fail = ""
         self._ptt = False
         self._pending = b""
+        self._mycall = ""
         self.peer = ""
 
     # ---- lifecycle -------------------------------------------------------------
@@ -156,6 +157,25 @@ class _Tnc(Transport):
                 raise TncError("cancelled" if cancel() else f"no answer from {target.upper()}")
             time.sleep(0.05)
 
+    # ---- answering ---------------------------------------------------------------------
+    def listen(self, mycall: str) -> None:
+        """Tell the modem to answer stations that call mycall. Then use wait_call()."""
+        self._connected.clear()
+        self._ended.clear()
+        self._fail = ""
+        self.peer = ""
+        self._start_listen(mycall.upper())
+        self.on_event(f"Listening for calls to {mycall.upper()} via {self.name}")
+
+    def wait_call(self, timeout: float) -> str:
+        """The callsign of a station that has just connected, or "" if none did within
+        timeout. Raises TncError if the modem program has gone away."""
+        if self._connected.wait(timeout):
+            return self.peer or "?"
+        if self._ended.is_set():
+            raise TncError(self._fail or f"{self.name} stopped")
+        return ""
+
     # ---- data stream --------------------------------------------------------------------
     def _recv(self, timeout: float) -> bytes:
         if self._data_sock is None:
@@ -190,12 +210,21 @@ class VaraTnc(_Tnc):
         self.bandwidth = bandwidth if bandwidth in VARA_BANDWIDTHS else ""
 
     def _start_call(self, mycall: str, target: str) -> None:
+        self._mycall = mycall
         self._send(f"MYCALL {mycall}")
         self._send("LISTEN OFF")
         self._send("COMPRESSION OFF")            # Winlink traffic is already compressed
         if self.bandwidth:
             self._send(f"BW{self.bandwidth}")
         self._send(f"CONNECT {mycall} {target}")
+
+    def _start_listen(self, mycall: str) -> None:
+        self._mycall = mycall
+        self._send(f"MYCALL {mycall}")
+        self._send("COMPRESSION OFF")
+        if self.bandwidth:
+            self._send(f"BW{self.bandwidth}")
+        self._send("LISTEN ON")
 
     def _handle(self, text: str) -> None:
         word = text.split()
@@ -204,7 +233,11 @@ class VaraTnc(_Tnc):
         elif text == "PTT OFF":
             self._set_ptt(False)
         elif word[0] == "CONNECTED":
-            self._link_up(word[2] if len(word) > 2 else "")
+            # "CONNECTED source destination [bandwidth]": the far end is whichever is not us
+            # (the destination when this station called, the source when it was called)
+            ends = word[1:3]
+            other = [c for c in ends if c.upper() != self._mycall]
+            self._link_up(other[-1] if other else (ends[-1] if ends else ""))
         elif word[0] == "DISCONNECTED":
             self._link_down("Disconnected")
         elif word[0] in ("WRONG", "MISSING"):
@@ -246,6 +279,15 @@ class ArdopTnc(_Tnc):
         self._send(f"ARQBW {self.bandwidth}MAX")
         self._send("LISTEN FALSE")
         self._send(f"ARQCALL {target} 10")
+
+    def _start_listen(self, mycall: str) -> None:
+        self._send("INITIALIZE")
+        self._send(f"MYCALL {mycall}")
+        if self.grid:
+            self._send(f"GRIDSQUARE {self.grid}")
+        self._send("PROTOCOLMODE ARQ")
+        self._send(f"ARQBW {self.bandwidth}MAX")
+        self._send("LISTEN TRUE")
 
     def _handle(self, text: str) -> None:
         word = text.split()

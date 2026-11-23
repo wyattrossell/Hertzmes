@@ -18,6 +18,17 @@ from ..winlink.mailbox import INBOX, OUTBOX, SENT
 from .widgets import FormDialog, TouchCombo, button, confirm, field, label, touch_scroll
 
 LINKS = [("telnet", "INTERNET (TELNET)"), ("vara", "RADIO: VARA"), ("ardop", "RADIO: ARDOP")]
+DEFAULT_SERVER = f"{telnet.CMS_HOST}:{telnet.CMS_PORT}"
+TEST_SERVER = f"cms-z.winlink.org:{telnet.CMS_PORT}"
+# Seen from the real server on 2026-11-22: "*** Unknown client types are not allowed on production
+# servers -- use cms-z.winlink.org - Disconnecting". The main servers admit only programs that
+# Winlink's developers know; anything else is sent to their test server.
+UNKNOWN_CLIENT = "unknown client types"
+UNKNOWN_CLIENT_HELP = (
+    "Winlink's main server only admits programs its developers have registered, and Hertzmes is "
+    "not one yet. It names its test server for programs like this one: put " + TEST_SERVER +
+    " in the server box to try that. Mail on the main system needs Hertzmes to be accepted by "
+    "the Winlink development team first. Your own gateway needs nobody's leave: SETUP > GATEWAY.")
 FOLDER_NAMES = {INBOX: "INBOX", OUTBOX: "OUTBOX", SENT: "SENT"}
 
 
@@ -36,7 +47,7 @@ class ComposeDialog(QDialog):
         self.setWindowModality(Qt.WindowModal)
         self.ctx = ctx
         self.to = QLineEdit(to)
-        self.to.setPlaceholderText("Callsign or e-mail address; separate several with ;")
+        self.to.setPlaceholderText("Callsign, nickname or e-mail address; separate several with ;")
         self.subject = QLineEdit(subject)
         self.body = QPlainTextEdit(body)
         lay = QVBoxLayout(self)
@@ -112,9 +123,9 @@ class MsgPage(QWidget):
         self.link.select_data(ctx.settings.get("winlink_link") or "telnet")
         self.link.setFixedWidth(210)
         self.link.activated.connect(lambda _: self._link_changed())
-        self.target = QLineEdit(ctx.settings.get("winlink_target") or "")
-        self.target.setPlaceholderText("Gateway callsign")
-        self.target.setFixedWidth(170)
+        self.target = QLineEdit()                # server address or gateway callsign: see _show_box
+        self.target.setFixedWidth(190)
+        self.target.editingFinished.connect(self._box_edited)
         self.go_btn = button("SEND / RECEIVE", "primary", on_click=self.toggle_session)
         self.go_btn.setMinimumWidth(170)
         self.status = label("", "status")
@@ -141,6 +152,8 @@ class MsgPage(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self.show_folder(self.folder)
+        if not self.target.isModified():
+            self._show_box()
 
     def show_folder(self, folder: str, keep: str | None = None) -> None:
         self.folder = folder
@@ -153,7 +166,9 @@ class MsgPage(QWidget):
         entries = sorted(self.box.list(folder), key=lambda e: e.date.timestamp() if e.date else 0,
                          reverse=True)
         for e in entries:
-            who = ", ".join(e.to) if folder != INBOX else e.sender
+            nick = self.ctx.nicknames
+            who = ", ".join(nick.get(a) or a for a in e.to) if folder != INBOX \
+                else (nick.get(e.sender) or e.sender)
             when = e.date.strftime("%m-%d %H:%M") if e.date else ""
             clip = "  [files]" if e.attachments else ""
             item = QListWidgetItem(f"{'* ' if e.unread else ''}{who[:22]}  {when}\n"
@@ -186,7 +201,8 @@ class MsgPage(QWidget):
         msg = self._current()
         if msg is None:
             return
-        lines = [f"From:    {msg.sender}", f"To:      {', '.join(msg.to)}"]
+        named = self.ctx.nicknames.named
+        lines = [f"From:    {named(msg.sender)}", f"To:      {', '.join(named(a) for a in msg.to)}"]
         if msg.cc:
             lines.append(f"Cc:      {', '.join(msg.cc)}")
         if msg.date:
@@ -219,7 +235,9 @@ class MsgPage(QWidget):
             return
         dlg = ComposeDialog(self, self.ctx, to or "", subject or "", body or "")
         while dlg.exec() == QDialog.Accepted:
-            to_list = [a.strip() for a in dlg.to.text().replace(",", ";").split(";") if a.strip()]
+            # a nickname typed as an address becomes the callsign it stands for
+            to_list = [self.ctx.nicknames.resolve(a.strip())
+                       for a in dlg.to.text().replace(",", ";").split(";") if a.strip()]
             text = dlg.body.toPlainText().strip()
             if not to_list or not dlg.subject.text().strip() or not text:
                 self.ctx.error("A message needs an address, a subject and some text.")
@@ -268,9 +286,31 @@ class MsgPage(QWidget):
 
     # ---- session ----------------------------------------------------------------------
     def _link_changed(self) -> None:
-        link = self.link.currentData()
-        self.ctx.settings.set("winlink_link", link)
-        self.target.setEnabled(link != "telnet")
+        self.ctx.settings.set("winlink_link", self.link.currentData())
+        self._show_box()
+
+    def _show_box(self) -> None:
+        """The box beside the link: the server's address for the internet link, the gateway's
+        callsign for a radio link."""
+        s = self.ctx.settings
+        if self.link.currentData() == "telnet":
+            self.target.setText(s.get("winlink_host") or DEFAULT_SERVER)
+            self.target.setPlaceholderText("Server (host:port)")
+        else:
+            self.target.setText(s.get("winlink_target") or "")
+            self.target.setPlaceholderText("Gateway callsign")
+        self.target.setModified(False)
+
+    def _box_edited(self) -> None:
+        if not self.target.isModified():
+            return
+        text = self.target.text().strip()
+        if self.link.currentData() == "telnet":
+            self.ctx.settings.set("winlink_host", text or DEFAULT_SERVER)   # emptied: back to the usual one
+            self._show_box()
+        else:
+            self.ctx.settings.set("winlink_target", text.upper())
+            self.target.setModified(False)
 
     def toggle_session(self) -> None:
         if self._busy:
@@ -280,8 +320,9 @@ class MsgPage(QWidget):
             if t is not None:
                 threading.Thread(target=t.close, daemon=True).start()
             return
+        self._box_edited()                       # what was just typed in the box counts
         mycall, link = self._mycall(), self.link.currentData()
-        target = self.target.text().strip().upper()
+        target = "" if link == "telnet" else self.target.text().strip().upper()
         if not mycall:
             self.ctx.error("Set your callsign in SETUP > STATION first.")
             return
@@ -290,12 +331,14 @@ class MsgPage(QWidget):
             return
         if not self._password:
             v = FormDialog.ask(self, "WINLINK PASSWORD", [("pw", "PASSWORD", "", True)], "CONNECT",
-                               "Your Winlink account password. It is kept in memory until the "
-                               "program closes and is never saved to disk.")
+                               "Your Winlink account password or, when calling your own gateway, its "
+                               "station password. It is kept in memory until the program closes and "
+                               "is never saved to disk.")
             if not v or not v["pw"]:
                 return
             self._password = v["pw"]
-        self.ctx.settings.set("winlink_target", target)
+        if link != "telnet":
+            self.ctx.settings.set("winlink_target", target)
         self._busy, self._cancel, self._log = True, False, []
         self.go_btn.setText("CANCEL")
         self.go_btn.setProperty("kind", "danger")
@@ -366,16 +409,38 @@ class MsgPage(QWidget):
             self.status.setText(text[:60])
             (self.ctx.info if self._cancel else self.ctx.error)(text)
         else:
-            if result.login_failed:
-                self._password = ""              # ask again next time
+            # The password is kept only once a session has run to its end with it. After any
+            # other outcome it is asked for again: a mistyped one would otherwise be used, unseen,
+            # for every later attempt until the program was restarted.
+            if result.login_failed or not result.completed:
+                self._password = ""
             summary = f"Sent {len(result.sent) + len(result.rejected)}, " \
                       f"received {len(result.received)}."
             if result.errors and not self._cancel:
-                self.ctx.error(f"{summary} Problem: {result.errors[0]}")
+                why = result.errors[0]
+                if UNKNOWN_CLIENT in why.lower():
+                    self._log.append(UNKNOWN_CLIENT_HELP)
+                    why = UNKNOWN_CLIENT_HELP
+                self.ctx.error(f"{summary} Problem: {why}")
             else:
                 self.ctx.info("Cancelled." if self._cancel else summary)
             self.status.setText(summary)
         self.show_folder(INBOX if not isinstance(result, Exception) and result.received
                          else self.folder)
+        outcome = (f"Session failed: {result}" if isinstance(result, Exception)
+                   else "; ".join(result.errors) or "no errors")
+        self._keep_log(outcome)
         if self._log:
             self.view.setPlainText("SESSION LOG\n" + "\n".join(self._log[-200:]))
+
+    def _keep_log(self, outcome: str) -> None:
+        """Leave the last session where it can be read afterwards (`winlink/last_session.txt`).
+        The answer to the server's login challenge is left out: it is made from the password."""
+        lines = [time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()),
+                 f"link: {self.link.currentData()}"]
+        lines += ["> ;PR: (not kept)" if ln.startswith("> ;PR") else ln for ln in self._log]
+        lines.append("outcome: " + ("cancelled" if self._cancel else outcome))
+        try:
+            (self.box.root / "last_session.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            pass                                     # a diagnostic only: never worth an error

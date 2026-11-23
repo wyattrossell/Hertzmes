@@ -300,8 +300,10 @@ lines = table.splitlines()
 assert lines[0].split() == ["ALL", "160", "80", "60", "40", "30", "20", "17", "15", "12", "10", "6"]
 assert lines[1].split()[:3] == ["GRID", "SQUARES", "3"] and lines[2].split()[:3] == ["DXCC", "ENTITIES", "3"]
 assert lines[5].split()[:3] == ["CONTINENTS", "/6", "3"]
-assert "From 3 logged contacts" in everything and "Continents still needed: AF AS SA" in everything
-assert "does not know which contacts have been confirmed" in everything
+assert "Worked: from 3 logged contacts" in everything and "Continents still to work: AF AS SA" in everything
+assert lines[6].split()[:3] == ["US", "STATES", "/50"]
+# no LoTW login here and nothing confirmed: one table, and a pointer to where confirmations are set up
+assert "CONFIRMED BY LoTW" not in everything and "LOG > ACCOUNTS > LoTW sets that up" in everything
 gp.refresh()
 assert gp.counts.text() == "9 stn  7 sq  4 new"
 

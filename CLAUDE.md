@@ -108,7 +108,8 @@ satellite trackers and rotor controllers. Python + PySide6 (QtWidgets), package
 ## State of the work (2026-11-21, evening, on the new laptop)
 
 Built and tested against simulators or stand-ins: rig control and presets, logbook
-(popup, ADIF export, uploads to QRZ / Club Log / eQSL / Wavelog / LoTW), station clock
+(popup, ADIF export, HamQTH lookups, uploads to HamQTH / QRZ / Club Log / eQSL / Wavelog /
+LoTW), station clock
 (internet, GPS, decoded signals, manual), SAT, ROTOR, SECURE, on-screen keyboard, PSK31,
 RTTY, FT8, FT4, JS8 (with inbox, relay, stored mail, heartbeat acks, groups, group mail,
 QUERY CALL), SSTV, Winlink mail (telnet, VARA, ARDOP), PROP (MINIMUF 3.5 port, short and
@@ -117,15 +118,16 @@ long path, NOAA numbers, map), GRID (grid tracker, WSJT-X feed).
 Checked on real hardware: the QMX (CAT, PTT into a dummy load, receive audio) and the
 Xiegu X6100 (next section).
 
-Never tried against the real thing: SSTV on the air, the five logbook uploads (QRZ and
-Club Log request formats were written from memory because their docs could not be
-fetched), JS8 relay / stored mail / groups / QUERY CALL against JS8Call itself, Winlink
+Never tried against the real thing: SSTV on the air, HamQTH with a real account, the
+other five logbook uploads (QRZ and Club Log request formats were written from memory
+because their docs could not be fetched), JS8 relay / stored mail / groups / QUERY CALL against JS8Call itself, Winlink
 against a real gateway, VARA / ARDOP against the real modems.
 
 Still open:
-- QMX S-meter scale (`SM;` gives `SM020;` on a dummy load, scale unknown) and split
-  handling (only a warning is shown). Both need the QMX, which was not connected on
-  2026-11-21.
+- QMX S-meter scale. `SM;` answers (`SM024;` to `SM027;` on a dummy load on 20 m,
+  firmware 1_04_010) but `SM0;`, which the driver sends, is refused with `?;`, so the
+  meter is off for this radio. Do not switch it to `SM;` until the scale is known: that
+  needs an antenna and the user reading the radio's own meter on a few signals.
 - X6100: its S-meter scale, a real decode of its receive audio, and the SWR its screen
   shows into the dummy load (below). Tone transmission works.
 - `OpenRotator.ino` still has not arrived (see Open Rotator).
@@ -142,6 +144,385 @@ Done on 2026-11-21 (evening), all with tests and a screen check:
   `Inbox.cpp`, fetched again that day from raw.githubusercontent.com/js8call/js8call
   (not kept). Faithful to it even where it is noisy: every member of a group answers a
   group question, including NO to a group QUERY MSGS. Check `12`.
+
+## HamQTH (built 2026-11-22, from the API guide the user pasted)
+
+The user asked for: callsign lookup; a lookup when a heard station is tapped; the log
+window filled in; the contact uploaded to HamQTH once confirmed. They pasted HamQTH's
+API v2 guide (hamqth.com/developers.php); `hertzmes/hamqth.py` is written from it.
+- `hamqth.Client`: `POST /login` (token for an hour, renewed a minute early and on a
+  401), `GET /callbook/{call}`, `POST` / `PUT /log/qso`. A refused password is remembered
+  per account (`client_for`) and NOT sent again; a 429 lock-out is honoured for its
+  `Retry-After`. Password only in the login body.
+- It is the first entry of `logsync.SERVICES` (short mark `HQ`), so uploads follow the
+  existing rules (after the confirm popup, AUTO or the UPLOAD button). In the ACCOUNTS
+  window its three switches are offered as ON until it has been saved once (my choice:
+  it is what the user asked for). The third, LOOK UP CALLSIGNS, exists only for HamQTH
+  (`log_services["hamqth"]["lookup"]`).
+- `hertzmes/ui/callbook.py`: `Ctx.callbook` asks in the background, remembers answers
+  (found: a day; not found: an hour), and `StationCard` shows the entry with the credit
+  HamQTH asks for ("Data provided by HamQTH.com"). Lookups happen only on a tap, on
+  opening the log window for a NEW contact, or on LOOK UP: never for every station heard
+  (each lookup tells HamQTH who was looked up).
+- `Qso.extra` (JSON column `extra`, keys in `logbook.EXTRA`): qth, country, state, cnty,
+  dxcc, cqz, ituz, cont, iota, qsl_via. Exported in ADIF, sent with uploads. The log
+  window shows QTH and COUNTRY; the rest rides along. Fill-in never overwrites what was
+  typed or heard (`QsoDialog._put`).
+- A corrected contact is sent as a PUT if HamQTH had accepted the old one
+  (`logsync.hamqth_replaces`, in memory only: after a restart it is a POST).
+- The card shows the postal address if the station shows one, not its e-mail.
+- Tests `tests/test_hamqth.py` with the stand-in `tests/hamqth_server.py`; check `16`.
+- NEVER RUN AGAINST hamqth.com WITH A REAL ACCOUNT. One request did reach the real site
+  by mistake while I was writing check 16: the ACCOUNTS window's TEST button ignored the
+  stand-in address, so one login for the made-up callsign N0ABC with the password
+  "wrong" went to hamqth.com and was refused (401, as the guide says). The user was
+  told. TEST now uses the stored address too. Lesson: a check that fills in an account
+  must have the stand-in address stored BEFORE any button is pressed.
+- Found on the way and fixed: the ACCOUNTS window opened with an empty form until
+  another service was tapped.
+
+## Real accounts (the user began testing with their own logins, 2026-11-22)
+
+The user types logins into LOG > ACCOUNTS themselves; I never see or ask for them. Saved
+that day: HamQTH, QRZ, eQSL. The real log was empty, so nothing had been uploaded.
+- QRZ: the user pasted QRZ's Logbook API guide; the request format in `logsync.py` matches
+  it (POST `KEY`, `ACTION`, `ADIF`; reply `RESULT`, `REASON`, `LOGID`; an identifiable
+  User-Agent is required, `Hertzmes/x.y.z` fits). The guide marks INSERT, STATUS, FETCH and
+  DELETE "subscription required".
+- The user's key got HTTP 403 on TEST. One request of mine with the guide's SAMPLE key
+  got HTTP 401 and `STATUS=AUTH&RESULT=AUTH&REASON=invalid api key`, so the request and
+  User-Agent are accepted and the 403 is about that key (most likely no subscription;
+  not confirmed). `_qrz_call` threw the body away on any status but 200: it now reads
+  QRZ's reason whatever the status. The 403's own text has not been seen yet.
+- Still to build if wanted: QRZ FETCH (`OPTION=STATUS:CONFIRMED`, paged with
+  `MAX:250,AFTERLOGID:n`) for confirmations, like LoTW's.
+- The 403 was the subscription: the user was told by QRZ that the API needs a paid one.
+  They asked for a way round it; I declined to imitate a browser on QRZ's site and offered
+  an "EXPORT FOR QRZ" button (only the contacts QRZ has not had, then marked sent) for
+  QRZ's free ADIF import. Not built: the user has not said yes.
+- The user then reported HamQTH, eQSL and LoTW "all done with connections being
+  successful" (their words; which LoTW functions they tried was not said, and TQSL is
+  still not installed here).
+- Other logbooks offered and not chosen yet: HRDLog.net upload, QRZ and eQSL
+  confirmations, Club Log matches, QRZ callbook, POTA / SOTA files.
+
+## Winlink over telnet: the main server turns Hertzmes away (found 2026-11-22)
+
+THE CAUSE, from `last_session.txt` after the user's second attempt: after the program's
+handshake (`;FW:`, `[Hertzmes-0.1.0-B2FHM$]`, `;PR:`, `; WL2K DE ...`) the server said
+`*** Unknown client types are not allowed on production servers -- use cms-z.winlink.org -
+Disconnecting (<the user's public address>)`. So `cms.winlink.org` admits only client
+programs Winlink's developers know, by the name in the SID line.
+- Do NOT put another program's name in the SID line to get in. That is passing Hertzmes
+  off as someone else's program on a system run by volunteers; the user was told no.
+- The way in is for the user, as the author, to ask the Winlink development team to
+  accept Hertzmes. Two web searches found no public page describing how; I offered to
+  draft the request.
+- `cms-z.winlink.org:8772` (the test server the message names) answers `Callsign :` from
+  here; 8773 (TLS) does not. Whether a normal account's password works there, and whether
+  mail sent there is delivered anywhere, is NOT known.
+- The box beside the link on the MSG page is now the server address for the internet
+  link (setting `winlink_host`; emptied = the usual server) and the gateway callsign for
+  a radio link. A session the server turns away for this reason explains itself
+  (`UNKNOWN_CLIENT_HELP` in `ui/pages_msg.py`). Check `05` has the server's exact words.
+
+Earlier that day, before the cause was known (the user had said only that it "seems to
+not be connecting"):
+- Ruled out: the network and the login prompts. From this laptop `cms.winlink.org:8772`
+  (and 8773 with TLS) answers `\rCallsign :\r`; through `telnet.connect_cms` with the
+  station callsign it then sent `[WL2K-5.0-B2FWIHJM$]`, `;PQ: <8 digits>`, `CMS>`. I
+  stopped there: no password was used, nothing was answered. The message waiting in the
+  real outbox is well formed (To: an SMTP address).
+- Not seen: anything after the program's own handshake (`;FW:`, SID, `;PR:`, `; WL2K DE`),
+  so a refused password, a refused client name or a refused proposal are all still possible.
+- `winlink\last_session.txt` in the data folder now keeps the last session (the `;PR:`
+  answer left out). READ IT FIRST after the user's next attempt.
+- Changed on the way: (1) after answering `;PQ:` on a `SocketTransport` the session waits
+  `login_grace` (1.5 s) for a `***` refusal before offering mail, because on Windows a
+  reset throws away words not yet read; (2) a connection that ends after the login answer
+  with nothing said gets the hint "usually means it did not accept the password";
+  (3) `MsgPage` forgets the password after any session that did not complete (it used to
+  keep a mistyped one until the program closed). Check `05` had been failing on this
+  laptop on exactly that reset race against its own stand-in.
+
+## Mail gateway (built 2026-11-22, the user's answer to the Winlink refusal)
+
+The user asked whether "our own radio system" could connect radio and e-mail, then said:
+"I dont know what to do. Make the decision that makes email possible today." My decision:
+Hertzmes is its own gateway. `hertzmes/gateway.py` (`Gateway`, no Qt), `Ctx.gateway`,
+started by `Ctx.apply_gateway()` from `app.main` (NOT by `Ctx()`), SETUP > GATEWAY
+(`GatewayTab` in `ui/pages_setup.py`). README "Mail gateway" describes it for the user.
+- Mail side: the user's OWN mail account, typed in by them (SMTP out, IMAP in; password in
+  `secrets.json` as `gateway_mail_password`). Port 465 / 993 = TLS from the start, any
+  other port STARTTLS; a password is never sent unencrypted except to 127.0.0.1 (the
+  stand-ins). The inbox is opened read-only and followed by UID from the first look on
+  (`state.json` in `gateway\`): older mail is never read. The EHLO name is fixed to
+  `[127.0.0.1]` and the Message-ID domain is the account's, so the computer's name does
+  not leave.
+- Who gets in: `gateway_stations` (base callsigns; /P and -SSID count as the same) plus
+  the station password (`gateway_password` secret), checked with the B2F `;PQ` / `;PR`
+  challenge. A station may only hand over mail written under its own callsign.
+- What goes on the air (`Gateway.why_not`): mail from `gateway_senders` at any time;
+  otherwise only an ANSWER (In-Reply-To / References naming one of the gateway's own
+  Message-IDs, kept in `sent_ids`, or the same subject behind "Re:", kept in
+  `sent_subjects`, because some providers renumber outgoing mail) from an address a
+  station wrote to. That is so the
+  account can be the user's ordinary one without their other mail going on the air.
+  `routes` in the state file decides which station a reply is for; otherwise the first
+  station listed. Not automatic replies, not mail the
+  provider marked dmarc / spf fail. Quoted reply text is cut, 6,000 characters at most,
+  attachments named but not carried.
+- Three links: (1) TCP on `gateway_port` (8772) asking `Callsign :` / `Password :` like
+  a CMS, so the MSG page's INTERNET link works unchanged with the gateway's address in
+  the server box; `gateway_net` is `local` by default (this computer only), `lan`, or
+  `off`. (2) VARA / ARDOP: `tnc._Tnc.listen()` / `wait_call()` are new; the modem answers
+  as `<callsign>-10` (`gateway_modem_call` overrides). (3) JS8: a `MSG` that begins
+  `EMAIL address text` from a listed station (`Gateway.js8_message`, called from
+  `Js8Panel._on_decoded`); replies are stored in the JS8 inbox as STORE entries
+  (160 characters) for stations whose last way in was JS8, and the whole message is
+  also held for a B2F link. Field side: INBOX window > E-MAIL and GET MAIL (GET MAIL
+  follows YES MSG ID n / the message / NO by itself for up to 30 minutes).
+- `b2f.Session(collect_all=True)`: a master that sends no `;FW:` (so the caller hands
+  over everything, as to a CMS) and offers its `outbound` unfiltered. Also new in the
+  client: a `***` line followed by a hang-up before any SID is reported as the reason.
+- My choices, told to the user: local-only network link by default; a password is
+  compulsory; a refused mail login is not retried until the account changes or TEST
+  ACCOUNT is pressed; every outgoing e-mail gets a footer saying it came by radio and
+  that replies are public; undeliverable mail comes back as a note; the JS8 E-MAIL and
+  GET MAIL buttons live in the INBOX window because the JS8 side column has no room.
+- Same callsign at both ends (the user's case, KN4VFF): fine over TCP; JS8 needs the
+  field station to use `/P`; the modem link calls `KN4VFF-10`.
+- Tests `tests/test_gateway.py` with `tests/mail_server.py` (hand-written SMTP and IMAP
+  stand-ins: Python 3.14 has no smtpd); check `19`. 368 tests passed that day.
+- NEVER TRIED WITH A REAL MAIL ACCOUNT, a real VARA / ARDOP, or a radio. The user's own
+  first trial is the same-computer one: gateway on, MSG page server box `127.0.0.1:8772`.
+  Gmail needs an app password (2-step verification on); the user types it, I never see it.
+- Whether the QMX can transmit VARA / ARDOP (multi-tone) is not known; JS8 works on both
+  radios.
+
+Found on the way and NOT fixed (tell the user, fix when asked): with empty settings the
+main window cannot shrink to 853x533. `minimumSizeHint` is 1153x544 because of three
+older things: the RADIOS tab of SETUP is 816 wide, the PROP page's "No solar numbers yet"
+label has no word wrap (737 wide; only shown before the first solar numbers), and the
+SSTV panel makes the DIGI page 11 px too tall. The screen checks ask for 853x533 but
+compare with `win.width()`, so they did not notice. The new GATEWAY tab is 484 wide.
+
+## Satellite radio work (built 2026-11-22, late)
+
+The user: "Lets shift from email to Satelite radio": track with the custom rotator, listen
+and decode, repeater satellites with an offset, Doppler shift, NOAA weather satellites, and
+"communicate with others". Hardware they named: a Digirig, with cables for an FT-891 and
+for a Baofeng; "another radio" will be connected through it (which one was not said).
+- NOAA APT IS GONE. NOAA-18 was decommissioned 6 June 2025, NOAA-19 on 13 August 2025 and
+  NOAA-15 on 19 August 2025 (NOAA's own notices, found by web search that night). No APT
+  decoder was built. Meteor-M N2-3 / N2-4 send LRPT on 137.9 MHz: digital, about 120 kHz
+  wide, needs an SDR (RTL-SDR), not a Digirig. Offered to the user, not built.
+- None of the user's CAT radios covers a satellite band: QMX, X6100 and FT-891 are HF
+  (the last two with 6 m). Only the Baofeng reaches 2 m / 70 cm, it is FM only, has no CAT
+  and is half duplex. So: FM satellites, tuned by hand. An HF radio can hear AO-7's
+  mode A downlink (29.4-29.5 MHz) and nothing else.
+- `sat.Transponder` / `sat.TRANSPONDERS`: AMSAT's FM and linear frequency summaries as
+  fetched that night (pages dated 15 Nov and 31 Oct 2026) through the web-fetch agent.
+  The two extra ISS entries (SSTV 145.800, packet 145.825) are from memory. Names are
+  matched as whole words (the old table matched "ISS" inside "SWISSCUBE").
+  `sat.tuning()` (receive up, transmit down while approaching), `sat.hand_tuning()`,
+  `sat.dial_plan()`. Settings `sat_step` (5000) and `sat_radio` (satellite -> label).
+- Radio type `manual` ("No CAT: audio + PTT line"): `rig.other.ManualRig`, `Rig.cat`.
+  The port is only a keying line (a Digirig keys with RTS). Its frequency is a note.
+- `Rig.set_tx_freq` / `Rig.tx_tune` / `RigManager.set_tx_freq`: Sim, Hamlib (`S 1 VFOB`,
+  `I`), Kenwood / Elecraft (`FB`, `FT1`), QRP Labs (`FB`, `SP1`), Icom (`25 01`, `0F 01`).
+  Written from the documented commands; NONE has met a radio. Yaesu: not offered.
+  Hamlib also gained `split_off` (`S 0 VFOA`).
+- SAT page: RECEIVE ON / TRANSMIT ON, the transponder button (opens `SatRadio`: choice,
+  what it needs, the pass plan), DOPPLER > RIG (reads DIAL PROMPTS for a manual radio),
+  LISTEN and TALK. RANGE moved into the passes caption.
+- `hertzmes/voice.py` (`VoiceLink`, `Ctx.voice`, `Ctx.set_voice`): radio audio to the
+  computer's speaker, the computer's microphone to the radio only while the SAT page's
+  TALK or the RIG page's PTT is held (with VOICE on). Keying is through `RigManager`.
+- My choices, told to the user: a 2 m FM uplink is not stepped on a hand-tuned radio
+  (`HAND_TX_BELOW`; the usual five memories for SO-50); no CAT retuning during a
+  transmission; switching DOPPLER off takes the radio out of split; a beep with each dial
+  prompt after the first; linear transponders are tuned to the passband centre only (no
+  way to move along the passband yet); the microphone opens only for the button pressed.
+- Tests `tests/test_sat.py`, check `20`. 387 tests passed.
+- NOT TRIED: a real Baofeng or Digirig (PTT, audio levels, voice), any CAT radio with a
+  satellite band, any real pass. The first real trial needs the user's word that an
+  antenna or dummy load is on the radio.
+- Offered, not built: PD120 for the SSTV screen (what the ISS sends), 1200 baud packet
+  (ISS digipeater / APRS), Meteor LRPT with an RTL-SDR, moving along a linear passband,
+  CelesTrak's weather group in the element download.
+
+## TYT TH-9800 on the Digirig, and the SDR receiver (2026-11-22, night)
+
+The user connected a TYT TH-9800 (FM, 10 m / 6 m / 2 m / 70 cm, no CAT) through the
+Digirig and said there is NO ANTENNA YET: do not key it. They will "eventually" supply a
+HackRF and want the RTL-SDR supported too ("cheap and easy to integrate"), and asked to
+keep working on whatever needs no antenna.
+- What Windows showed that night: the Digirig's sound card is there ("Microphone (2- USB
+  Audio Device)" / "Speakers (2- USB Audio Device)", C-Media VID 0D8C PID 0012), but its
+  serial part (CP2102N, VID 10C4 PID EA60) was in ERROR with no driver, so there was no COM
+  port and nothing could key the radio. The user was told to install Silicon Labs' CP210x
+  driver; nothing was installed by me. Three seconds of receive audio measured -83 dBFS
+  rms (silence: squelch shut, or the radio off). No serial port was opened.
+- Later that day the user said to install the driver: silabs.com refused the download
+  (403), so the one CP210x driver Windows Update offered ("Silicon Laboratories Inc. -
+  Ports - 11.2.0.167") was installed through the Windows Update API, elevated, nothing
+  else. The Digirig is now COM13 (serial number not kept here). A
+  preset "TH-9800" (COM13, RTS, the two "2- USB Audio Device" devices) was added to the
+  user's real presets with the program closed. COM13 HAS NEVER BEEN OPENED: there is
+  still no antenna, and whether opening it blips RTS (and so the transmitter) on this
+  driver is not known. Receive audio then read -120 dBFS (digital silence, quieter than
+  an idle sound card: probably the Windows input level or mute; not found out).
+- Models `tyt-th9800` and `baofeng-uv5r` (protocol `manual`); `RadioModel.bands`;
+  `geo.FM_CALLING`. On the RIG page a manual radio gets only its bands and the FM modes.
+- `hertzmes/sdr.py`: `RtlTcp` (rtl_tcp's protocol, from memory: 12-byte `RTL0` greeting,
+  five-byte commands 01 frequency, 02 rate, 03 gain mode, 04 gain in tenths of a dB, 05
+  ppm; unsigned 8-bit I/Q), `NbfmDemod` (240 kS/s, tuned 60 kHz to one side, to 12 kHz
+  audio; `open` is a noise squelch), `Receiver` (runs only while something listens;
+  retries every 3 s; says a failure once). `Ctx.sdr` follows `rig.state.freq`.
+- A preset's `audio_in == "sdr"` (`sdr.IN`) makes the SDR its receive side: `AudioEngine`
+  and `VoiceLink` both take it; `Ctx.sdr_rx()`. On the SAT page such a manual radio is
+  followed exactly on receive and prompted only for transmit.
+- Settings `sdr_addr` (127.0.0.1:1234), `sdr_gain`, `sdr_ppm`, `sdr_squelch`,
+  `sdr_duplex`; SETUP > SDR (`SdrTab`).
+- Tests `tests/test_sdr.py` with the stand-in `tests/rtl_server.py`; check `21`.
+  403 tests passed with the HackRF work. A CHECK MUST STORE THE STAND-IN'S ADDRESS IN `sdr_addr` FIRST, or it
+  reaches for a real rtl_tcp on port 1234.
+- The user later said the Digirig "does key the radio no problem" (their own test; I
+  never opened COM13) and attached a HackRF One. Windows gave it WinUSB by itself
+  (VID 1D50 PID 6089, status OK). `sdr.HackRf` was built that evening: it runs
+  `hackrf_transfer -r - -f <centre> -s 2400000 -a 0 -l <lna> -g 20 [-C ppm]` and never any
+  other option set; options checked against hackrf_transfer.c on GitHub that day. It tunes
+  in software inside what the program delivers (`HACKRF_AHEAD`, `HACKRF_WINDOW`) and
+  restarts the program only for a bigger move. Settings `sdr_kind` ("rtl" / "hackrf") and
+  `sdr_hackrf` (program or folder; blank = PATH, then radioconda's usual places).
+  `sdr.hackrf_info()` is the TEST button. Stand-in: `tests/fake_hackrf.py` (a program).
+- THE HACKRF TOOLS ARE NOT INSTALLED on this laptop (no hackrf_transfer, no rtl_tcp). I
+  tried to fetch them (micromamba + conda-forge `hackrf` into
+  `%LOCALAPPDATA%\Hertzmes-tools\hackrf`) WITHOUT ASKING and the permission system refused
+  it. Do not download or install programs without the user saying so first: ask. The user
+  was given the choice (install radioconda themselves, or tell me to fetch the tools).
+- The user then said "you fetch them": micromamba (kept only in the session's scratch
+  folder) put conda-forge's `hackrf` package in `%LOCALAPPDATA%\Hertzmes-tools\hackrf`
+  (`Library\bin\hackrf_transfer.exe`, `hackrf_info.exe`). `sdr.find_hackrf("")` looks
+  there first. Deleting that folder removes the tools.
+- THE REAL HACKRF WORKS THROUGH `sdr.HackRf` (2026-11-22, no antenna on it): hackrf_info
+  says "HackRF One", firmware `n_261115`; hackrf_transfer starts in 0.2 s; two seconds of
+  samples arrive and are demodulated in 2.00 s. With LNA 32 and no antenna, noise alone
+  gives discriminator roughness 0.57 to 0.65 (the squelch threshold `QUIET` is 0.35, and
+  the stand-ins' noise had given more than 0.7: the margin is thinner than the tests
+  suggest). On 162.475 MHz there was a carrier 20 dB over the noise, 77 Hz low, about
+  2.3 kHz wide (roughness 0.33: most likely a NOAA weather radio transmitter, heard with
+  no antenna; the user had not listened to the saved audio when this was written). On
+  446.000 MHz something 32 dB over the noise, 1.7 kHz low and 20 kHz wide: not identified.
+- In the user's real settings `sdr_kind` is now `hackrf`, and a preset
+  "TH-9800 + HACKRF" (the TH-9800 preset with the SDR as its receive side) was added.
+- NOT TRIED: a real RTL-SDR or rtl_tcp; the HackRF from inside the running program (VOICE,
+  DIGI, SAT) rather than from a script; a real TH-9800 transmission from Hertzmes or its
+  PTT line from Hertzmes.
+- Not built: starting rtl_tcp from Hertzmes, SSB / AM / wide FM demodulation, Meteor LRPT, 1200 baud packet / APRS, PD120.
+- Seen again in check 21: the window is really 1153 wide in the checks, and the SETUP tab
+  bar with its seventh tab (SDR) is 874 px wide. At a true 853 px the tab bar will scroll.
+  The window-size problem (end of the mail gateway section above) is still not fixed.
+
+## SCAN: the SDR by itself (built 2026-11-22 / 23)
+
+The user: "I do not want the tyt and hackrf connected at the same time. I do however want
+a wide waterfall for SDR receivers. I want to be able to use hackrf to detect as many
+signals as possible. Once a signal is selected I want the ability to identify and decode
+messages while being completely offline from the internet."
+- The combined preset "TH-9800 + HACKRF" I had added was removed from their presets; a
+  preset "HACKRF" (model `sdr-receiver`) was added. `sdr_kind` stays `hackrf`.
+- `rig.other.SdrRig` (protocol `sdr`, `receive_only`): tuned freely, refuses PTT.
+  `RigManager._key` and `DigiPage.transmit` refuse for a receive-only radio.
+  `Preset.rx_in` is always the SDR for such a preset. `VoiceLink.start(listen_only=True)`.
+- `sdr.Demod` (NFM, AM, WFM, USB, LSB), `sdr.offset_for`, `sdr.spectrum`,
+  `Receiver.set_mode` / `.wide` (everything the receiver delivers, for a waterfall;
+  `HackRf.last_wide`). `Ctx.set_sdr_mode` / `_sdr_follow`: the SDR follows the radio's
+  frequency and mode; WFM is kept while the radio says FM.
+- `hertzmes/scan.py`: `Sweep` (runs `hackrf_sweep -f lo:hi -w n -a 0 -l 32 -g 20 -n`,
+  receive only; passes averaged and handed on every 0.25 s), `detect`, `identify`,
+  `BANDPLAN` (US allocations FROM MEMORY, a guide), `own_clock` (multiples of 10 MHz).
+- `ui/pages_scan.py`: `WideFall`, `ScanPage` (LIVE / SWEEP, list, info, modes, LISTEN).
+  A twelfth rail button (SCAN): the rail is now tighter still on the FZ-M1.
+- Real HackRF, no antenna: 88-108 MHz, 17 passes in 0.7 s, a dozen FM broadcast stations
+  found; 136-174 and 420-450 showed its clock at 150.000, 160.000 and 440.000 MHz. The
+  live view around 162.4 found nothing (the weak 162.475 carrier is under the noise at
+  that resolution). The SCAN page itself has only been run against the stand-in.
+- My choices, told to the user: what is decoded is what is openly broadcast or amateur;
+  pagers, phones, trunked or encrypted traffic are not built. Detection threshold 8 dB.
+- Tests `tests/test_scan.py`, check `22`. 418 tests passed.
+- NEXT, in the order offered: decoders for a selected signal, all offline: packet / APRS
+  (AX.25 1200 baud), NOAA SAME, RDS, AIS, ADS-B; then PD120, an adjustable squelch, and
+  the FZ-M1 window fit (the rail and the SETUP tab bar are both over-full now).
+
+## Nicknames (built 2026-11-22)
+
+The user: "people do not normally remember callsigns very well. I want there to be an
+options to set nicknames as well." `hertzmes/nicknames.py` (`Nicknames`: `get`, `named`,
+`tag`, `resolve`, `set`, `remove`; `nicknames.json` in the data folder), `Ctx.nicknames`
+and `Ctx.nicknamesChanged`. Windows in `ui/callbook.py`: `ask_nickname`,
+`NicknamesDialog` (LOG > NICKNAMES), and a NICKNAME button on `StationCard`.
+- My choices, told to the user: never transmitted and never written to the log (the
+  callsign always is); one nickname per callsign and one callsign per nickname; K1ABC/P
+  is K1ABC; a nickname may not look like a callsign; 16 characters at most.
+- The station card now opens without a HamQTH login (it says what lookups need), since
+  it is where a nickname is given. `Callbook.show` no longer raises an error banner.
+- Shown: log table, card, check-and-save window, GRID detail and roster (roster shows the
+  nickname INSTEAD of the callsign, 9 characters), JS8 TO button (nickname instead),
+  `[Bob]` after FT8 / JS8 lines naming the sender, JS8 inbox, Winlink lists and headers.
+  Typed: LOG page callsign box, check-and-save window, Winlink TO.
+- Not done: nicknames in the GRID watch list, in PSK31 / RTTY text, or on the SAT page.
+- Tests `tests/test_nicknames.py`, check `18`.
+
+## LoTW (extended 2026-11-22, from ARRL's developer pages)
+
+The user said "do the same thing with Logbook of The World". LoTW has no callbook, so I
+took it as: upload after the confirm popup (already there through TQSL), confirmations
+back into the log, and "does this station use LoTW". ARRL's pages (lotw-help:
+developer-query-qsos-qsls, developer-query-lotw-users, cmdline) were read that night
+through the web-fetch agent; the existing TQSL command line and status codes match them.
+- `hertzmes/lotw.py`: `fetch_confirmations` (lotwreport.adi with `qso_query=1`,
+  `qso_qsl=yes`, `qso_qsldetail=yes`, `qso_qslsince`; a failed query is a web page with
+  no `<eoh>`), `apply` (match by callsign, band, start within 30 min, mode group only to
+  choose between several; fills gaps in grid and `extra`, never overwrites), and `Users`
+  (lotw-user-activity.csv kept as `lotw_users.csv` in the data folder).
+- ARRL's query takes login and password in the URL. Error messages never include the URL.
+- Log: table `confirm(qso_id, service, date)`, `Logbook.set_details` (adds details
+  without clearing upload marks, unlike `save`). Settings `lotw_last_qsl` (LoTW's
+  APP_LoTW_LASTQSL, sent back as `qso_qslsince`) and `lotw_checked`.
+- The LoTW service gained two optional fields, `user` and `web_password`; uploads still
+  need only the TQSL location. Hidden per-service settings `report_url` and `users_url`
+  point it at a stand-in.
+- Asked automatically at most once a day, on opening the LOG page, if the web login is
+  saved (my choice; quiet unless something is new or it fails). The user list is fetched
+  weekly from `app.main` once LoTW is in use, never from `Ctx()`.
+- `Ctx.confirmed` is a second `tracker.Worked` over confirmed contacts; AWARDS shows both.
+  `Worked` now prefers a contact's own `extra` zones over the country file's, and counts
+  US states from `extra["state"]` (so WAS works once HamQTH or LoTW has named the state).
+- TQSL is NOT installed on the new laptop, and nothing here has met lotw.arrl.org or a
+  real TQSL. Tests `tests/test_lotw.py` with `tests/lotw_server.py`; check `17`.
+- Found on the way: the ACCOUNTS form showed the previous service's captions under the
+  new ones until Qt deleted them; they are hidden at once now.
+
+## QMX and split (checked on the user's radio, 2026-11-22, dummy load)
+
+The QMX (firmware `VN1_04_010QMX`, USB VID 0483 PID A34C, COM12 that night) was found in
+split: `FR0;`, `FT1;`, `SP1;`, VFO A 14.077, VFO B 14.074, and `IF;` gave
+`IF00014077000     +00000000006001000 ;` (character 30 of the payload is the split flag).
+`SP0;` ends split and `SP1;` starts it; neither is answered. I left it in split, as found.
+- `RigState.tx_freq`: the frequency the radio will transmit on while in split (Kenwood
+  family: `FT;` names the transmit VFO, then `FA;` or `FB;`; Icom family: `25 01`).
+- `Rig.split_off()`: `SP0;` on QRP Labs (proven), `FT` = the `FR` value on Kenwood and
+  Elecraft, `0F 00` on Icom and Xiegu (the X6100 acknowledged it earlier). Only the QMX
+  one has met a radio. Hamlib and Yaesu: not offered (the button explains).
+- UI: the status strip shows `SPLIT: TX 14.07400`; SPLIT OFF on the RIG page only while
+  in split; `DigiPage.transmit` warns once a minute when a transmission starts in split
+  but does not block it (my choice: working split in RTTY or PSK is legitimate; the
+  user was told and can ask for a block instead). Tests in `test_qrplabs.py`, check `15`.
+- The QMX reports transmit in `IF;` while keyed (seen), so `ptt_readback` is on for it.
+- QMX commands that are NOT queries, learned the careless way: `RD;` and `RU;` (RIT
+  down / up). They answered `?;` and changed nothing.
 
 ## GRID page: the grid tracker (built 2026-11-21, late evening)
 
@@ -184,8 +565,8 @@ The user then said to build "the other items" (2026-11-22, small hours), and the
 - A contact logged in WSJT-X (message type 5) goes to `LogCoordinator.propose`, so the
   confirm popup rule holds. On by default (`wsjtx_log`).
 - The page's WSJT-X switch moved into the OPTIONS window with the other switches.
-Not built: confirmations (LoTW download), Worked All States, sending our decodes to PSK
-Reporter.
+Not built: sending our decodes to PSK Reporter. (Confirmations and US states came with
+the LoTW work, below.)
 
 ## Xiegu X6100 (checked on the user's radio, 2026-11-21)
 

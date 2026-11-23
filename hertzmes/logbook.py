@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, config, timesync
@@ -16,6 +17,10 @@ _RIG_TO_LOG = {"USB": "SSB", "LSB": "SSB", "CW": "CW", "CW-R": "CW", "AM": "AM",
 # log mode -> (ADIF MODE, SUBMODE)
 _ADIF = {"FT4": ("MFSK", "FT4"), "JS8": ("MFSK", "JS8"), "PSK31": ("PSK", "PSK31")}
 _FIELDS = ("ts", "call", "freq", "mode", "rst_sent", "rst_rcvd", "grid", "name", "notes")
+# Further details of the other station, usually from a callbook lookup, kept under their
+# lower-case ADIF names. key -> ADIF tag, in the order they are exported.
+EXTRA = {"qth": "QTH", "country": "COUNTRY", "state": "STATE", "cnty": "CNTY", "dxcc": "DXCC", "cqz": "CQZ",
+         "ituz": "ITUZ", "cont": "CONT", "iota": "IOTA", "qsl_via": "QSL_VIA"}
 
 
 def log_mode_for(rig_mode: str | None) -> str | None:
@@ -35,11 +40,22 @@ class Qso:
     notes: str = ""
     ts: int = 0                  # UTC seconds; 0 = now
     id: int | None = None
+    extra: dict = field(default_factory=dict)    # qth, country, state, zones...: see EXTRA
 
     def cleaned(self) -> "Qso":
+        extra = {k: str(v).strip() for k, v in (self.extra or {}).items() if k in EXTRA and str(v).strip()}
         return Qso(self.call.strip().upper(), int(self.freq), self.mode.strip().upper(),
                    self.rst_sent.strip(), self.rst_rcvd.strip(), self.grid.strip().upper(),
-                   self.name.strip(), self.notes.strip(), int(self.ts or timesync.now()), self.id)
+                   self.name.strip(), self.notes.strip(), int(self.ts or timesync.now()), self.id, extra)
+
+
+def _extra(text) -> dict:
+    """The stored JSON of a contact's further details (anything unreadable counts as none)."""
+    try:
+        data = json.loads(text) if text else {}
+    except ValueError:
+        return {}
+    return {k: str(v) for k, v in data.items() if k in EXTRA and v} if isinstance(data, dict) else {}
 
 
 def adif_field(tag: str, value) -> str:
@@ -56,7 +72,8 @@ def adif_record(q: Qso, my_call: str = "", my_grid: str = "", extra: str = "") -
             + f("TIME_ON", time.strftime("%H%M%S", t)) + f("BAND", band_for(q.freq).upper())
             + f("FREQ", f"{q.freq / 1e6:.6f}") + f("MODE", mode) + f("SUBMODE", sub)
             + f("RST_SENT", q.rst_sent) + f("RST_RCVD", q.rst_rcvd) + f("GRIDSQUARE", q.grid)
-            + f("NAME", q.name) + f("COMMENT", q.notes) + f("STATION_CALLSIGN", my_call.upper())
+            + f("NAME", q.name) + "".join(f(tag, (q.extra or {}).get(key, "")) for key, tag in EXTRA.items())
+            + f("COMMENT", q.notes) + f("STATION_CALLSIGN", my_call.upper())
             + f("MY_GRIDSQUARE", my_grid.upper()) + extra + "<EOR>")
 
 
@@ -77,10 +94,17 @@ class Logbook:
         have = {row[1] for row in self.db.execute("PRAGMA table_info(qso)")}
         if "name" not in have:                       # logs written by earlier versions
             self.db.execute("ALTER TABLE qso ADD COLUMN name TEXT DEFAULT ''")
+        if "extra" not in have:                      # callbook details, as JSON
+            self.db.execute("ALTER TABLE qso ADD COLUMN extra TEXT DEFAULT ''")
         self.db.execute(
             """CREATE TABLE IF NOT EXISTS upload(
                  qso_id INTEGER NOT NULL, service TEXT NOT NULL, ok INTEGER NOT NULL,
                  detail TEXT, ts INTEGER NOT NULL, PRIMARY KEY(qso_id, service))""")
+        # contacts the other station has confirmed, and where (so far only "lotw")
+        self.db.execute(
+            """CREATE TABLE IF NOT EXISTS confirm(
+                 qso_id INTEGER NOT NULL, service TEXT NOT NULL, date TEXT NOT NULL,
+                 PRIMARY KEY(qso_id, service))""")
         self.db.commit()
 
     # ---- entries ---------------------------------------------------------------
@@ -96,13 +120,14 @@ class Logbook:
             raise ValueError("callsign required")
         if q.freq <= 0:
             raise ValueError("frequency required")
-        values = tuple(getattr(q, k) for k in _FIELDS)
+        cols = _FIELDS + ("extra",)
+        values = tuple(getattr(q, k) for k in _FIELDS) + (json.dumps(q.extra, sort_keys=True) if q.extra else "",)
         if q.id is None:
             cur = self.db.execute(
-                f"INSERT INTO qso({','.join(_FIELDS)}) VALUES({','.join('?' * len(_FIELDS))})", values)
+                f"INSERT INTO qso({','.join(cols)}) VALUES({','.join('?' * len(cols))})", values)
             q.id = cur.lastrowid
         else:
-            self.db.execute(f"UPDATE qso SET {','.join(k + '=?' for k in _FIELDS)} WHERE id=?",
+            self.db.execute(f"UPDATE qso SET {','.join(k + '=?' for k in cols)} WHERE id=?",
                             values + (q.id,))
             self.db.execute("DELETE FROM upload WHERE qso_id=?", (q.id,))
         self.db.commit()
@@ -110,9 +135,10 @@ class Logbook:
 
     def _rows(self, where: str = "", args=(), order: str = "ts, id") -> list[Qso]:
         rows = self.db.execute(
-            f"SELECT id,{','.join(_FIELDS)} FROM qso {where} ORDER BY {order}", args).fetchall()
+            f"SELECT id,{','.join(_FIELDS)},extra FROM qso {where} ORDER BY {order}", args).fetchall()
         return [Qso(id=r[0], ts=r[1], call=r[2], freq=r[3], mode=r[4], rst_sent=r[5] or "",
-                    rst_rcvd=r[6] or "", grid=r[7] or "", name=r[8] or "", notes=r[9] or "")
+                    rst_rcvd=r[6] or "", grid=r[7] or "", name=r[8] or "", notes=r[9] or "",
+                    extra=_extra(r[10]))
                 for r in rows]
 
     def get(self, qso_id: int) -> Qso | None:
@@ -136,6 +162,28 @@ class Logbook:
     def delete(self, qso_id: int) -> None:
         self.db.execute("DELETE FROM qso WHERE id=?", (qso_id,))
         self.db.execute("DELETE FROM upload WHERE qso_id=?", (qso_id,))
+        self.db.execute("DELETE FROM confirm WHERE qso_id=?", (qso_id,))
+        self.db.commit()
+
+    # ---- confirmations ---------------------------------------------------------------
+    def set_confirmed(self, qso_id: int, service: str, date: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO confirm(qso_id, service, date) VALUES(?,?,?)",
+                        (qso_id, service, date))
+        self.db.commit()
+
+    def confirmations(self) -> dict[int, dict[str, str]]:
+        """qso id -> {service: date confirmed}"""
+        out: dict[int, dict[str, str]] = {}
+        for qso_id, service, date in self.db.execute("SELECT qso_id, service, date FROM confirm"):
+            out.setdefault(qso_id, {})[service] = date
+        return out
+
+    def set_details(self, qso_id: int, grid: str, extra: dict) -> None:
+        """Add to what is known about the other station of a contact (from a confirmation).
+        Unlike save(), this is not a correction by the operator: nothing is uploaded again."""
+        clean = {k: str(v).strip() for k, v in (extra or {}).items() if k in EXTRA and str(v).strip()}
+        self.db.execute("UPDATE qso SET grid=?, extra=? WHERE id=?",
+                        (grid.strip().upper(), json.dumps(clean, sort_keys=True) if clean else "", qso_id))
         self.db.commit()
 
     # ---- export ------------------------------------------------------------------

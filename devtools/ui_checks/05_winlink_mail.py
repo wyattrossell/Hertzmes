@@ -10,7 +10,7 @@ os.makedirs(home)
 os.environ["HERTZMES_HOME"] = home
 sys.path.insert(0, ROOT)
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QPushButton
 
@@ -189,6 +189,64 @@ mp.toggle_session()
 until(lambda: not mp._busy, 40, "unreachable-server session finished")
 assert "Session failed" in notes[-1][1], notes[-1]
 assert len(mp.box.list(OUTBOX)) == 1
+
+# ---------------- a server that turns unknown programs away, as Winlink's main one did -----------
+class Bouncer:
+    """What cms.winlink.org answered on 2026-11-22 (the address at the end is a made-up one)."""
+    def __init__(self):
+        self.srv = socket.create_server(("127.0.0.1", 0))
+        self.port = self.srv.getsockname()[1]
+        self.lines = []
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        sock, _ = self.srv.accept()
+        f = sock.makefile("rb")
+        def line():
+            out = b""
+            while not out.endswith(b"\r"):
+                out += f.read(1)
+            return out[:-1].decode()
+        sock.sendall(b"\rCallsign :\r")
+        line()
+        sock.sendall(b"Password :\r")
+        line()
+        sock.sendall(b"[WL2K-5.0-B2FWIHJM$]\r;PQ: 91798606\rCMS>\r")
+        self.lines = [line() for _ in range(4)]
+        sock.sendall(b"*** Unknown client types are not allowed on production servers -- use "
+                     b"cms-z.winlink.org - Disconnecting (192.0.2.1)\r")
+        sock.shutdown(socket.SHUT_WR)
+        time.sleep(0.5)
+        sock.close()
+
+
+bouncer = Bouncer()
+assert mp.target.isEnabled() and mp.target.placeholderText() == "Server (host:port)"
+tl = mp.target.mapTo(win, QPoint(0, 0))
+assert mp.target.height() >= 44 and tl.y() + mp.target.height() <= win.height() - int(ctx.settings.get("edge_margin"))
+mp.target.setFocus()
+mp.target.selectAll()
+QTest.keyClicks(mp.target, f"127.0.0.1:{bouncer.port}")        # the operator types the server's address
+mp._password = "secret"
+QTest.mouseClick(mp.go_btn, Qt.LeftButton)
+assert ctx.settings.get("winlink_host") == f"127.0.0.1:{bouncer.port}"
+until(lambda: not mp._busy, 20, "turned-away session finished")
+assert bouncer.lines[1] == "[Hertzmes-" + bouncer.lines[1][10:] and bouncer.lines[2].startswith(";PR: ")
+assert notes[-1][0] == "error" and "only admits programs its developers have registered" in notes[-1][1], notes[-1]
+assert "cms-z.winlink.org:8772" in notes[-1][1]
+assert "Unknown client types are not allowed" in mp.view.toPlainText()      # the server's own words are in the log
+assert mp._password == "" and len(mp.box.list(OUTBOX)) == 1
+kept = open(os.path.join(str(mp.box.root), "last_session.txt"), encoding="utf-8").read()
+print(kept, flush=True)
+assert "> ;PR: (not kept)" in kept and bouncer.lines[2][5:] not in kept     # the login answer is not written down
+assert "Unknown client types" in kept and "link: telnet" in kept
+shot("msg_turned_away")
+mp.target.setFocus()
+mp.target.selectAll()
+QTest.keyClick(mp.target, Qt.Key_Delete)                       # emptied: back to the usual server
+mp._box_edited()
+assert mp.target.text() == "cms.winlink.org:8772" == ctx.settings.get("winlink_host")
+ctx.set("winlink_host", f"127.0.0.1:{dead}")                   # and away from it again: nothing here may reach it
 
 # ---------------- over a (stand-in) VARA modem, radio keyed by the modem -----------------------
 class Modem(FakeModem):

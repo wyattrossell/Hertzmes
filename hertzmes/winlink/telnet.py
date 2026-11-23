@@ -29,6 +29,9 @@ CMS_TELNET_PASSWORD = "CMSTelnet"    # answer to the telnet "Password :" prompt
 class SocketTransport:
     """TCP connection with the write/read_some interface the B2F session uses."""
 
+    # how long a session waits, after answering the login challenge, for the server to refuse it
+    login_grace = 1.5
+
     def __init__(self, sock: socket.socket, target: str = "", pending: bytes = b""):
         self._sock = sock
         self._pending = pending      # bytes read past the login prompts

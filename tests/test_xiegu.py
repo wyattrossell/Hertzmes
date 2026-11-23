@@ -64,7 +64,10 @@ def test_ptt_split_and_meter():
     rig.set_ptt(False)
     assert emu.tx == 0 and rig.poll().ptt is False
     emu.split = 1
-    assert rig.poll().split is True
+    st = rig.poll()
+    assert st.split is True and st.tx_freq == 7_050_000        # the other VFO, as command 25 01 gave it on the radio
+    rig.split_off()
+    assert emu.split == 0 and rig.poll().split is False and rig.poll().tx_freq == 0
 
 
 def test_an_unlisted_lookalike_is_handled_by_the_plain_icom_driver():

@@ -22,6 +22,7 @@ from .logging_ui import LogPage
 from .pages_ops import SecurePage
 from .pages_prop import PropPage
 from .pages_rig import RigPage
+from .pages_scan import ScanPage
 from .pages_setup import SetupPage
 from .pages_track import RotorPage, SatPage
 from .time_ui import SOURCE_TAGS
@@ -61,7 +62,8 @@ class MainWindow(QWidget):
         self.rig_page = RigPage(ctx)
         self.setup_page = SetupPage(ctx)
         self.digi_page = DigiPage(ctx)
-        pages = [("RIG", self.rig_page), ("DIGI", self.digi_page),
+        self.scan_page = ScanPage(ctx)
+        pages = [("RIG", self.rig_page), ("DIGI", self.digi_page), ("SCAN", self.scan_page),
                  ("MSG", MsgPage(ctx))]
         self.prop_page = PropPage(ctx)
         self.grid_page = GridPage(ctx)
@@ -213,7 +215,9 @@ class MainWindow(QWidget):
         if st.freq:
             mode = st.mode.value if st.mode else "?"
             # in split the radio transmits somewhere other than the frequency shown
-            split = "  SPLIT: TX ON OTHER VFO" if st.split else ""
+            split = ""
+            if st.split:
+                split = f"  SPLIT: TX {st.tx_freq / 1e6:.5f}" if st.tx_freq else "  SPLIT: TX ON OTHER VFO"
             self.freq_lbl.setText(f"{st.freq / 1e6:.5f} {mode}{split}")
             if st.split != getattr(self, "_split", False):
                 self._split = st.split

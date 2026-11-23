@@ -7,6 +7,7 @@ protocol:
   kenwood       Kenwood ASCII
   elecraft      Elecraft (Kenwood-style ASCII)
   hamlib        Anything else, via a running Hamlib rigctld
+  manual        No computer control: sound and an RTS/DTR keying line only
   sim           Built-in simulator (no hardware)
 """
 
@@ -31,6 +32,11 @@ class RadioModel:
     @property
     def label(self) -> str:
         return f"{self.maker} {self.name}"
+
+    @property
+    def bands(self) -> tuple:
+        """The bands a hand-tuned FM radio has ("10m", "2m", ...); empty when not listed."""
+        return tuple(self.coverage.split("/")) if self.protocol == "manual" and "m" in self.coverage else ()
 
 
 def _icom(name, civ, baud=19200, coverage="HF/6m", data_mode=True, cat_ptt=True):
@@ -105,11 +111,23 @@ MODELS: list[RadioModel] = [
     RadioModel("qrplabs-qdx", "QRP Labs", "QDX", "qrplabs", 115200, data_mode=False),
     # ---- Xiegu (CI-V over the radio's own USB serial port; answers at the IC-705's address) ----
     RadioModel("xiegu-x6100", "Xiegu", "X6100", "icom", 19200, 0xA4, coverage="HF/6m"),
+    # ---- FM radios with no CAT, on a sound-card interface (Digirig and the like): tuned by hand ----
+    RadioModel("tyt-th9800", "TYT", "TH-9800 (no CAT)", "manual", 0, data_mode=False, cat_ptt=False,
+               coverage="10m/6m/2m/70cm"),
+    RadioModel("baofeng-uv5r", "Baofeng", "UV-5R and alike (no CAT)", "manual", 0, data_mode=False,
+               cat_ptt=False, coverage="2m/70cm"),
+    # ---- an SDR by itself: receive only, tuned by the computer (the device is chosen in SETUP > SDR) ----
+    RadioModel("sdr-receiver", "SDR", "SDR receiver (HackRF, RTL-SDR): receive only", "sdr", 0,
+               data_mode=False, cat_ptt=False, coverage="1 MHz - 6 GHz"),
     # ---- generic / other ----
     RadioModel("generic-icom", "Generic", "Icom CI-V", "icom", 19200, 0x94),
     RadioModel("generic-yaesu", "Generic", "Yaesu new CAT", "yaesu", 38400),
     RadioModel("generic-kenwood", "Generic", "Kenwood", "kenwood", 9600, data_mode=False),
     RadioModel("hamlib", "Generic", "Hamlib rigctld (any radio)", "hamlib", 0, coverage="any"),
+    # a handheld or any radio on a sound-card interface (Digirig and the like): sound and a
+    # keying line, tuned by hand
+    RadioModel("manual", "Generic", "No CAT: audio + PTT line (handheld)", "manual", 0,
+               data_mode=False, cat_ptt=False, coverage="any"),
     RadioModel("sim", "Generic", "Simulator (no radio)", "sim", 0, coverage="any"),
 ]
 
@@ -140,6 +158,6 @@ def by_civ(addr: int) -> RadioModel | None:
 
 def by_id_code(code: str) -> RadioModel | None:
     for m in MODELS:
-        if m.id_code == code and m.maker != "Generic":
+        if code and m.id_code == code and m.maker != "Generic":
             return m
     return None

@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from .. import dxcc, secure, timesync, tracker, wsjtx
+from .. import dxcc, gateway, lotw, sdr, secure, timesync, tracker, wsjtx
 from ..audio import AudioEngine
 from ..config import Settings
 from ..geo import grid_to_latlon
 from ..logbook import Logbook, Qso
+from ..nicknames import Nicknames
 from ..prop import HeardLog
 from ..rig.manager import RigManager
 from ..rig.presets import PresetStore
@@ -17,7 +21,9 @@ from ..rotor import RotorManager
 from ..sat import Observer
 from ..secretstore import SecretStore
 from ..secure import KeyStore
+from ..voice import VoiceLink
 from . import theme
+from .callbook import Callbook
 from .logging_ui import LogCoordinator
 from .time_ui import TimeManager
 
@@ -27,6 +33,11 @@ class Ctx(QObject):
     presetsChanged = Signal()
     settingsChanged = Signal(str)      # key
     protectionChanged = Signal()
+    lotwUsersDone = Signal(str, bool)  # what fetching LoTW's user list came to; True if it worked
+    nicknamesChanged = Signal()        # a nickname was set, changed or removed
+    gatewayEvent = Signal(str)         # something the mail gateway did (from its own threads)
+    sdrError = Signal(str)             # the SDR receiver could not carry on (from its own thread)
+    sdrState = Signal()                # the SDR receiver connected or lost its connection
 
     def __init__(self):
         super().__init__()
@@ -38,6 +49,12 @@ class Ctx(QObject):
         self.keystore = KeyStore()
         self.secrets = SecretStore()         # passwords and API keys for online logbooks
         self.logger = LogCoordinator(self)
+        self.callbook = Callbook(self)       # callsign lookups (HamQTH.com), asked for by the screens
+        self.nicknames = Nicknames()         # the operator's own names for stations (never sent)
+        self.nicknames.listeners.append(self.nicknamesChanged.emit)
+        # this station as a bridge between radio and e-mail (started by apply_gateway, not here)
+        self.gateway = gateway.Gateway(self.settings, self.secrets, on_event=self.gatewayEvent.emit,
+                                       key_radio=self._gateway_ptt)
         self.time = TimeManager(self)
         self.audio = AudioEngine()
         self.heard = HeardLog()              # every station decoded, for the PROP and GRID maps
@@ -49,7 +66,12 @@ class Ctx(QObject):
         self.wsjtx.logged.connect(self._wsjtx_logged)
         # what the log already holds, and which stations heard are worth an alert
         self.worked = tracker.Worked(dxcc.load())
+        self.confirmed = tracker.Worked(dxcc.load())     # the same count, of contacts LoTW has confirmed
         self.alerts = tracker.Alerts(self.worked)
+        # ARRL's list of LoTW users: read from the data folder off the GUI thread (it is large)
+        self.lotw_users = lotw.Users()
+        self._lotw_users_busy = False
+        threading.Thread(target=self.lotw_users.load, name="lotw-users", daemon=True).start()
         self._alert_queue: list = []
         self._alert_timer = QTimer(self)
         self._alert_timer.setSingleShot(True)
@@ -60,6 +82,18 @@ class Ctx(QObject):
         self.apply_alerts()
         self.heard.listeners.append(self._station_heard)
         self.audio.error.connect(self.error)
+        # speech through the computer, for a radio whose own sockets a sound interface has taken
+        self.voice = VoiceLink()
+        self.voice.error.connect(self.error)
+        self.rig.connectionChanged.connect(lambda on, _name: on or self.voice.stop())
+        # an SDR receiver as the receive side of a preset: it follows the frequency the radio is on
+        self.sdr = sdr.Receiver(self._sdr_source, self._sdr_settings,
+                                on_error=self.sdrError.emit, on_state=self.sdrState.emit)
+        self.sdrError.connect(lambda text: self.error(text[:1].upper() + text[1:]))
+        self.audio.sdr = self.voice.sdr = self.sdr
+        self._sdr_mode = ""
+        self._sdr_chosen = None                  # (radio mode, until when) of a mode just chosen for the SDR
+        self.rig.stateChanged.connect(self._sdr_follow)
         # Transmit protection is never restored from disk: every session starts in CLEAR.
         self.protect = "clear"         # "clear" | "sign" | "encrypt"
         self.protect_key = ""
@@ -94,7 +128,42 @@ class Ctx(QObject):
 
     # ---- what is in the log, and alerts ------------------------------------------------
     def reload_worked(self) -> None:
-        self.worked.load(self.log.entries())
+        entries = self.log.entries()
+        self.worked.load(entries)
+        marks = self.log.confirmations()
+        self.confirmed.load([q for q in entries if marks.get(q.id)])
+
+    # ---- LoTW's list of users ---------------------------------------------------------
+    def lotw_text(self, call: str) -> str:
+        """A short phrase about a station and LoTW ("" until the user list has been fetched)."""
+        return self.lotw_users.text(call, timesync.now())
+
+    def fetch_lotw_users(self, only_if_stale: bool = False) -> bool:
+        """Download ARRL's list of LoTW users (a few megabytes, no login). The outcome arrives as
+        lotwUsersDone. With only_if_stale it is fetched only when the stored copy is over a week old."""
+        if self._lotw_users_busy or (only_if_stale and not self.lotw_users.stale()):
+            return False
+        self._lotw_users_busy = True
+        url = ((self.settings.get("log_services") or {}).get("lotw") or {}).get("users_url") or ""
+
+        def work():
+            try:
+                n = self.lotw_users.fetch(url)
+                text, ok = f"LoTW user list updated: {n:,} stations.", True
+            except lotw.LotwError as e:
+                text, ok = str(e), False
+            except Exception as e:
+                text, ok = f"the LoTW user list could not be stored: {e!r}", False
+            self._lotw_users_busy = False
+            self.lotwUsersDone.emit(text, ok)
+
+        threading.Thread(target=work, name="lotw-users", daemon=True).start()
+        return True
+
+    def lotw_in_use(self) -> bool:
+        """True once the operator has filled in anything for LoTW under LOG > ACCOUNTS."""
+        cfg = self.logger.services().get("lotw") or {}
+        return bool(cfg.get("location") or cfg.get("user"))
 
     def apply_alerts(self) -> None:
         s = self.settings
@@ -123,6 +192,91 @@ class Ctx(QObject):
             self.wsjtx.start(self.settings.get("wsjtx_addr") or wsjtx.DEFAULT_ADDRESS)
         else:
             self.wsjtx.stop()
+
+    # ---- mail gateway -------------------------------------------------------------------
+    def apply_gateway(self) -> None:
+        """Start, stop or restart the mail gateway as the settings say."""
+        self.gateway.apply()
+
+    def _gateway_ptt(self, on: bool) -> None:
+        """The gateway's modem keys the radio through the rig manager, so the TX watchdog applies."""
+        rig = self.rig
+        if rig.connected and rig.preset and rig.preset.ptt != "none":
+            rig.set_ptt(on)
+
+    def set_voice(self, on: bool) -> bool:
+        """Hear the connected radio on the computer's speaker and speak to it through the
+        computer's microphone (which is passed on only while a TALK or PTT button is held)."""
+        if not on:
+            self.voice.stop()
+            return True
+        p = self.rig.preset if self.rig.connected else None
+        if p is None:
+            self.error("Connect a radio first.")
+            return False
+        if p.model.protocol == "sim":
+            self.error("The simulator has no sound devices to listen to.")
+            return False
+        self.voice.squelch = bool(self.settings.get("sdr_squelch"))
+        self.voice.duplex = bool(self.settings.get("sdr_duplex"))
+        if p.model.protocol == "sdr":            # a receiver by itself: nothing to talk into
+            return self.voice.start(sdr.IN, "", listen_only=True)
+        return self.voice.start(p.audio_in, p.audio_out)
+
+    # ---- SDR receiver -------------------------------------------------------------------
+    def _sdr_source(self):
+        if self.settings.get("sdr_kind") == "hackrf":
+            return sdr.HackRf(sdr.find_hackrf(self.settings.get("sdr_hackrf") or ""))
+        return sdr.RtlTcp(*sdr.parse_addr(self.settings.get("sdr_addr")))
+
+    def _sdr_settings(self) -> dict:
+        gain = self.settings.get("sdr_gain")
+        try:
+            gain = None if gain in ("auto", "", None) else float(gain)
+        except (TypeError, ValueError):
+            gain = None
+        return {"gain": gain, "ppm": int(self.settings.get("sdr_ppm") or 0)}
+
+    def sdr_rx(self) -> bool:
+        """True when the connected radio's preset receives through the SDR."""
+        p = self.rig.preset if self.rig.connected else None
+        return bool(p and p.rx_in == sdr.IN)
+
+    _DEMOD = {"FM": sdr.NFM, "DATA-FM": sdr.NFM, "AM": sdr.AM, "USB": sdr.USB, "DATA-U": sdr.USB,
+              "LSB": sdr.LSB, "DATA-L": sdr.LSB, "CW": sdr.USB, "CW-R": sdr.LSB}
+
+    def _sdr_follow(self, st) -> None:
+        """The SDR listens where the radio is, and in its mode. Broadcast FM is not a mode a
+        radio has, so it is chosen on the SCAN page and kept until the radio's mode changes."""
+        if st.freq:
+            self.sdr.set_freq(st.freq)
+        mode = st.mode.value if st.mode else ""
+        if self._sdr_chosen is not None:
+            # a listening mode was just chosen on the SCAN page: the radio's mode is on its way
+            # to match, and what it reports until then must not undo the choice
+            want, until = self._sdr_chosen
+            if mode == want or time.monotonic() > until:
+                self._sdr_chosen = None
+                self._sdr_mode = mode
+            return
+        if mode != self._sdr_mode:
+            self._sdr_mode = mode
+            want = self._DEMOD.get(mode)
+            if want and not (want == sdr.NFM and self.sdr.mode == sdr.WFM):
+                self.sdr.set_mode(want)
+
+    def set_sdr_mode(self, mode: str) -> None:
+        """Choose how the SDR listens (sdr.MODES) and put the radio in the mode that goes with it."""
+        from ..rig import Mode
+
+        rig_mode = {sdr.NFM: Mode.FM, sdr.WFM: Mode.FM, sdr.AM: Mode.AM, sdr.USB: Mode.USB,
+                    sdr.LSB: Mode.LSB}.get(mode)
+        if rig_mode is None:
+            return
+        self.sdr.set_mode(mode)
+        if self.rig.connected:
+            self._sdr_chosen = (rig_mode.value, time.monotonic() + 1.5)
+            self.rig.set_mode(rig_mode)
 
     def observer(self) -> Observer | None:
         try:
@@ -173,8 +327,11 @@ class Ctx(QObject):
         return secure.sign(key, text)
 
     def shutdown(self) -> None:
+        self.gateway.stop()
         self.wsjtx.stop()
         self.time.shutdown()
+        self.voice.stop()
         self.audio.stop()
+        self.sdr.stop()
         self.rig.shutdown()
         self.rotor.shutdown()

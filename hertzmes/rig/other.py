@@ -26,6 +26,7 @@ class HamlibRig(TransportRig):
         super().__init__(open_transport, model)
         self._ptt_ok = True
         self._smeter_ok = True
+        self._split_on = False
 
     def _cmd(self, line: str, nlines: int = 1) -> list[str]:
         self.t.flush_input()
@@ -73,6 +74,95 @@ class HamlibRig(TransportRig):
     def set_ptt(self, on: bool) -> None:
         self._cmd(f"T {1 if on else 0}")
 
+    tx_tune = True
+
+    def set_tx_freq(self, hz: int) -> None:
+        if not self._split_on:
+            self._cmd("S 1 VFOB")            # split on, transmitting on the other VFO
+            self._split_on = True
+        self._cmd(f"I {hz}")
+
+    def split_off(self) -> None:
+        self._cmd("S 0 VFOA")
+        self._split_on = False
+
+
+class ManualRig(Rig):
+    """A radio with no computer control at all: a handheld or any FM set on a sound-card
+    interface (a Digirig, say), keyed by the interface's RTS or DTR line. The operator tunes
+    it; the frequency and mode held here are only a note of where it has been put, so that
+    the log and the other screens know the band."""
+
+    cat = False
+    cat_ptt = False
+
+    def __init__(self, open_transport=None):
+        self._open_transport = open_transport      # None: no keying line either (VOX)
+        self.t = None
+        self.state = RigState(mode=Mode.FM)
+
+    def open(self) -> None:
+        if self._open_transport is not None:
+            self.t = self._open_transport()
+
+    def close(self) -> None:
+        if self.t is not None:
+            self.t.close()
+            self.t = None
+
+    def poll(self) -> RigState:
+        return RigState(self.state.freq, self.state.mode)
+
+    def set_freq(self, hz: int) -> None:
+        self.state.freq = hz
+
+    def set_mode(self, mode: Mode) -> None:
+        self.state.mode = mode
+
+    def set_ptt(self, on: bool) -> None:
+        raise RigError("this radio has no CAT: choose RTS or DTR as its PTT method")
+
+    def set_line(self, line: str, on: bool) -> None:
+        if self.t is None:
+            raise RigError("no serial port is set for keying this radio")
+        self.t.set_line(line, on)
+
+
+class SdrRig(Rig):
+    """An SDR receiver by itself: tuned by the computer, and never able to transmit. The
+    frequency and mode kept here are what the receiver is given (see Ctx)."""
+
+    cat_ptt = False
+    receive_only = True
+
+    def __init__(self):
+        self.state = RigState(freq=146_520_000, mode=Mode.FM)
+
+    def open(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def poll(self) -> RigState:
+        return RigState(self.state.freq, self.state.mode)
+
+    def set_freq(self, hz: int) -> None:
+        if not 1_000_000 <= hz <= 6_000_000_000:
+            raise RigError("frequency out of range for an SDR receiver")
+        self.state.freq = hz
+
+    def set_mode(self, mode: Mode) -> None:
+        self.state.mode = mode
+
+    def set_ptt(self, on: bool) -> None:
+        if on:
+            raise RigError("This is a receiver: it cannot transmit.")
+
+    def set_line(self, line: str, on: bool) -> None:
+        if on:
+            raise RigError("This is a receiver: it cannot transmit.")
+
 
 class SimRig(Rig):
     """A pretend radio so every screen can be exercised with no hardware attached."""
@@ -91,7 +181,7 @@ class SimRig(Rig):
         s = self.state
         t = time.monotonic() - self._t0
         sm = None if s.ptt else max(0.0, 5 + 3 * math.sin(t / 3) + random.uniform(-0.4, 0.4))
-        return RigState(s.freq, s.mode, s.ptt, sm)
+        return RigState(s.freq, s.mode, s.ptt, sm, s.split, s.tx_freq if s.split else 0)
 
     def set_freq(self, hz: int) -> None:
         if not 30_000 <= hz <= 1_300_000_000:
@@ -103,3 +193,13 @@ class SimRig(Rig):
 
     def set_ptt(self, on: bool) -> None:
         self.state.ptt = on
+
+    tx_tune = True
+
+    def set_tx_freq(self, hz: int) -> None:
+        if not 30_000 <= hz <= 1_300_000_000:
+            raise RigError("frequency out of range")
+        self.state.split, self.state.tx_freq = True, hz
+
+    def split_off(self) -> None:
+        self.state.split = False

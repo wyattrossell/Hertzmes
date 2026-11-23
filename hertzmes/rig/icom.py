@@ -60,7 +60,9 @@ class IcomRig(TransportRig):
         self._ptt_read_ok = self.cat_ptt
         self._smeter_ok = True
         self._split_ok = True
-        self._filter = 1             # filter number last reported with the mode
+        self._txf_ok = True
+        self._split = False
+        self._filter = 1            # filter number last reported with the mode
 
     def _xfer(self, cmd: bytes, data: bytes = b"") -> bytes:
         self.t.flush_input()
@@ -112,8 +114,14 @@ class IcomRig(TransportRig):
         if self._split_ok:
             try:
                 st.split = self._xfer(b"\x0f")[:1] == b"\x01"      # 10h-12h are simplex / duplex
+                self._split = st.split
             except RigError:
                 self._split_ok = False                             # older radios cannot be asked
+        if st.split and self._txf_ok:
+            try:                                                   # the VFO not in use is the transmit one
+                st.tx_freq = bcd_to_freq(self._xfer(b"\x25\x01")[:5])
+            except RigError:
+                self._txf_ok = False                               # radios without command 25h
         return st
 
     def set_freq(self, hz: int) -> None:
@@ -139,6 +147,20 @@ class IcomRig(TransportRig):
         if not self.cat_ptt:
             raise RigError("this radio has no CAT PTT command - use RTS or DTR keying")
         self._xfer(b"\x1c\x00", b"\x01" if on else b"\x00")
+
+    tx_tune = True
+
+    def set_tx_freq(self, hz: int) -> None:
+        """The VFO not in use is the transmit one (command 25h, which older radios lack).
+        Not tried on a radio with a satellite band."""
+        self._xfer(b"\x25\x01", freq_to_bcd(hz))
+        if not self._split:
+            self._xfer(b"\x0f", b"\x01")
+            self._split = True
+
+    def split_off(self) -> None:
+        self._xfer(b"\x0f", b"\x00")     # answered with "OK" by a real X6100
+        self._split = False
 
 
 class XieguRig(IcomRig):

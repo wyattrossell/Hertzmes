@@ -178,9 +178,11 @@ qz = FakeWeb(qrz)
 def setup_accounts(dlg):
     assert isinstance(dlg, AccountsDialog)
     names = [dlg.list.item(i).text().strip() for i in range(dlg.list.count())]
-    assert names == ["QRZ.com Logbook", "Club Log", "eQSL.cc", "Wavelog / Cloudlog", "LoTW (via TQSL)"], names
-    dlg.list.setCurrentRow(3)
+    assert names == ["HamQTH.com", "QRZ.com Logbook", "Club Log", "eQSL.cc", "Wavelog / Cloudlog", "LoTW (via TQSL)"], names
+    wl_row, qrz_row = dlg.keys.index("wavelog"), dlg.keys.index("qrz")
+    dlg.list.setCurrentRow(wl_row)
     app.processEvents()
+    assert not dlg.lookup.isVisible() and not dlg.enabled.isChecked()       # the lookup switch is HamQTH's alone
     dlg.edits["url"].setText(wl.url)
     dlg.edits["key"].setText("wl-key")
     dlg.edits["station"].setText("1")
@@ -194,15 +196,15 @@ def setup_accounts(dlg):
         time.sleep(0.02)
     assert "OK: Server accepted the key" in dlg.result.text(), dlg.result.text()
     QTest.mouseClick(btn(dlg, "SAVE"), Qt.LeftButton)
-    assert dlg.list.item(3).text().startswith("ON")
-    dlg.list.setCurrentRow(0)                       # QRZ: switching on with no key is refused
+    assert dlg.list.item(wl_row).text().startswith("ON")
+    dlg.list.setCurrentRow(qrz_row)                 # QRZ: switching on with no key is refused
     app.processEvents()
     QTest.mouseClick(dlg.enabled, Qt.LeftButton)
     QTest.mouseClick(btn(dlg, "SAVE"), Qt.LeftButton)
     assert "Fill in every field" in dlg.result.text()
     dlg.edits["key"].setText("QRZ-KEY")
     QTest.mouseClick(btn(dlg, "SAVE"), Qt.LeftButton)
-    assert dlg.list.item(0).text().startswith("ON")
+    assert dlg.list.item(qrz_row).text().startswith("ON")
     QTest.mouseClick(btn(dlg, "CLOSE"), Qt.LeftButton)
 
 in_dialog(setup_accounts)
@@ -237,7 +239,7 @@ assert ctx.logger.pending_counts()["qrz"] == 1            # QRZ is manual in thi
 # QRZ now refuses the key: reported, QSO stays pending, marked with "!"
 qrz_mode["auth"] = True
 QTest.mouseClick(btn(lp, "UPLOAD"), Qt.LeftButton)
-until(lambda: notes[-1][0] == "error" and "refused the API key" in notes[-1][1], 5, "auth failure reported")
+until(lambda: notes[-1][0] == "error" and "QRZ does not know this key" in notes[-1][1], 5, "auth failure reported")
 assert ctx.logger.pending_counts()["qrz"] == 1
 ja = next(r for r in range(lp.table.rowCount()) if lp.table.item(r, 1).text() == "JA1XYZ")
 assert "QRZ!" in lp.table.item(ja, 8).text(), lp.table.item(ja, 8).text()

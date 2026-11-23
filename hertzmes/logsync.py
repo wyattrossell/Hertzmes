@@ -3,6 +3,7 @@
 Each service takes the operator's own account details (kept in the secret store)
 and receives QSOs as ADIF. Verification status of each interface as written:
 
+  HamQTH.com  from HamQTH's API v2 guide, supplied by the operator (see hamqth.py)
   eQSL.cc     from eQSL's published ImportADIF interface description
   LoTW        through ARRL's TQSL program, from its command-line documentation
   Wavelog     (and Cloudlog) from the Wavelog API v1 documentation
@@ -25,7 +26,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
-from . import __version__
+from . import __version__, hamqth
 from .logbook import Qso, adif_field, adif_header, adif_record
 
 USER_AGENT = f"Hertzmes/{__version__}"
@@ -59,6 +60,13 @@ class Result:
 
 
 SERVICES: dict[str, Service] = {s.key: s for s in [
+    Service("hamqth", "HamQTH.com", "HQ", [
+        Field("callsign", "HamQTH CALLSIGN (LOGIN)"),
+        Field("password", "HamQTH PASSWORD", secret=True),
+    ], "Your HamQTH.com login. It does two things: looks up the stations you tap or log (name, "
+       "QTH, locator, QSL details), and sends each contact you save to your log on HamQTH. "
+       "HamQTH is free: register at hamqth.com and keep your own entry up to date, because the "
+       "callbook is only as good as the entries in it. Data provided by HamQTH.com."),
     Service("qrz", "QRZ.com Logbook", "QRZ", [
         Field("key", "LOGBOOK API KEY", secret=True),
     ], "QRZ.com > My Logbook > Settings shows the API key for each logbook. Uploading through "
@@ -88,9 +96,12 @@ SERVICES: dict[str, Service] = {s.key: s for s in [
     Service("lotw", "LoTW (via TQSL)", "LoTW", [
         Field("location", "TQSL STATION LOCATION NAME"),
         Field("password", "CERTIFICATE PASSWORD", secret=True, optional=True),
-    ], "Logbook of The World only accepts logs signed by ARRL's TQSL program, which must be "
-       "installed with your callsign certificate. Hertzmes hands TQSL the QSOs to sign and "
-       "upload."),
+        Field("user", "LoTW USER NAME", optional=True),
+        Field("web_password", "LoTW WEBSITE PASSWORD", secret=True, optional=True),
+    ], "Uploads: LoTW only accepts logs signed by ARRL's TQSL program, which must be installed "
+       "with your callsign certificate; Hertzmes hands TQSL each saved contact. Confirmations: "
+       "with your LoTW website user name and password, Hertzmes asks LoTW which contacts have "
+       "been confirmed (once a day, and with GET CONFIRMATIONS)."),
 ]}
 
 
@@ -122,10 +133,29 @@ QRZ_URL = "https://logbook.qrz.com/api"
 
 
 def _qrz_call(cfg: dict, params: dict) -> dict:
-    status, body = _request(cfg.get("url") or QRZ_URL, _form({"KEY": cfg["key"], **params}))
-    if status != 200:
-        return {"RESULT": "FAIL", "REASON": f"HTTP {status}"}
-    return {k: v[0] for k, v in urllib.parse.parse_qs(body.strip(), keep_blank_values=True).items()}
+    """QRZ's answer as a dict, with the HTTP status under "HTTP".
+
+    QRZ says why it refused in the body even when the status is not 200 (seen on the real
+    server, 2026-11-22: an unknown key is HTTP 401 with RESULT=AUTH&REASON=invalid api key),
+    so the body is read whatever the status."""
+    status, body = _request(cfg.get("url") or QRZ_URL, _form({"KEY": cfg["key"].strip(), **params}))
+    r = {k: v[0].strip() for k, v in
+         urllib.parse.parse_qs(body.strip(), keep_blank_values=True).items()}
+    if "RESULT" not in r:
+        # not QRZ's own answer: a web page from whatever stands in front of it
+        r = {"RESULT": "AUTH" if status in (401, 403) else "FAIL",
+             "REASON": f"HTTP {status} {_short(body, 100)}".strip()}
+    r["HTTP"] = str(status)
+    return r
+
+
+def _qrz_refusal(r: dict) -> str:
+    reason = _short(r.get("REASON", "")) or f"HTTP {r.get('HTTP', '?')}"
+    if "invalid api key" in reason.lower():
+        return ("QRZ does not know this key: " + reason + ". Copy it again from QRZ.com > "
+                "My Logbook > Settings (the key of the logbook, not the XML data password).")
+    return ("QRZ refused this key: " + reason + ". Using a logbook from another program "
+            "needs a paid QRZ subscription (XML Logbook Data or higher).")
 
 
 def _qrz_upload(cfg: dict, q: Qso, my_call: str, my_grid: str) -> Result:
@@ -134,8 +164,7 @@ def _qrz_upload(cfg: dict, q: Qso, my_call: str, my_grid: str) -> Result:
     if result in ("OK", "REPLACE"):
         return Result(True, f"logged (id {r.get('LOGID', '?')})")
     if result == "AUTH":
-        return Result(False, "QRZ refused the API key (wrong key, or no subscription): "
-                             + _short(reason), stop=True)
+        return Result(False, _qrz_refusal(r), stop=True)
     if "duplicate" in reason.lower():
         return Result(True, "already in the QRZ logbook")
     return Result(False, "QRZ: " + (_short(reason) or "no result in reply"))
@@ -145,6 +174,8 @@ def _qrz_test(cfg: dict) -> Result:
     r = _qrz_call(cfg, {"ACTION": "STATUS"})
     if r.get("RESULT") == "OK":
         return Result(True, "QRZ accepted the key")
+    if r.get("RESULT") == "AUTH":
+        return Result(False, _qrz_refusal(r))
     return Result(False, "QRZ: " + (_short(r.get("REASON", "")) or r.get("RESULT", "no reply")))
 
 
@@ -281,10 +312,65 @@ def _lotw_test(cfg: dict) -> Result:
                   "TQSL was not found. Install it from the ARRL LoTW site first.")
 
 
+# ---- HamQTH.com -------------------------------------------------------------------------------
+# A contact corrected after HamQTH accepted it: qso id -> the contact as HamQTH has it, so
+# that the corrected one replaces it there instead of being added beside it. Kept only while
+# the program runs; after a restart a corrected contact is simply added.
+_HAMQTH_REPLACES: dict[int, Qso] = {}
+
+
+def hamqth_replaces(old: Qso) -> None:
+    """Note that the contact with old.id was changed here after HamQTH had accepted it."""
+    if old.id is not None:
+        _HAMQTH_REPLACES.setdefault(old.id, old)
+
+
+def _hamqth_client(cfg: dict):
+    return hamqth.client_for(cfg["callsign"], cfg["password"], cfg.get("url") or "")
+
+
+def _hamqth_upload(cfg: dict, q: Qso, my_call: str, my_grid: str) -> Result:
+    try:
+        client = _hamqth_client(cfg)
+        fields = hamqth.qso_fields(q, my_grid)
+        old = _HAMQTH_REPLACES.get(q.id)
+        status, detail = 0, ""
+        if old is not None:
+            status, detail = client.replace_qso(hamqth.qso_key(old), fields)
+            if 200 <= status < 300:
+                _HAMQTH_REPLACES.pop(q.id, None)
+                return Result(True, "corrected in the HamQTH log")
+        if old is None or status == 404:         # not there to replace (or never was): add it
+            status, detail = client.add_qso(fields)
+            _HAMQTH_REPLACES.pop(q.id, None)
+            if status == 201:
+                return Result(True, "added to the HamQTH log")
+    except hamqth.AuthError as e:
+        return Result(False, str(e), stop=True)
+    except hamqth.HamQthError as e:
+        return Result(False, str(e), stop=True)
+    if status == 409:
+        _HAMQTH_REPLACES.pop(q.id, None)
+        return Result(True, "already in the HamQTH log")
+    if status == 422:
+        return Result(False, "HamQTH did not accept the contact: " + detail)
+    if status == 403:
+        return Result(False, "HamQTH: this login may not write to that log: " + detail, stop=True)
+    return Result(False, f"HamQTH is not answering properly ({detail})", stop=True)
+
+
+def _hamqth_test(cfg: dict) -> Result:
+    try:
+        _hamqth_client(cfg).login()
+    except hamqth.HamQthError as e:
+        return Result(False, str(e))
+    return Result(True, "HamQTH accepted the login")
+
+
 # ---- dispatch -----------------------------------------------------------------------------------
-_UPLOAD = {"qrz": _qrz_upload, "clublog": _clublog_upload, "eqsl": _eqsl_upload,
+_UPLOAD = {"hamqth": _hamqth_upload, "qrz": _qrz_upload, "clublog": _clublog_upload, "eqsl": _eqsl_upload,
            "wavelog": _wavelog_upload}
-_TEST = {"qrz": _qrz_test, "wavelog": _wavelog_test, "lotw": _lotw_test}
+_TEST = {"hamqth": _hamqth_test, "qrz": _qrz_test, "wavelog": _wavelog_test, "lotw": _lotw_test}
 
 
 def upload(service_key: str, cfg: dict, qsos: list[Qso], my_call: str, my_grid: str = "",

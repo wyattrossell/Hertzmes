@@ -43,6 +43,7 @@ class RigManager(QObject):
         self._tx_seen = False                # this radio has reported "transmitting" while keyed
         self._tx_warned = False              # the operator has been told this keying is not going out
         self._want_freq: int | None = None
+        self._want_tx: int | None = None
         self._fails = 0
         self._q: queue.Queue = queue.Queue()
         self._stop = False
@@ -62,11 +63,37 @@ class RigManager(QObject):
         if first:
             self._q.put(self._apply_freq)
 
+    def set_tx_freq(self, hz: int) -> None:
+        """A transmit frequency of its own (split), for radios whose driver has `tx_tune`."""
+        first = self._want_tx is None
+        self._want_tx = int(hz)
+        if first:
+            self._q.put(self._apply_tx)
+
+    @property
+    def cat(self) -> bool:
+        """False when the connected radio is tuned by hand (audio and a keying line only)."""
+        return bool(getattr(self._rig, "cat", True))
+
+    @property
+    def receive_only(self) -> bool:
+        """True when what is connected has no transmitter (an SDR receiver by itself)."""
+        return bool(getattr(self._rig, "receive_only", False))
+
+    @property
+    def tx_tune(self) -> bool:
+        """True when the connected radio can be given a transmit frequency of its own."""
+        return bool(getattr(self._rig, "tx_tune", False))
+
     def set_mode(self, mode: Mode) -> None:
         self._q.put(lambda: self._need_rig().set_mode(mode))
 
     def set_ptt(self, on: bool) -> None:
         self._q.put(lambda: self._set_ptt(on))
+
+    def split_off(self) -> None:
+        """Take the radio out of split (the outcome shows in the next state)."""
+        self._q.put(lambda: self._need_rig().split_off())
 
     def shutdown(self) -> None:
         """Drop PTT, close the port and stop the worker. Safe to call twice."""
@@ -138,7 +165,7 @@ class RigManager(QObject):
             self._ptt_line = None
         was = self.connected
         self._rig, self._ptt_on, self.connected = None, False, False
-        self._want_freq = None
+        self._want_freq = self._want_tx = None
         if was:
             self.state = RigState()
             self.stateChanged.emit(self.state)
@@ -149,7 +176,14 @@ class RigManager(QObject):
         if hz is not None:
             self._need_rig().set_freq(hz)
 
+    def _apply_tx(self) -> None:
+        hz, self._want_tx = self._want_tx, None
+        if hz is not None:
+            self._need_rig().set_tx_freq(hz)
+
     def _key(self, on: bool) -> None:
+        if on and getattr(self._rig, "receive_only", False):
+            raise RigError("This is a receiver: it cannot transmit.")
         method = self.preset.ptt if self.preset else "cat"
         if method == "cat":
             self._rig.set_ptt(on)
