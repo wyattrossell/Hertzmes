@@ -55,7 +55,9 @@ def pump(sec=0.2):
 
 def answer(action, fill=None, button_text=None):
     def press():
-        dlg = next(w for w in app.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible())
+        shown = [w for w in app.topLevelWidgets() if isinstance(w, QDialog) and w.isVisible()]
+        # the form opened over the transponder window when there is one, else whatever asks (DELETE?)
+        dlg = next((w for w in shown if isinstance(w, FormDialog)), shown[0]) if fill else shown[0]
         if fill:
             for key, text in fill.items():
                 dlg.edits[key].setText(text)
