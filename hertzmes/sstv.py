@@ -409,3 +409,53 @@ class Decoder:
         if y % 2:
             self._chroma.pop(("Y", y - 1), None)
             self._chroma.pop(("Y", y), None)
+
+
+# ==========================================================================================
+# Where SSTV is found
+# ==========================================================================================
+# (name, dial frequency Hz, mode). 80 m to 10 m are the SSTV frequencies in the ARRL band plan
+# (arrl.org/band-plan, read 2026-11-23), on the sideband speech uses on that band. 6 m and
+# 2 m are not in that plan: they are the ones usually quoted among amateurs, FROM MEMORY.
+# The last is where the International Space Station sends pictures during ARISS events
+# (FM, mode PD120).
+STANDARD = (
+    ("80 m", 3_845_000, "LSB"),
+    ("40 m", 7_171_000, "LSB"),
+    ("20 m", 14_230_000, "USB"),
+    ("15 m", 21_340_000, "USB"),
+    ("10 m", 28_680_000, "USB"),
+    ("6 m", 50_680_000, "USB"),
+    ("2 m", 145_500_000, "FM"),
+    ("ISS", 145_800_000, "FM"),
+)
+AUTO_NEVER = ("ISS",)       # only ever chosen by hand
+
+
+def covered(coverage: str, name: str, mode: str) -> bool:
+    """Whether a radio whose model list entry says `coverage` ("HF/6m", "2m/70cm", "any")
+    has the band of a standard frequency."""
+    parts = {p.strip().lower() for p in coverage.replace(" ", "").split("/")} if coverage else set()
+    if not parts or "any" in parts or any("hz" in p for p in parts):
+        return True
+    band = name.replace(" ", "").lower()
+    if band in parts:
+        return True
+    if band in ("6m", "2m"):
+        return "vhf" in parts
+    return "hf" in parts and mode != "FM"
+
+
+def auto_frequency(radio_hz: int, coverage: str = "", fm_only: bool = False) -> tuple:
+    """The standard SSTV frequency to go to from where the radio is now: the one on the band
+    it is on, else the nearest band that has one (by ratio, as bands go), among those the
+    radio covers. (name, Hz, mode)."""
+    import math
+
+    usable = [e for e in STANDARD if e[0] not in AUTO_NEVER and covered(coverage, e[0], e[2])
+              and (not fm_only or e[2] == "FM")]
+    if not usable:
+        usable = [e for e in STANDARD if e[0] not in AUTO_NEVER and (e[2] == "FM") == fm_only] or [STANDARD[2]]
+    if radio_hz <= 0:
+        return next((e for e in usable if e[0] == "20 m"), usable[0])
+    return min(usable, key=lambda e: abs(math.log(radio_hz / e[1])))

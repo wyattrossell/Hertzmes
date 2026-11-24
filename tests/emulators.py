@@ -101,6 +101,12 @@ class KenwoodEmu:
         if c == "RX":
             self.tx = "0"
             return ""
+        if c.startswith("KS") and len(c) == 5 and c[2:].isdigit():      # keyer speed (QMX)
+            self.wpm = int(c[2:])
+            return ""
+        if c.startswith("KY "):                                          # send this text in Morse (QMX)
+            self.keyed = getattr(self, "keyed", []) + [c[3:]]
+            return ""
         if c == "SM0" and not self.elecraft:
             return "SM00015;"
         if c == "SM" and self.elecraft:
@@ -112,10 +118,14 @@ class YaesuEmu:
     def __init__(self, id_code="0670", baud=38400, digits=9):
         self.id_code, self.baud, self.digits = id_code, baud, digits
         self.freq, self.mode, self.tx = 7_074_000, "C", "0"
+        self.meters = {"4": 0, "5": 120, "6": 10}          # ALC, power, SWR as the radio's RM command gives them
+        self.memory, self.played, self.wpm, self.break_in = {}, [], 0, "0"
+        self.log = []
 
     def feed(self, data):
         out = b""
         for cmd in data.decode("latin1").split(";")[:-1]:
+            self.log.append(cmd)
             out += self.handle(cmd).encode()
         return out
 
@@ -139,6 +149,20 @@ class YaesuEmu:
             return ""
         if c == "SM0":
             return "SM0130;"
+        if c in ("RM4", "RM5", "RM6"):
+            return f"{c}{self.meters[c[2]]:03d};"
+        if c.startswith("KS") and len(c) == 5 and c[2:].isdigit():
+            self.wpm = int(c[2:])
+            return ""
+        if c in ("BI0", "BI1"):
+            self.break_in = c[2]
+            return ""
+        if c.startswith("KM") and len(c) > 3 and c[2] in "12345" and len(c) - 3 <= 50:
+            self.memory[c[2]] = c[3:]
+            return ""
+        if c == "KY6":
+            self.played.append(self.memory.get("1", ""))
+            return ""
         return "?;"
 
 

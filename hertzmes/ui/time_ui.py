@@ -30,6 +30,7 @@ class TimeManager(QObject):
         self.ctx = ctx
         self.status = ""
         self.gps_grid = ""
+        self.gps_fix: tuple[float, float] | None = None      # the receiver's last position (lat, lon), exactly
         self.last_dts: list[float] = []        # timing of FT8/FT4 decodes in the last 90 s
         self._dt_log: list[tuple[float, float]] = []
         self._gps: timesync.GpsReader | None = None
@@ -116,6 +117,7 @@ class TimeManager(QObject):
         clock.set(offset, "gps")
         if fix.lat is not None and fix.lon is not None and fix.valid:
             self.gps_grid = latlon_to_grid(fix.lat, fix.lon)
+            self.gps_fix = (float(fix.lat), float(fix.lon))
             # a station on the move: the receiver says where it is, so the grid follows (to the
             # six-character square, about five kilometres), and the operator is told when it changes
             s = self.ctx.settings

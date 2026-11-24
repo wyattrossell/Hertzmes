@@ -586,6 +586,143 @@ Hamlib's `rigs/kenwood/tmd710.c` were read through the web-fetch agent instead o
   during TX; the baud rate set in the user's radio (menu 519); what PC 1 is called.
   Do not key it without the user's word that a dummy load or antenna is on it.
 
+## The colour street map and SSTV tuning (built 2026-11-23, late)
+
+The user: "I want a better map on the APRS page. Something that is in color like a apple or
+google map. it does not have to be to detailed but I would like to know where cities,
+counties, and primary streets are located in a easy to see format." And: "on the SSTV page
+there is no button or way to tune the radio ... I want an auto tune button with a manual
+overide for special events. Use standard frequencies for SSTV".
+- My decision, told to the user: the map stays OFFLINE (the program is for the field), drawn
+  from data kept in the program, not from an online map service.
+- `hertzmes/basemap/` (31 MB of `.npz`, made by `devtools/build_basemap.py`): Natural Earth
+  land / lakes / rivers / urban areas / borders / non-US roads, the Census Bureau's
+  `cb_2023_us_county_5m` (county AND US state lines are derived from it: a line found in
+  two counties is drawn once, as a state line if the counties are in different states) and
+  TIGER/Line 2023 `prisecroads` for every state (S1100 = freeway class; S1200 with RTTYP U
+  or S = US and state highways; named-only S1200 roads are left out), GeoNames `cities1000`.
+  The downloads (about 480 MB) were in the session's scratch folder and are NOT kept: the
+  builder's docstring lists them, and `devtools/get_basemap_sources.sh` fetches them again
+  with plain curl (nothing about the user or the project is sent).
+- `hertzmes/basemap.py` (no Qt): Web-Mercator world coordinates (0..1), `Layer.pieces()` /
+  `.rings()`, `places()`, `labels()`, `plan(zoom)` (which layers and classes at each zoom,
+  1 to 13). Three copies of the roads: `roads_lo` (interstates, z5-7), `roads_mid` (+ US
+  highways, z8-10), `roads_hi` (+ state highways, z11+).
+- `hertzmes/ui/streetmap.py` (`StreetMap`): renders into a pixmap kept until the view
+  changes; palettes day / dark / night (`map_style`, the DARK button; the night theme is
+  always red). `pages_map.TrackMap` now extends it. The GRID and PROP maps still use the
+  old `GridMap` and `places.json`.
+- LEARNED, AND IT MATTERS: in Qt a cosmetic pen exactly 1.0 wide takes a path a hundred
+  times quicker than any other width (60,000 points: 7 ms against 1,100 ms), and wide
+  lines are several times quicker drawn piece by piece with `drawPolyline` than as one
+  `strokePath`. Filled areas are cut along a grid and drawn WITHOUT antialiasing, or
+  hairlines show where the squares meet.
+- GeoNames has "Meads", a hamlet in Boyd County KY, with 288,649 people: left out by name
+  in the builder (`WRONG`). There may be others like it elsewhere.
+- Tests `tests/test_basemap.py`; check `27` (colours at London KY, zoom, drag, DARK, HOME).
+- Not done: street names and streets inside towns, country names, river and lake names,
+  pinch zoom, the same map on the GRID and PROP pages.
+- SSTV: `sstv.STANDARD` and `sstv.auto_frequency()`; AUTO TUNE and FREQUENCIES
+  (`SstvTune`) on the SSTV panel; setting `sstv_special`. 80 m to 10 m are from the ARRL
+  band plan page (fetched that night: 3.845, 7.171, 14.230, 21.340, 28.680); 6 m 50.680 and
+  2 m 145.500 FM are FROM MEMORY and the user was told. On a radio whose model has
+  `data_mode` the data sideband is chosen (my choice). Tests in `test_sstv.py`, check `09`.
+
+## Band plan by license class, and fox hunting (built 2026-11-23 / 24, night)
+
+Band plan. The user: "on the log page between the number of QSO and the edit button I want
+a drop down that allows you to select a band plan for each band ... where digital begins and
+ends, CW begins and ends, voice/phone begins or end ... In the setting page have the user
+select which level license they are and this should dictate what is displayed".
+- `hertzmes/bandplan.py` (no Qt): `BANDS` (160 m to 70 cm), each with `rules` (what each US
+  class may send where: ARRL's frequency-allocations page, which gives the FCC rules; the
+  web-fetch agent also read 97.301 / 97.305 / 97.307 at law.cornell.edu) and `usual` (the
+  ARRL band plan page). `plan(band, license)` cuts the band at every edge of both and
+  returns open and closed segments and the spots that license may use. Lines marked "from
+  memory" in the data: FT8 frequencies, APRS 144.390, ISS 145.800, and digital starting at
+  7.070 and 24.915 (ARRL says 7.080 and 24.920). The user was told.
+- 60 m is the 2026 arrangement as ARRL's page gives it: channels 5330.5, 5346.5, 5371.5,
+  5403.5 kHz and 5351.5-5366.5 kHz at 9.15 W ERP.
+- `ui/bandplan_ui.py` (`BandBar`, `BandPlanDialog`); `LogPage.plan` (a TouchCombo that goes
+  back to its caption); SETUP > STATION `license_class` ("" = not set = everything shown,
+  as for Extra, and the window says so: my choice). Display only: it does not tune and does
+  not block transmitting out of the license's segments (not asked for; offer it).
+- The user spells it "license": that spelling is used in everything the operator reads.
+- Tests `tests/test_bandplan.py`, check `34`.
+
+Fox hunting. The user: "I thought that we were going to have a tab for fox hunting were the
+radio receives the signal and the rotator turns to determine the direction and estimated
+distances ... i do not know how to determine distances but if this could be done I would
+like for this to be a feature." (Until then there was only FIND DIRECTION on the ROTOR page.)
+- Distance is by TRIANGULATION: bearings kept with the place each was taken from; where
+  they cross is the transmitter. `hertzmes/foxhunt.py` (no Qt): `Bearing`, `locate()`
+  (weighted least squares on a flat local plane, three rounds; refuses when the bearings
+  are within 8 degrees of parallel, all from one place, or cross behind the hunter; the
+  error assumes 10 degrees a bearing), `range_by_strength()` (a rough second figure from
+  two sweeps along the same line), `Hunt` (`foxhunt.json` in the data folder).
+- `ui/pages_fox.py` (`FoxPage`, `FoxMap` on the colour street map), a MORE tile "FOX".
+  The sweep is `df.Survey`, as on the ROTOR page; the level is the SDR's `level_db`, or a
+  CAT radio's S-meter times 6 dB. Where the hunter is: MY SPOT then a tap on the map, else
+  the GPS receiver (`TimeManager.gps_fix`, new), else the grid square (the page says that
+  is too rough).
+- Tests `tests/test_foxhunt.py`, check `35` (two sweeps from two places cross 21 m from the
+  pretend transmitter). NEVER TRIED ON A REAL SIGNAL: no antenna yet, the rotator hardware
+  is not finished. The S-meter path has no check of its own.
+- Not done: bearings from magnetic north, a moving (vehicle) track from the GPS, sharing a
+  hunt between two stations.
+
+## A batch of station tools, and Artemis (built 2026-11-24, small hours)
+
+The user chose from a list I gave of what their gear (rotator, HackRF, TM-V71A, QMX, X6100,
+TYT MD-390 Plus, FT-891) could do that was not yet built: "let do the repeater finder, antenna
+pattern and true-north calibration with the rotator, weather-ballon chase. automatic transmit
+audio level, true CW keying, point the rotator at things on the map, ISS packet digipeater
+helper, APRS digipeater for events, 9600-baud packets". NOT wanted: a lock-out between two
+radios ("I do not plan on running two radios at once"). The MD-390 goes on the Digirig Lite
+with the Baofeng's two-pin cable (the user confirmed). Then: "I have found another program
+that I would like to integrate into my own. It is called Artemis."
+- Repeaters: `hertzmes/repeaters.py` (`SEGMENTS`, `carriers`, `ToneMeter` incl. `offset_hz`,
+  `Book` -> `repeaters.json`, `export_chirp`), `ui/pages_repeaters.py` (MORE tile). The
+  finder uses `ctx.sdr.wide` and `decoders.Bank.disc_listeners` (new). A spectrum bin cannot
+  tell 146.9375 from 146.940: the channel is settled from the discriminator's average while
+  the tone is measured. `TmV71Rig.write_memory` (`cmd_me_set`, `cmd_mn_set`: ME field widths
+  from Hamlib's push_me; MN and the six-letter limit FROM MEMORY; never on the radio).
+- Balloons: `hertzmes/sonde.py` (helper-written from rs1729/RS; reproduces that decoder's
+  published frames and decoded two real recordings from that repository), fed from
+  `Bank._disc` on 400 to 406.1 MHz; `hertzmes/balloon.py` (`Flight`, landing prediction);
+  `tracks.BALLOON`, `Track.alt_m` / `.aim`, `tracks.look_at`; MAP page SONDES.
+- 9600 baud: `hertzmes/g3ruh.py` (helper-written from Dire Wolf's source), `pkt_baud`,
+  `AudioEngine.fast_sink` / `transmit_fast` (the sound card's own 48 kHz), `DigiPage.transmit(
+  fast=True)`; from the SDR through `Bank.fast_packet`.
+- Packet TOOLS (`panel_packet.PacketTools`): `ax25.digipeat` / `Dupes` / `via_space_station`,
+  setting `aprs_digi` ("" | fill | wide), off by default, the button reads DIGI ON.
+- Rotator: `RotorManager.correction` (setting `rotor_north`; 0 changes nothing), `df.pattern`,
+  `df.north_correction`, SET TRUE NORTH in `DirectionFinder`; MAP > POINT ANTENNA.
+- CW by the radio's keyer: `Rig.keys_cw` / `send_cw` / `stop_cw`, `RigManager.send_cw(text,
+  wpm, seconds)` (held to the TX watchdog's time, shown as transmitting until it should be
+  done). QMX: `KS`, `KY text;` (its CAT manual). Yaesu: `KS`, `BI1`, `KM1text`, `KY6` (KM, KS,
+  BI from the FT-891 CAT book; that KY6 plays what KM1 loaded is Hamlib FROM MEMORY). Used
+  only while the radio is in CW mode; otherwise the tone as before.
+- Auto level: `hertzmes/txlevel.py`, `YaesuRig.poll` reads RM4 / RM5 / RM6 while transmitting
+  into `RigState.extra` ({"alc", "power", "swr"}, 0 to 255, scale unchecked), `tx_auto_level`.
+- Artemis: `hertzmes/sigid.py`, `ui/pages_signals.py` (MORE tile). The database is FETCHED by
+  the user's own tap from raw.githubusercontent.com/AresValley/Artemis-Database (index.json,
+  then each signal.json) into `sigid\` in the data folder, not shipped: its data licence is
+  not stated. Pictures on first look. One record was fetched by me to see the layout.
+- MORE now has ten tiles (five rows): they fit at 853x533 (check 37 looks).
+- Tests: `test_station_tools.py`, `test_repeaters.py`, `test_sonde.py`, `test_g3ruh.py`,
+  `test_sigid.py`, more in `test_decoders.py`; checks `36`, `37`.
+- 909 tests passed. In the full run of the 37 screen checks (with the user's own copy of the
+  program running beside it) three failed: `27` (it expected the old list of map kinds: put
+  right), `04` again on "FT4 contact logged" (the third time in a full run; it has never
+  failed by itself), and `36` once with a StopIteration in its own `in_dialog` helper AFTER
+  every step had done its work (a timer left over that found no window: not explained). All
+  three then passed run one at a time, `36` twice. If `36` does it again, look at which
+  `in_dialog` leaves a timer behind.
+- NOTHING IN THIS BATCH HAS MET A RADIO, A ROTATOR OR A REAL SIGNAL through this program.
+- The user also asked for a prompt to give Claude on the web for designing 3D-printable
+  antennas (moonbounce, hydrogen line, GOES) with forming jigs: given in the chat, not kept.
+
 ## Nicknames (built 2026-11-22)
 
 The user: "people do not normally remember callsigns very well. I want there to be an

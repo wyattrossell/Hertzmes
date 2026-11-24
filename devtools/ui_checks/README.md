@@ -115,10 +115,30 @@ data folder, never your real Hertzmes settings.
   pictures in scratch folders) and MY FREQUENCIES in the SAT page's transponder window;
   about ten seconds.
 
+- `27_map.py` also checks the street map itself since 2026-11-23: its colours at a known
+  place (land, a freeway, water, a town's area), the zoom buttons, dragging, DARK, the
+  night theme and HOME. `09_sstv.py` also checks AUTO TUNE and the FREQUENCIES window.
+
 - `33_tmv71.py` drives the Kenwood TM-V71A against the pretend radio (a preset whose port
   is `SIM` connects to `hertzmes/rig/tmv71_sim.py`): the panel on the RIG page, keying
   refused out of band, a pass on both bands from the SAT page, the pass watchdog, the
   callsign reminder, the event log; about forty seconds, real time (run it alone).
+
+- `34_band_plan.py` drives the BAND PLAN box on the LOG page and LICENSE CLASS in SETUP >
+  STATION: what a General, a Technician and nobody in particular are shown; ten seconds.
+
+- `35_fox_hunt.py` drives MORE > FOX with the simulated rotator and a stand-in HackRF: two
+  sweeps from two places (set with MY SPOT and a tap on the map), the crossing and its
+  distance, a bearing by hand, DELETE and NEW HUNT; about a minute and a half, real time
+  (run it alone).
+
+- `36_station_tools.py` drives the packet TOOLS window (digipeater, the space station's
+  set-up), SET TRUE NORTH after a direction sweep, POINT ANTENNA on the map (a station, then
+  a balloon) and MORE > REPEATERS (found with a stand-in HackRF, saved as a file, written to
+  the pretend TM-V71A); about two minutes, real time (run it alone).
+
+- `37_signals.py` drives MORE > SIGNALS with a stand-in for the internet: fetching the
+  database, matching by frequency, width, the SCAN page's choice and words; ten seconds.
 
 Since 2026-11-23 the window really is 853x533 in these checks (it used to come up wider
 than asked, because sizes were worked out before the theme was applied). A check that

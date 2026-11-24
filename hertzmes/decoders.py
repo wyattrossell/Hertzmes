@@ -17,6 +17,7 @@ import numpy as np
 from . import sdr
 
 AIS_CHANNELS = (161_975_000, 162_025_000)
+SONDE_BAND = (400_000_000, 406_100_000)      # weather balloons (radiosondes)
 ADSB_HZ = 1_090_000_000
 ADSB_RATE = 2_000_000
 
@@ -39,6 +40,8 @@ class Bank:
         self._cw_text, self._cw_since = "", 0.0
         self._last: dict[str, float] = {}
         self.dropped = 0
+        self.fast_packet = lambda: False     # True while 9600-baud packet is wanted (the PKT panel's speed)
+        self.disc_listeners: list = []       # fn(discriminator block at 48 kHz), on the receiver's thread
 
     def attach(self) -> None:
         self.rx.passive.append(self._audio)
@@ -78,8 +81,15 @@ class Bank:
         self._put(("wfm", self.rx.freq, self.rx.mode, d.astype(np.float32)))
 
     def _disc(self, d: np.ndarray) -> None:
-        if any(abs(self.rx.freq - ch) <= 6000 for ch in AIS_CHANNELS):
-            self._put(("disc", self.rx.freq, self.rx.mode, d.astype(np.float32)))
+        for fn in list(self.disc_listeners):
+            fn(d)
+        freq = self.rx.freq
+        if any(abs(freq - ch) <= 6000 for ch in AIS_CHANNELS):
+            self._put(("disc", freq, self.rx.mode, d.astype(np.float32)))
+        elif SONDE_BAND[0] <= freq <= SONDE_BAND[1]:
+            self._put(("sonde", freq, self.rx.mode, d.astype(np.float32)))
+        elif self.fast_packet():
+            self._put(("fast", freq, self.rx.mode, d.astype(np.float32)))
 
     # ---- the decoders' thread ---------------------------------------------------------------
     def _fresh(self, freq: int, mode: str) -> None:
@@ -90,6 +100,11 @@ class Bank:
         self._dec = {"ax25": ax25.Demodulator(), "same": same.Decoder(), "ais": ais.Demodulator(),
                      "cw": cw.Decoder(), "rds": rds.Decoder(freq_mhz=freq / 1e6), "navtex": navtex.Decoder(),
                      "fax": wefax.Decoder()}
+        for name, module in (("sonde", "sonde"), ("fast", "g3ruh")):       # the fast-data decoders
+            try:
+                self._dec[name] = __import__(f"hertzmes.{module}", fromlist=["Demodulator"]).Demodulator()
+            except Exception:
+                self._dec.pop(name, None)
         self._key, self._cw_text = (freq, mode), ""
 
     def _say(self, kind: str, freq: int, text: str, again_s: float = 30.0) -> None:
@@ -128,6 +143,21 @@ class Bank:
                         if rep is not None:
                             self._on_report("ship", rep)
                             self._say("SHIP", freq, rep.summary(), again_s=5.0)
+                elif what == "sonde":
+                    if "sonde" in self._dec:
+                        for rep in self._dec["sonde"].feed(data):
+                            self._on_report("balloon", rep)
+                            if rep.lat is not None:
+                                self._say("SONDE", freq, rep.summary()[:9] + " " + rep.summary()[9:], again_s=30.0)
+                elif what == "fast":
+                    if "fast" in self._dec:
+                        for frame in self._dec["fast"].feed(data):
+                            rep = ax25.parse_aprs(frame)
+                            known = getattr(rep, "kind", "other") != "other"
+                            if rep.lat is not None:
+                                self._on_report("aprs", rep)
+                            self._say("APRS" if known else "PACKET", freq,
+                                      (rep.summary() if known else str(frame)) + "  (9600)")
                 elif mode == sdr.NFM:
                     for frame in self._dec["ax25"].feed(data):
                         rep = ax25.parse_aprs(frame)

@@ -133,6 +133,20 @@ def cmd_dual_set(single: bool) -> str:
     return f"DL {1 if single else 0}"
 
 
+def cmd_me_set(channel: int, fo: Fo, lockout: int = 0) -> str:
+    # ME: one memory channel. Sixteen fields: channel(3), then the same twelve as FO after its band
+    # (frequency, step, shift, reverse, tone, CTCSS, DCS, tone no, CTCSS no, DCS no, offset, mode),
+    # then transmit frequency Hz(10, zero unless it is an odd split), transmit step(1), lock-out(1).
+    # The widths are Hamlib's (tmd710.c, push_me), as reported 2026-11-23. NOT TRIED ON A RADIO.
+    return (f"ME {channel:03d},{fo.freq:010d},{fo.step:X},{fo.shift},{fo.reverse},{fo.tone},{fo.ctcss},{fo.dcs},"
+            f"{fo.tone_no:02d},{fo.ctcss_no:02d},{fo.dcs_no:03d},{fo.offset:08d},{fo.mode},{0:010d},{fo.step:X},"
+            f"{lockout}")
+
+
+def cmd_mn_set(channel: int, name: str) -> str:
+    return f"MN {channel:03d},{name}"                # a memory's name (six characters on this radio; FROM MEMORY)
+
+
 def parse_fo(payload: str) -> Fo:
     """The part of an FO answer after "FO "."""
     p = [x.strip() for x in payload.split(",")]
@@ -427,6 +441,27 @@ class TmV71Rig(TransportRig):
         new = replace(fo, **self._tone_fields())
         if new != fo:
             self._put(new)
+
+    def write_memory(self, channel: int, out_hz: int, offset_hz: int, tone_hz: float = 0.0, name: str = "") -> None:
+        """Store a repeater (or a simplex frequency) in one of the radio's memory channels:
+        what it transmits on, which way and how far its input is, and the tone to send."""
+        if not 0 <= int(channel) <= 999:
+            raise RigError("memory channels are 0 to 999")
+        hz, step = nearest_channel(int(out_hz))
+        tone = dict(tone=1, tone_no=tone_number(tone_hz)) if tone_hz else dict(tone=0)
+        fo = Fo(0, hz, step, SHIFT_UP if offset_hz > 0 else SHIFT_DOWN if offset_hz < 0 else SHIFT_NONE,
+                offset=abs(int(offset_hz)) or 600_000, **tone)
+        for f in transmit_freqs(fo):
+            if not in_ham_band(f):
+                raise RigError(f"memory {channel} not written: it would transmit on {f / 1e6:.4f} MHz, outside "
+                               f"{HAM_TEXT}")
+        self._ask(cmd_me_set(int(channel), fo))
+        label = "".join(ch for ch in name.upper() if ch.isalnum() or ch in " -/")[:6]
+        if label:
+            try:
+                self._ask(cmd_mn_set(int(channel), label))
+            except RigError:
+                pass                             # the frequency is stored; a name is a nicety
 
     def split_off(self) -> None:
         """Transmit on the band that is being received again."""

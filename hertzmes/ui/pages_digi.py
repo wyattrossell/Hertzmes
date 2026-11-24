@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QListWidget
                                QListWidgetItem, QPlainTextEdit, QSizePolicy, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from .. import secure, simband, timesync
+from .. import secure, simband, timesync, txlevel
 from ..dsp import FS
 from ..ft8 import codec, decoder
 from ..logbook import Qso
@@ -650,6 +650,10 @@ class DigiPage(QWidget):
         lay.addWidget(self.status)
 
         ctx.audio.spectrum.connect(self._row)
+        self.auto_level = txlevel.AutoLevel()
+        self._swr_told = False
+        ctx.rig.stateChanged.connect(self._meters)
+        ctx.rig.connectionChanged.connect(lambda *_: self.auto_level.reset())
         ctx.audio.txChanged.connect(self._tx_changed)
         ctx.audio.runningChanged.connect(self._audio_state)
         # the reminder is given again after the radio has been disconnected (not on the "connected"
@@ -785,8 +789,9 @@ class DigiPage(QWidget):
             self.sig_lbl.setText(self.panel.status(peak_db))
 
     # ---- transmit (shared by every mode) ----------------------------------------------
-    def transmit(self, samples, lead_ms: int = 250) -> bool:
-        """Key the radio, wait lead_ms, play samples, unkey. False if it cannot start."""
+    def transmit(self, samples, lead_ms: int = 250, fast: bool = False) -> bool:
+        """Key the radio, wait lead_ms, play samples, unkey. False if it cannot start. `fast`:
+        the samples are at the sound card's own 48 kHz (9600-baud packet), not 12 kHz."""
         rig, audio = self.ctx.rig, self.ctx.audio
         if not rig.connected or not audio.running:
             self.ctx.error("Cannot transmit: connect a radio and wait for audio to start.")
@@ -797,7 +802,7 @@ class DigiPage(QWidget):
         if audio.tx_active or self.tx_pending:
             self.ctx.error("Already transmitting.")
             return False
-        seconds = len(samples) / FS
+        seconds = len(samples) / (48_000 if fast else FS)
         if seconds > float(self.ctx.settings.get("tx_timeout_s")) - 2:
             self.ctx.error(f"Message needs {seconds:.0f} s on air, longer than the TX "
                            "watchdog allows. Shorten it or raise the watchdog in SETUP.")
@@ -814,20 +819,40 @@ class DigiPage(QWidget):
         self._keyed = rig.preset.ptt != "none"          # VOX presets key from audio alone
         if self._keyed:
             rig.set_ptt(True)
-        QTimer.singleShot(lead_ms if self._keyed else 0, lambda: self._start_audio(samples))
+        QTimer.singleShot(lead_ms if self._keyed else 0, lambda: self._start_audio(samples, fast))
         return True
 
-    def _start_audio(self, samples):
+    def _start_audio(self, samples, fast: bool = False):
         if not self.tx_pending:                  # stopped before audio began
             self._unkey()
             return
         self.tx_pending = False
-        if not self.ctx.audio.transmit(samples):
+        audio = self.ctx.audio
+        if not (audio.transmit_fast(samples) if fast else audio.transmit(samples)):
             self._unkey()
+
+    def _meters(self, st) -> None:
+        """While a sound-card transmission is going out: what the radio's ALC and SWR meters say."""
+        if st.extra and "alc" in st.extra and self.ctx.audio.tx_active:
+            self.auto_level.reading(st.extra.get("alc"), st.extra.get("swr"))
+            if (st.extra.get("swr") or 0) >= txlevel.SWR_HIGH and not self._swr_told:
+                self._swr_told = True
+                self.ctx.error("The radio's SWR meter is reading high on this transmission: check the antenna and "
+                               "tuner. (The meter's scale has not been checked on this radio: read its own screen.)")
 
     def _tx_changed(self, active):
         self._tx_t0 = time.monotonic()
         self.panel.tx_changed(active)
+        if active:
+            self.auto_level.start()
+            self._swr_told = False
+        elif self.ctx.settings.get("tx_auto_level"):
+            # the radio said how its ALC took that one: set the audio for the next accordingly
+            change = self.auto_level.finish(int(self.ctx.settings.get("tx_level")))
+            if change is not None:
+                self.ctx.set("tx_level", change[0])
+                self.level.select_data(change[0])
+                self.ctx.info(change[1])
         if not active:
             QTimer.singleShot(150, self._unkey)   # let the audio tail clear the transmitter
 
@@ -838,6 +863,8 @@ class DigiPage(QWidget):
 
     def stop_tx(self):
         self.tx_pending = False
+        if self.ctx.rig.connected and self.ctx.rig.keys_cw and self.mode == "CW":
+            self.ctx.rig.stop_tx()               # Morse being keyed by the radio itself stops too
         self.ctx.audio.abort_tx()
         if not self.ctx.audio.tx_active:
             self._unkey()

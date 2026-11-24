@@ -121,6 +121,35 @@ class KenwoodRig(_AsciiRig):
             self._send("SP1" if self.qrplabs else "FT1")
             self._split = True
 
+    # ---- real Morse from the radio's own keyer (QRP Labs) -------------------------------------
+    # QMX CAT manual (firmware 1.04): "KY" followed by a space, the text, and ";" sends the text
+    # at once; its buffer holds 80 characters. "KS" sets the keyer speed in words a minute.
+    # NOT TRIED ON THE RADIO from this program yet.
+    CW_MAX = 78
+
+    @property
+    def keys_cw(self) -> bool:
+        return self.qrplabs
+
+    def send_cw(self, text: str, wpm: int) -> None:
+        if not self.qrplabs:
+            raise RigError("this radio cannot be keyed for Morse from here")
+        text = " ".join(text.upper().replace(";", " ").split())
+        if not text:
+            return
+        if len(text) > self.CW_MAX:
+            raise RigError(f"too long for the radio's keyer in one go ({len(text)} characters; {self.CW_MAX} is "
+                           "the most): send it in two parts")
+        if self._mode not in (Mode.CW, Mode.CWR):
+            raise RigError("put the radio in CW mode first: it keys real Morse only there")
+        self._send(f"KS{max(5, min(60, int(wpm))):03d}")
+        self._send("KY " + text)
+
+    def stop_cw(self) -> None:
+        if self.qrplabs:
+            self._send("RX")                     # the documented way back to receive; whether it empties the keyer's
+                                                 # buffer has not been seen on the radio
+
     def split_off(self) -> None:
         self._split = False
         if self.qrplabs:
@@ -142,10 +171,19 @@ _YA_CODES = {Mode.LSB: "1", Mode.USB: "2", Mode.CW: "3", Mode.FM: "4", Mode.AM: 
 
 
 class YaesuRig(_AsciiRig):
+    # FT-891 CAT Operation Reference Book (read 2026-11-23): RM4 / RM5 / RM6 read the ALC, power and
+    # SWR meters as 000 to 255; KS sets the keyer speed; KM1 loads keyer text memory 1 (50 characters);
+    # KY6 plays it; BI1 is break-in on. That KY6 (rather than KY1) plays what KM1 loaded is how Hamlib
+    # does it, FROM MEMORY: the manual's own table could not be read clearly. NOT TRIED ON A RADIO.
+    keys_cw = True
+    CW_MAX = 50
+
     def __init__(self, open_transport, model=None):
         super().__init__(open_transport, model)
         self._fa_width = 0       # 8 or 9 digits depending on model; learned from the radio
         self._smeter_ok = True
+        self._meters_ok = True
+        self._mode: Mode | None = None
 
     def poll(self) -> RigState:
         fa = self._query("FA")
@@ -153,8 +191,14 @@ class YaesuRig(_AsciiRig):
             raise RigError(f"unexpected FA reply: {fa!r}")
         self._fa_width = len(fa)
         st = RigState(freq=int(fa))
-        st.mode = _YA_MODES.get(self._query("MD0")[:1])
+        st.mode = self._mode = _YA_MODES.get(self._query("MD0")[:1])
         st.ptt = self._query("TX")[:1] in ("1", "2")
+        if st.ptt and self._meters_ok:           # while transmitting: what the radio's own meters say
+            try:
+                st.extra = {"alc": int(self._query("RM4")[:3]), "power": int(self._query("RM5")[:3]),
+                            "swr": int(self._query("RM6")[:3])}
+            except (RigError, ValueError):
+                self._meters_ok = False          # an older model without them: carry on without
         if not st.ptt and self._smeter_ok:
             try:
                 st.smeter = s_from_scale(int(self._query("SM0")[:3]), 130, 255)
@@ -175,3 +219,21 @@ class YaesuRig(_AsciiRig):
 
     def set_ptt(self, on: bool) -> None:
         self._send("TX1" if on else "TX0")
+
+    def send_cw(self, text: str, wpm: int) -> None:
+        text = " ".join(text.upper().replace(";", " ").split())
+        if not text:
+            return
+        if len(text) > self.CW_MAX:
+            raise RigError(f"too long for the radio's keyer memory ({len(text)} characters; {self.CW_MAX} is the "
+                           "most): send it in two parts")
+        if self._mode not in (Mode.CW, Mode.CWR):
+            raise RigError("put the radio in CW mode first: it keys real Morse only there")
+        self._send(f"KS{max(4, min(60, int(wpm))):03d}")
+        self._send("BI1")                        # break-in on, or the keyer plays to the sidetone only
+        self._send("KM1" + text)
+        self._send("KY6")
+
+    def stop_cw(self) -> None:
+        self._send("TX0")
+        self._send("BI0")                        # break-in off silences a memory that is still playing

@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import df, openrotator, sat, sdr, timesync
+from .. import df, foxhunt, openrotator, sat, sdr, timesync
 from ..rig import Mode
 from .widgets import (FormDialog, PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
                       touch_scroll)
@@ -223,12 +223,17 @@ class DirectionFinder(QDialog):
         self.text.setWordWrap(True)
         self.text.setMinimumWidth(300)
         self.go_btn = button("START", "primary", on_click=self._start)
+        # a transmitter whose true bearing is known shows how far out the rotator's north is
+        self.north_btn = button("SET TRUE NORTH", on_click=self._north)
+        self.north_btn.setEnabled(False)
         self.close_btn = button("CLOSE", on_click=self.reject)
+        self.found: float | None = None          # the bearing the last sweep found, if it was a clear one
         side = QVBoxLayout()
         side.setSpacing(8)
         side.addWidget(label("FIND DIRECTION", "title"))
         side.addWidget(self.text, 1)
         side.addWidget(self.go_btn)
+        side.addWidget(self.north_btn)
         side.addWidget(self.close_btn)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
@@ -238,7 +243,9 @@ class DirectionFinder(QDialog):
         rx = ctx.sdr
         self.text.setText(f"The receiver is on {ctx.rig.state.freq / 1e6:.4f} MHz {rx.mode}. START turns the antenna once "
                           "round (about a minute and a half), measuring that signal every 15°. It needs an "
-                          "antenna that favours one direction, and a signal that stays on the air.")
+                          "antenna that favours one direction, and a signal that stays on the air."
+                          + (f" True-north correction in use: {ctx.rotor.correction:+.1f}°."
+                             if ctx.rotor.correction else ""))
         ctx.sdr.add_sink(self._quiet)            # keeps the receiver running while this window is open
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -260,8 +267,50 @@ class DirectionFinder(QDialog):
             return
         self.survey = df.Survey()
         self.rose.readings, self.rose.peak = {}, None
+        self.found = None
+        self.north_btn.setEnabled(False)
         rotor.goto(self.survey.start(time.monotonic(), rotor.az), None)
         self.go_btn.setText("STOP")
+
+    def _north(self) -> None:
+        """The transmitter just found is one whose true bearing is known: from the difference,
+        work out how far the rotator's north is from true north, and correct for it from now on."""
+        ctx = self.ctx
+        if self.found is None:
+            return
+        v = FormDialog.ask(self.window(), "SET TRUE NORTH", [
+            ("true", "TRUE BEARING TO THIS TRANSMITTER (DEGREES), OR WHERE IT IS (LAT, LON), OR CLEAR", "", False)],
+            "SET", f"The sweep found it at {self.found:03.0f}°. Give its real bearing from here (from a map), or its "
+                   "position: the difference is the rotator's error, and every bearing is corrected by it from now "
+                   f"on. Correction in use now: {ctx.rotor.correction:+.1f}°. CLEAR removes it.")
+        if v is None:
+            return
+        text = v["true"].strip()
+        try:
+            if text.upper() == "CLEAR":
+                ctx.set("rotor_north", 0.0)
+                ctx.info("True-north correction removed.")
+                return
+            if "," in text:
+                obs = ctx.observer()
+                if obs is None:
+                    ctx.error("Set your grid locator in SETUP > STATION first: the bearing is worked out from it.")
+                    return
+                lat, lon = (float(x) for x in text.split(","))
+                true = foxhunt.distance_bearing(obs.lat, obs.lon, lat, lon)[1]
+            else:
+                true = float(text.replace("°", ""))
+            if not 0 <= true <= 360:
+                raise ValueError
+        except ValueError:
+            ctx.error("A bearing from 0 to 360, or a position as LAT, LON (37.1290, -84.0830), or CLEAR.")
+            return
+        new = round(df.north_correction(ctx.rotor.correction, self.found, true), 1)
+        ctx.set("rotor_north", new)
+        self.found = None
+        self.north_btn.setEnabled(False)
+        ctx.info(f"True north set: this transmitter is at {true:03.0f}°, so the rotator's bearings are corrected by "
+                 f"{new:+.1f}° from now on.")
 
     def _tick(self) -> None:
         s, rotor, rx = self.survey, self.ctx.rotor, self.ctx.sdr
@@ -277,10 +326,14 @@ class DirectionFinder(QDialog):
             if s.state == "done":
                 bearing, contrast = s.result()
                 self.rose.peak = bearing
+                shape = df.pattern(s.readings, s.step)
                 self.text.setText(df.describe(bearing, contrast)
-                                  + (" The antenna is being turned there." if contrast >= 3.0 else ""))
+                                  + (" The antenna is being turned there." if contrast >= 3.0 else "")
+                                  + (" " + df.describe_pattern(shape) if shape and contrast >= 3.0 else ""))
                 if contrast >= 3.0:
                     rotor.goto(round(bearing) % 360, None)
+                    self.found = bearing
+                    self.north_btn.setEnabled(True)
                 self.go_btn.setText("START")
             elif s.state == "failed":
                 rotor.stop()

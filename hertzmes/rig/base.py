@@ -64,6 +64,8 @@ class Rig(ABC):
     unkey_on_fault = False
     #: Set by poll(): why the radio must not be transmitting as it now stands ("" = no reason).
     tx_fault = ""
+    #: True when send_cw() works: the radio keys real Morse itself from text sent over CAT.
+    keys_cw = False
 
     @abstractmethod
     def open(self) -> None: ...
@@ -89,6 +91,13 @@ class Rig(ABC):
 
     def check_tx(self, method: str = "cat") -> None:
         """Called before the radio is keyed by any method: raise RigError to forbid it."""
+
+    def send_cw(self, text: str, wpm: int) -> None:
+        """Have the radio send text in Morse with its own keyer (real CW, not an audio tone)."""
+        raise RigError("this radio cannot be keyed for Morse from here")
+
+    def stop_cw(self) -> None:
+        """Stop what send_cw() started, as far as the radio allows."""
 
     def set_tx_tone(self, hz: float) -> None:
         """The CTCSS tone sent with transmissions (0 = none)."""

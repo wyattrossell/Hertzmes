@@ -33,6 +33,8 @@ class TmV71Sim:
         self.silent = False             # the cable has come out: nothing is answered
         self.rx_answer = "RX"           # what it says to RX
         self._part = ""
+        self.memories: dict[int, list] = {}     # channel -> the sixteen fields it was written with
+        self.names: dict[int, str] = {}
         self.log: list[str] = []        # every line received
         self.sent: list[tuple] = []     # (how, Hz) of every transmission started
         self.moved: list[tuple] = []    # (band, Hz) of every frequency change
@@ -62,7 +64,7 @@ class TmV71Sim:
         head, _, rest = line.partition(" ")
         args = [a.strip() for a in rest.split(",")] if rest else []
         try:
-            known = head in ("ID", "TY", "FO", "VM", "BC", "TX", "RX", "BY", "PC", "DL")
+            known = head in ("ID", "TY", "FO", "VM", "BC", "TX", "RX", "BY", "PC", "DL", "ME", "MN")
             return getattr(self, "_" + head.lower())(args) if known else "?"
         except (ValueError, IndexError):
             return "?"
@@ -101,6 +103,25 @@ class TmV71Sim:
             self.moved.append((b, v[1]))
         self.fo[b] = v
         return "FO " + ",".join(a)
+
+    def _me(self, a):
+        if len(a) == 1 and len(a[0]) == 3:
+            ch = int(a[0])
+            return "ME " + ",".join(self.memories[ch]) if ch in self.memories else "N"
+        widths = (3, 10, 1, 1, 1, 1, 1, 1, 2, 2, 3, 8, 1, 10, 1, 1)
+        if len(a) != 16 or any(len(x) != w for x, w in zip(a, widths)):
+            return "?"
+        ch, freq = int(a[0]), int(a[1])
+        if not any(lo <= freq <= hi for band in COVER for lo, hi in band) or int(a[3]) > 2 or int(a[8]) > 41:
+            return "N"
+        self.memories[ch] = list(a)
+        return "ME " + ",".join(a)
+
+    def _mn(self, a):
+        if len(a) != 2 or len(a[0]) != 3 or not 1 <= len(a[1]) <= 6:
+            return "?"
+        self.names[int(a[0])] = a[1]
+        return "MN " + ",".join(a)
 
     def _vm(self, a):
         b = self._band(a[0])

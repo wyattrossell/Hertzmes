@@ -10,14 +10,83 @@ from __future__ import annotations
 import threading
 import time
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
 
-from .. import ax25, secure, timesync
-from .widgets import TouchCombo, button, restyle
+from .. import ax25, g3ruh, sat, secure, timesync
+from ..rig import Mode
+from .widgets import TouchCombo, button, field, label, restyle
 
 SEND_LABEL = {"clear": "SEND", "sign": "SEND SIGNED", "encrypt": "SEND ENCRYPTED"}
 PATHS = [("WIDE1-1,WIDE2-1", "VIA DIGIPEATERS"), ("WIDE2-1", "ONE HOP"), ("", "DIRECT"), ("ARISS", "VIA THE ISS")]
+ISS_PACKET_HZ = 145_825_000          # the space station's packet digipeater, up and down (from memory, long-standing)
+DIGI_CHOICES = [(ax25.DIGI_OFF, "OFF"), (ax25.DIGI_FILL, "FILL-IN: REPEAT WIDE1-1"),
+                (ax25.DIGI_WIDE, "FULL: REPEAT WIDEn-N TOO")]
+
+
+class PacketTools(QDialog):
+    """The packet screen's less-used switches: repeating what is heard (a digipeater), and
+    setting up for the space station's digipeater."""
+
+    def __init__(self, parent, panel):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.panel, self.ctx = panel, panel.ctx
+        self.digi = TouchCombo()
+        for value, text in DIGI_CHOICES:
+            self.digi.addItem(text, value)
+        self.digi.select_data(self.ctx.settings.get("aprs_digi") or "")
+        self.digi.activated.connect(lambda _: self._digi())
+        self.speed = TouchCombo()
+        for baud, text in ((1200, "1200: ORDINARY PACKET AND APRS"), (9600, "9600: THE RADIO'S 9600 DATA PORT")):
+            self.speed.addItem(text, baud)
+        self.speed.select_data(int(self.ctx.settings.get("pkt_baud") or 1200))
+        self.speed.activated.connect(lambda _: panel.set_baud(self.speed.currentData()))
+        self.note = label("", "note")
+        self.note.setWordWrap(True)
+        self.iss = label("", "status")
+        self.iss.setWordWrap(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(label("PACKET TOOLS", "title"))
+        lay.addLayout(field("DIGIPEATER: SEND AGAIN WHAT IS HEARD", self.digi))
+        lay.addWidget(self.note)
+        lay.addLayout(field("SPEED", self.speed))
+        lay.addWidget(button("SET UP FOR THE SPACE STATION", on_click=self._iss))
+        lay.addWidget(self.iss)
+        row = QHBoxLayout()
+        row.addWidget(button("CLEAR THE LIST", on_click=panel.rx_view.clear))
+        row.addWidget(button("CLOSE", "primary", on_click=self.accept))
+        lay.addLayout(row)
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(600, win.width() - 60) if win else 600)
+        self._digi_note()
+        self.iss.setText(panel.iss_pass_text())
+
+    def _digi_note(self) -> None:
+        mode = self.ctx.settings.get("aprs_digi") or ""
+        self.note.setText("Off: nothing is sent unless you send it." if not mode else
+                          "ON: this station transmits by itself whenever it hears a packet asking to be repeated. "
+                          "Stay with the radio, and switch it off when the event is over. "
+                          + ("FILL-IN is the kind to run where the permanent digipeaters cannot hear the mobiles."
+                             if mode == ax25.DIGI_FILL else
+                             "FULL acts as a wide-area digipeater: only where there is none, or you will double "
+                             "every packet in range."))
+
+    def _digi(self) -> None:
+        mode = self.digi.currentData()
+        if mode and not self.panel._mycall():
+            self.ctx.error("Set your callsign in SETUP > STATION first: a digipeater signs what it repeats.")
+            self.digi.select_data("")
+            mode = ""
+        self.ctx.settings.set("aprs_digi", mode)
+        self.panel.show_digi()
+        self._digi_note()
+
+    def _iss(self) -> None:
+        self.panel.iss_setup()
+        self.iss.setText(self.panel.iss_pass_text())
 
 
 class PacketPanel(QWidget):
@@ -32,6 +101,8 @@ class PacketPanel(QWidget):
         self._lock = threading.Lock()
         self.count = 0
         self._acked: dict[tuple[str, str], float] = {}
+        self.dupes = ax25.Dupes()                # what has been repeated lately (digipeater)
+        self.repeated = 0
 
         self.rx_view = QPlainTextEdit()
         self.rx_view.setReadOnly(True)
@@ -69,7 +140,9 @@ class PacketPanel(QWidget):
         row2.addWidget(self.beacon_btn)
         row2.addWidget(self.path, 1)
         row2.addWidget(self.ack_btn)
-        row2.addWidget(button("CLEAR", on_click=self.rx_view.clear))
+        # the digipeater, the speed and the space station's set-up; it says DIGI ON while repeating
+        self.tools_btn = button("TOOLS", on_click=lambda: PacketTools(self.window(), self).exec())
+        row2.addWidget(self.tools_btn)
         row2.addWidget(button("STOP TX", "danger", on_click=page.stop_tx))
 
         lay = QVBoxLayout(self)
@@ -82,14 +155,77 @@ class PacketPanel(QWidget):
         self.heard.connect(self._heard)
         self.ctx.protectionChanged.connect(self._protection)
         self._protection()
+        self.show_digi()
+
+    def show_digi(self) -> None:
+        on = bool(self.ctx.settings.get("aprs_digi"))
+        self.tools_btn.setText("DIGI ON" if on else "TOOLS")
+        self.tools_btn.setProperty("kind", "danger" if on else "")
+        restyle(self.tools_btn)
+
+    def set_baud(self, baud: int) -> None:
+        self.ctx.settings.set("pkt_baud", int(baud))
+        self.page.set_mode("PKT")                # the DIGI page starts the mode again at the new speed
+
+    # ---- the space station ---------------------------------------------------------------------
+    def iss_setup(self) -> None:
+        """Everything for a pass of the space station's digipeater: its frequency, FM, and ARISS
+        as the path, so that BEACON and SEND go by way of it."""
+        self.path.select_data("ARISS")
+        self.ctx.settings.set("aprs_path", "ARISS")
+        rig = self.ctx.rig
+        if rig.connected:
+            rig.set_freq(ISS_PACKET_HZ)
+            rig.set_mode(Mode.FM)
+        self.ctx.info("Set for the space station: 145.825 MHz FM both ways, packets addressed by way of ARISS. "
+                      + ("" if rig.connected and rig.cat else "Put the radio there yourself. ")
+                      + "One beacon or message a pass is plenty; it is shared by everyone under it.")
+
+    def iss_pass_text(self) -> str:
+        obs = self.ctx.observer()
+        name = next((n for n in sat.load_cached_tle() if "ISS" in n.upper().split() or n.upper().startswith("ISS")),
+                    None)
+        if obs is None:
+            return "Set your grid locator in SETUP > STATION to see when the space station next passes."
+        if name is None:
+            return "No orbital elements stored: SAT > UPDATE ELEMENTS while online, to see the next pass here."
+        try:
+            p = next(iter(sat.next_passes(sat.load_cached_tle()[name], obs, hours=36, min_el=8, limit=1)), None)
+        except ValueError as e:
+            return str(e)
+        if p is None:
+            return "The space station does not pass above 8° here in the next day and a half."
+        now = sat.utcnow()
+        if p.aos <= now <= p.los:
+            return f"The space station is UP NOW until {p.los:%H:%M} UTC (highest {p.max_el:.0f}°)."
+        mins = (p.aos - now).total_seconds() / 60
+        return (f"Next pass of the space station: {p.aos:%H:%M} to {p.los:%H:%M} UTC, up to {p.max_el:.0f}°, in "
+                f"{mins:.0f} minutes. The SAT page tracks it with the rotator.")
 
     # ---- what the DIGI page asks of a panel ------------------------------------------------
+    @property
+    def baud(self) -> int:
+        return 9600 if int(self.ctx.settings.get("pkt_baud") or 1200) == 9600 else 1200
+
     def activate(self, mode: str) -> None:
         with self._lock:
             self.dem = ax25.Demodulator()
+            self.dem9 = g3ruh.Demodulator()
+        # 9600 baud needs the sound card's audio as it comes (48 kHz), from a radio's flat DATA socket
+        self.ctx.audio.fast_sink = self._fast_sink if self.baud == 9600 else None
+        if self.baud == 9600:
+            self.rx_view.setPlaceholderText("9600-baud packet. The radio's DATA socket has to be set to 9600 "
+                                            "(a menu on the radio), and the sound interface wired to it.")
 
     def deactivate(self) -> None:
-        pass
+        if self.ctx.audio.fast_sink == self._fast_sink:
+            self.ctx.audio.fast_sink = None
+
+    def _fast_sink(self, block) -> None:     # audio thread, 48 kHz
+        with self._lock:
+            frames = self.dem9.feed(block)
+        for f in frames:
+            self.heard.emit(f)
 
     def resume(self) -> None:
         pass
@@ -98,13 +234,16 @@ class PacketPanel(QWidget):
         pass                                 # the tones are fixed
 
     def sink(self, block) -> None:           # audio thread
+        if self.baud == 9600:
+            return                               # that speed is decoded from the 48 kHz audio instead
         with self._lock:
             frames = self.dem.feed(block)
         for f in frames:
             self.heard.emit(f)
 
     def status(self, peak_db: float) -> str:
-        return f"IN {peak_db:+4.0f} dB   {self.count} packet{'s' if self.count != 1 else ''} heard"
+        return (f"IN {peak_db:+4.0f} dB   {self.count} packet{'s' if self.count != 1 else ''} heard"
+                + ("   9600 BAUD" if self.baud == 9600 else ""))
 
     def tx_changed(self, active: bool) -> None:
         self.send_btn.setEnabled(not active)
@@ -129,6 +268,11 @@ class PacketPanel(QWidget):
         mine = frame.source.upper() == me and bool(me)
         text = rep.summary() if rep.kind != "other" else str(frame)
         self.write(f"{stamp} {'(my own) ' if mine else ''}{text}{via}")
+        if ax25.via_space_station(frame):
+            self.write("      >> REPEATED BY THE SPACE STATION")
+            if mine:
+                self.ctx.info("Your packet went up to the space station and came back down: it was repeated.")
+        self._digipeat(frame)
         if rep.kind == "message" and me and (rep.addressee or "").upper().split("-")[0] == me.split("-")[0] and not mine:
             finding = self.ctx.inspect(rep.text or "")
             if finding and finding.opened:
@@ -136,6 +280,19 @@ class PacketPanel(QWidget):
             self.ctx.info(f"Packet message from {frame.source}: {rep.text}")
             if rep.msgid and self.ack_btn.isChecked():
                 self._ack(frame.source, rep.msgid)
+
+    def _digipeat(self, frame) -> None:
+        """With the digipeater on: send again a packet that asks for it, once."""
+        mode = self.ctx.settings.get("aprs_digi") or ""
+        me = self._mycall()
+        if not mode or not me:
+            return
+        again = ax25.digipeat(frame, me, mode)
+        if again is None or not self.dupes.fresh(frame, time.monotonic()):
+            return
+        if self._transmit_frame(again):
+            self.repeated += 1
+            self.write(f"      [DIGI] repeated for {frame.source} as {','.join(again.path)}")
 
     def _ack(self, to: str, msgid: str) -> None:
         """Acknowledge a message once (the sender repeats it until it hears this)."""
@@ -161,11 +318,20 @@ class PacketPanel(QWidget):
         path = [p for p in (self.path.currentData() or "").split(",") if p]
         try:
             frame = ax25.aprs_frame(call, info, path)
-            audio = ax25.modulate(frame, amplitude=self.page.amplitude())
         except ValueError as e:
             self.ctx.error(f"That cannot be sent as a packet: {e}")
             return False
-        return self.page.transmit(audio)
+        return self._transmit_frame(frame)
+
+    def _transmit_frame(self, frame) -> bool:
+        fast = self.baud == 9600
+        try:
+            audio = (g3ruh.modulate(frame, amplitude=self.page.amplitude()) if fast
+                     else ax25.modulate(frame, amplitude=self.page.amplitude()))
+        except ValueError as e:
+            self.ctx.error(f"That cannot be sent as a packet: {e}")
+            return False
+        return self.page.transmit(audio, fast=fast)
 
     def beacon(self) -> None:
         """This station's position, from the grid locator in SETUP (the middle of the square)."""

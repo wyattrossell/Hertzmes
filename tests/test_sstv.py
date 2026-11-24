@@ -363,3 +363,29 @@ def test_pd_start_without_header(name):
               for off in range(56, 70)}
     best = max(scores, key=scores.get)
     assert best in (62, 64) and scores[best] >= 24.0
+
+
+# ---- where SSTV is found ---------------------------------------------------------------------
+def test_standard_frequencies_are_the_band_plans():
+    table = {name: (hz, mode) for name, hz, mode in sstv.STANDARD}
+    assert table == {"80 m": (3_845_000, "LSB"), "40 m": (7_171_000, "LSB"), "20 m": (14_230_000, "USB"),
+                     "15 m": (21_340_000, "USB"), "10 m": (28_680_000, "USB"), "6 m": (50_680_000, "USB"),
+                     "2 m": (145_500_000, "FM"), "ISS": (145_800_000, "FM")}
+
+
+def test_auto_tune_goes_to_the_band_the_radio_is_on_or_the_nearest_that_has_one():
+    auto = sstv.auto_frequency
+    assert auto(14_074_000, "HF")[:2] == ("20 m", 14_230_000)
+    assert auto(7_074_000, "HF/6m") == ("40 m", 7_171_000, "LSB")
+    assert auto(3_573_000, "HF")[0] == "80 m" and auto(21_074_000, "HF")[0] == "15 m"
+    assert auto(28_074_000, "HF")[0] == "10 m" and auto(50_313_000, "HF/6m")[0] == "6 m"
+    assert auto(10_136_000, "HF")[0] == "20 m"            # 30 m has none: the nearest band that has
+    assert auto(18_100_000, "HF")[0] == "15 m" and auto(1_840_000, "HF")[0] == "80 m"
+    assert auto(50_313_000, "HF")[0] == "10 m"            # a radio with no 6 m is not sent there
+    assert auto(146_520_000, "HF/VHF/UHF")[0] == "2 m"
+    assert auto(0, "any")[0] == "20 m"                    # nothing known about the radio yet
+    # an FM radio is only ever sent to an FM frequency, and never to the space station's by itself
+    assert auto(146_520_000, "2m/70cm", fm_only=True) == ("2 m", 145_500_000, "FM")
+    assert auto(446_000_000, "10m/6m/2m/70cm", fm_only=True)[0] == "2 m"
+    assert auto(145_800_000, "any")[0] == "2 m"
+    assert sstv.covered("1 MHz - 6 GHz", "20 m", "USB") and not sstv.covered("2m/70cm", "20 m", "USB")

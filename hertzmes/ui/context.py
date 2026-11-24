@@ -59,6 +59,7 @@ class Ctx(QObject):
         self.rig.stateChanged.connect(self._ident_tick)
         self.rig.connectionChanged.connect(self._rig_setup)
         self.rotor = RotorManager()
+        self.rotor.correction = float(self.settings.get("rotor_north") or 0.0)
         self.log = Logbook()
         self.keystore = KeyStore()
         self.secrets = SecretStore()         # passwords and API keys for online logbooks
@@ -123,6 +124,7 @@ class Ctx(QObject):
         self.decoders = decoders.Bank(self.sdr, self.decodedText.emit,
                                       morse=lambda: bool(self.settings.get("decode_morse")),
                                       on_report=self.positionHeard.emit)
+        self.decoders.fast_packet = lambda: int(self.settings.get("pkt_baud") or 1200) == 9600
         self.decoders.attach()
         # a radio's own sound card, while the DIGI page runs it: the same decoders listen there too
         # (NAVTEX and weather fax from an HF radio, packet and weather alerts from an FM one)
@@ -171,6 +173,8 @@ class Ctx(QObject):
             self.colors = theme.colors(value)
         elif key == "tx_timeout_s":
             self.rig.tx_timeout_s = value
+        elif key == "rotor_north":
+            self.rotor.correction = float(value or 0.0)
         elif key == "id_reminder_min":
             self.ident.period = max(0.0, float(value or 0)) * 60.0
         elif key == "sdr_quiet":
@@ -321,6 +325,8 @@ class Ctx(QObject):
             self.tracks.aprs(report, now)
         elif kind == "ship":
             self.tracks.ship(report, now)
+        elif kind == "balloon":
+            self.tracks.sonde(report, now)
 
     def _air_source(self):
         if self.air_make is not None:

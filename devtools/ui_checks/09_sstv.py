@@ -86,6 +86,70 @@ for w in sp.findChildren(QPushButton) + sp.findChildren(QComboBox) + list(dp.mod
     assert top_left.x() + w.width() <= win.width() - border and top_left.y() + w.height() <= win.height() - border, \
         (w.text() if hasattr(w, "text") else w, top_left, w.size(), win.size())
 
+# ---- tuning the radio to where SSTV is ---------------------------------------------------------
+from PySide6.QtCore import QTimer
+from hertzmes.rig import Mode
+
+notes = []
+ctx.notify.connect(lambda t, l: notes.append((l, t)))
+
+
+def in_tune_window(body):
+    def run():
+        dlg = next(w for w in app.topLevelWidgets() if isinstance(w, panel_sstv.SstvTune) and w.isVisible())
+        body(dlg)
+        if dlg.isVisible():
+            dlg.reject()
+    QTimer.singleShot(300, run)
+    QTest.mouseClick(sp.freq_btn, Qt.LeftButton)
+
+
+assert ctx.rig.state.freq == 14_074_000                         # the simulated radio starts on the FT8 frequency
+QTest.mouseClick(sp.auto_btn, Qt.LeftButton)
+until(lambda: (ctx.rig.state.freq, ctx.rig.state.mode) == (14_230_000, Mode.USB), 2, "AUTO TUNE on 20 m")
+assert sp.tuned.text() == "20 m: 14.230 MHz USB", sp.tuned.text()
+ctx.rig.set_freq(7_074_000)
+until(lambda: ctx.rig.state.freq == 7_074_000, 2, "radio moved to 40 m")
+QTest.mouseClick(sp.auto_btn, Qt.LeftButton)
+until(lambda: (ctx.rig.state.freq, ctx.rig.state.mode) == (7_171_000, Mode.LSB), 2, "AUTO TUNE on 40 m")
+ctx.rig.set_freq(10_136_000)                                    # a band with no SSTV frequency: the nearest that has
+until(lambda: ctx.rig.state.freq == 10_136_000, 2, "radio moved to 30 m")
+QTest.mouseClick(sp.auto_btn, Qt.LeftButton)
+until(lambda: ctx.rig.state.freq == 14_230_000, 2, "AUTO TUNE from 30 m")
+
+
+def look(dlg):
+    assert list(dlg.std_btns) == ["80 m", "40 m", "20 m", "15 m", "10 m", "6 m", "2 m", "ISS"]
+    assert dlg.std_btns["15 m"].text() == "15 m   21.340 USB" and dlg.width() <= win.width() - 40
+    assert all(b.height() >= 44 for b in dlg.std_btns.values()) and dlg.height() <= win.height()
+    dlg.grab().save(os.path.join(out, "sstv_frequencies.png"))
+    QTest.mouseClick(dlg.std_btns["ISS"], Qt.LeftButton)        # tunes and closes
+    assert not dlg.isVisible()
+
+
+in_tune_window(look)
+until(lambda: (ctx.rig.state.freq, ctx.rig.state.mode) == (145_800_000, Mode.FM), 2, "the space station's frequency")
+assert sp.tuned.text() == "ISS: 145.800 MHz FM"
+
+
+def special(dlg):
+    dlg.mhz.setText("somewhere")
+    dlg._special()
+    assert dlg.isVisible() and any("A frequency in MHz" in t for l, t in notes if l == "error")
+    dlg.mhz.setText("14.233")
+    dlg.mode.select_data("USB")
+    dlg._special()
+    assert not dlg.isVisible()
+
+
+in_tune_window(special)
+until(lambda: (ctx.rig.state.freq, ctx.rig.state.mode) == (14_233_000, Mode.USB), 2, "a frequency of the operator's own")
+assert ctx.settings.get("sstv_special") == {"hz": 14_233_000, "mode": "USB"} and sp.tuned.text().startswith("YOUR OWN")
+in_tune_window(lambda dlg: (_ for _ in ()).throw(AssertionError(dlg.mhz.text())) if dlg.mhz.text() != "14.2330" else None)
+QTest.mouseClick(sp.auto_btn, Qt.LeftButton)                    # and AUTO TUNE is the usual one again
+until(lambda: ctx.rig.state.freq == 14_230_000, 2, "back on the usual frequency")
+pump(0.3)
+
 # ---- receive: the simulated station sends Robot 36 -------------------------------------------
 until(lambda: sp.decoder.active, 12, "picture start")
 assert sp.decoder.mode.name == "Robot 36" and "ROBOT 36" in sp.rx_info.text()

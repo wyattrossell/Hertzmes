@@ -63,6 +63,7 @@ def save_json(path: Path, obj: Any) -> None:
 
 DEFAULTS: dict[str, Any] = {
     "callsign": "",
+    "license_class": "",     # US license class for the band plan: novice, technician, general, advanced, extra
     "grid": "",
     "theme": "tactical",
     "edge_margin": 16,       # px of dead border kept free of touch targets
@@ -78,7 +79,8 @@ DEFAULTS: dict[str, Any] = {
     "aprs_ack": False,       # acknowledge packet messages addressed to this station (a transmission)
     "aprs_msgid": 0,         # number of the last packet message sent
     "gps_position": True,    # take the station's grid square from the GPS receiver when it has a fix
-    "map_kinds": ["aprs", "ship", "plane"],   # what the MAP page shows
+    "map_kinds": ["aprs", "ship", "plane", "balloon"],   # what the MAP page shows
+    "map_style": "day",      # MAP page colours: "day" (a street map in daylight colours) or "dark"
     "map_air": False,        # MAP page: a HackRF listens on 1090 MHz for aircraft while the page is open
     "cw_wpm": 20,            # DIGI > CW sending speed
     "cw_hear": False,        # DIGI > CW: the received audio also on the computer's speaker
@@ -92,15 +94,21 @@ DEFAULTS: dict[str, Any] = {
     "sdr_quiet": 0.35,       # how steady the FM discriminator must be for the squelch to open (smaller = stricter)
     "sdr_squelch": True,    # voice through the SDR: silence instead of noise between signals
     "sdr_duplex": False,     # voice through the SDR: go on listening while talking (headphones)
+    "repeater_bands": "2 m,70 cm",   # REPEATERS page: the bands searched
+    "rotor_north": 0.0,      # degrees to add to what the rotator says to get the true bearing (true-north correction)
+    "aprs_digi": "",         # repeat packets heard: "" (off), "fill" (WIDE1-1 only) or "wide" (WIDEn-N too)
+    "pkt_baud": 1200,        # DIGI > PKT speed: 1200 (AFSK) or 9600 (G3RUH, through a radio's 9600 data port)
     "sat_step": 5000,       # Hz: tuning step of a radio set by hand, for satellite dial prompts
     "sat_custom": {},        # satellite name -> the operator's own downlink, uplink, tone and mode
     "sat_radio": {},         # satellite name -> which of its transponders was chosen
     "osk": False,            # built-in on-screen keyboard
+    "tx_auto_level": True,   # set the digital transmit audio from the radio's ALC meter, where it reports one
     "tx_level": 50,          # digital transmit audio level, percent
     "digi_freq": 1000,       # audio frequency for keyboard modes, Hz
     "slot_freq": 1500,       # lowest transmit tone for FT8/FT4, Hz
     "digi_mode": "FT8",
     "sstv_mode": "Robot 36",
+    "sstv_special": {},      # the operator's own SSTV frequency for special events: {"hz": ..., "mode": "USB"}
     "prop_sfi": 0,           # solar flux last fetched or entered (0 = none yet)
     "prop_a": None,
     "prop_k": None,

@@ -123,6 +123,9 @@ class AudioEngine(QObject):
         self.scene = None                 # simulated band content (see simband.py)
         self.sdr = None                   # sdr.Receiver, for presets whose receive audio is the SDR
         self.monitors: list = []          # fn(12 kHz block): what the receive audio is also played to (the speaker)
+        # fn(block at DEVICE_FS, 48 kHz): the sound card's audio as it came, before it is brought down to
+        # 12 kHz, for a mode too fast for that (9600-baud packet). Not called while transmitting.
+        self.fast_sink = None
         self._sdr_spec = Spectrum()
         self._ring = np.zeros(RING_SECONDS * FS, dtype=np.float32)
         self._ring_end = 0.0              # wall-clock time of the newest sample in the ring
@@ -216,6 +219,12 @@ class AudioEngine(QObject):
                 raw = self._q.get(timeout=0.2)
             except queue.Empty:
                 continue
+            fast = self.fast_sink
+            if fast is not None and not self.tx_active:
+                try:
+                    fast(raw)
+                except Exception as e:
+                    self.error.emit(f"decoder error: {e!r}")
             self._process(decim.process(raw), spec)
 
     def _process(self, block: np.ndarray, spec: Spectrum) -> None:
@@ -270,6 +279,20 @@ class AudioEngine(QObject):
                              daemon=True).start()
         return True
 
+    def transmit_fast(self, samples: np.ndarray) -> bool:
+        """Play samples that are already at the sound card's own rate (DEVICE_FS): for a mode
+        that needs more than the 12 kHz path carries. Otherwise as transmit()."""
+        if self.tx_active or not self.running:
+            return False
+        self._abort.clear()
+        self.tx_active = True
+        self.txChanged.emit(True)
+        if self.sim:                           # the simulated band works at 12 kHz: it stands by for as long
+            self._sim_pos, self._sim_tx = 0, np.zeros(len(samples) // RATIO, np.float32)
+        else:
+            threading.Thread(target=self._tx_real, args=(samples, True), name="audio-tx", daemon=True).start()
+        return True
+
     def abort_tx(self) -> None:
         self._abort.set()
 
@@ -279,11 +302,12 @@ class AudioEngine(QObject):
             self.tx_active = False
             self.txChanged.emit(False)
 
-    def _tx_real(self, samples: np.ndarray):
+    def _tx_real(self, samples: np.ndarray, fast: bool = False):
         try:
             sd = _sd()
             dev = _find_device(sd, self._out_name, False)
-            out = np.clip(upsample(samples, RATIO, _RESAMPLE_TAPS), -1.0, 1.0).reshape(-1, 1)
+            raw = np.asarray(samples, np.float32) if fast else upsample(samples, RATIO, _RESAMPLE_TAPS)
+            out = np.clip(raw, -1.0, 1.0).reshape(-1, 1)
             with sd.OutputStream(device=dev, samplerate=DEVICE_FS, channels=1, dtype="float32",
                                  extra_settings=_extra(sd, dev)) as stream:
                 for i in range(0, len(out), 4800):

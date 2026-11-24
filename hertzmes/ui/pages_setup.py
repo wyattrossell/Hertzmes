@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import audio, calib, openrotator, sdr
+from .. import audio, bandplan, calib, openrotator, sdr
 from ..geo import grid_to_latlon
 from ..rig import detect, models
 from ..rig.presets import PTT_METHODS, Preset, from_detection
@@ -66,6 +66,12 @@ class StationTab(QWidget):
         self.timeout.select_data(s.get("tx_timeout_s"))
         self.full = button("FULL SCREEN", checkable=True)
         self.full.setChecked(bool(s.get("fullscreen")))
+        # the operator's United States license class: it decides what the LOG page's band plan shows
+        self.license = TouchCombo()
+        self.license.addItem("NOT SET (SHOW EVERYTHING)", "")
+        for key in bandplan.CLASSES:
+            self.license.addItem(bandplan.CLASS_NAMES[key].upper(), key)
+        self.license.select_data(s.get("license_class") or "")
 
         g = QGridLayout(self)
         g.setContentsMargins(12, 12, 12, 12)
@@ -77,10 +83,11 @@ class StationTab(QWidget):
         g.addLayout(field("DISPLAY THEME", self.theme), 1, 0)
         g.addLayout(field("TOUCH DEAD-BORDER", self.margin), 1, 1)
         g.addLayout(field("WINDOW", self.full), 1, 2)
+        g.addLayout(field("LICENSE CLASS (US): FOR THE BAND PLAN ON THE LOG PAGE", self.license), 2, 0, 1, 2)
         self.note = label("", "note")
         self.note.setWordWrap(True)
-        g.addWidget(self.note, 2, 0, 1, 3)
-        g.setRowStretch(3, 1)
+        g.addWidget(self.note, 3, 0, 1, 3)
+        g.setRowStretch(4, 1)
 
         self.call.editingFinished.connect(
             lambda: ctx.set("callsign", self.call.text().strip().upper()))
@@ -89,6 +96,7 @@ class StationTab(QWidget):
         self.margin.activated.connect(lambda _: ctx.set("edge_margin", self.margin.currentData()))
         self.timeout.activated.connect(lambda _: ctx.set("tx_timeout_s", self.timeout.currentData()))
         self.full.toggled.connect(lambda on: ctx.set("fullscreen", on))
+        self.license.activated.connect(lambda _: ctx.set("license_class", self.license.currentData()))
         self._grid()
 
     def _grid(self):

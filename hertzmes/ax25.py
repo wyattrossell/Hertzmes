@@ -717,3 +717,69 @@ def aprs_frame(source: str, info: bytes, path: tuple[str, ...] | list[str] = ("W
                dest: str = TOCALL) -> Frame:
     """The UI frame that carries one APRS packet."""
     return Frame(dest, source, list(path), bytes(info))
+
+
+# ----------------------------------------------------------------------------- digipeating
+# A digipeater sends again what it hears, once, so that stations out of each other's reach
+# can still hear one another: at an event, or where there is no permanent digipeater.
+#   FILL-IN   repeats only packets that ask for it by WIDE1-1 as their first unused hop (what
+#             a mobile's first hop asks for), putting this station's callsign in its place;
+#   WIDE      also acts on WIDEn-N anywhere it is the next hop, counting N down.
+# Either kind also repeats a packet that names this station's own callsign as the next hop.
+DIGI_OFF, DIGI_FILL, DIGI_WIDE = "", "fill", "wide"
+DIGI_AGAIN_S = 30.0             # the same packet heard again within this time is not repeated again
+_WIDE = re.compile(r"WIDE([1-7])-([1-7])$")
+
+
+def digipeat(frame: Frame, mycall: str, mode: str = DIGI_FILL) -> Frame | None:
+    """The frame to send in answer to one heard, or None when this station should not
+    repeat it: it has no unused hop left, the next hop is not ours to take, it is our own, or
+    we have repeated it already (our callsign is in its path)."""
+    me = mycall.upper().strip()
+    if not me or mode not in (DIGI_FILL, DIGI_WIDE) or frame.control != UI:
+        return None
+    if frame.source.upper() == me or any(h.rstrip("*").upper() == me and h.endswith("*") for h in frame.path):
+        return None
+    path = list(frame.path)
+    i = next((k for k, h in enumerate(path) if not h.endswith("*")), None)       # the first hop not yet used
+    if i is None:
+        return None
+    hop = path[i].upper()
+    m = _WIDE.match(hop)
+    if hop == me:
+        path[i] = me + "*"
+    elif hop == "WIDE1-1":
+        path[i] = me + "*"                      # a fill-in digipeater takes the place of WIDE1-1
+    elif m and mode == DIGI_WIDE:
+        left = int(m.group(2)) - 1
+        rest = [f"WIDE{m.group(1)}-{left}"] if left else [f"WIDE{m.group(1)}*"]
+        path[i:i + 1] = [me + "*"] + rest
+    else:
+        return None
+    if len(path) > MAX_DIGIS:
+        return None
+    return Frame(frame.dest, frame.source, path, frame.info, frame.control, frame.pid)
+
+
+class Dupes:
+    """Remembers what has been repeated lately, so that a packet coming round again by
+    another digipeater is not sent a second time."""
+
+    def __init__(self, again_s: float = DIGI_AGAIN_S):
+        self.again_s = again_s
+        self._seen: dict[tuple, float] = {}
+
+    def fresh(self, frame: Frame, now: float) -> bool:
+        """True the first time a packet (who from, who to, what it says) is seen in a while."""
+        self._seen = {k: t for k, t in self._seen.items() if now - t < self.again_s}
+        key = (frame.source.upper(), frame.dest.upper(), bytes(frame.info))
+        if key in self._seen:
+            return False
+        self._seen[key] = now
+        return True
+
+
+def via_space_station(frame: Frame) -> bool:
+    """True when a packet came down from the International Space Station's digipeater."""
+    return any(h.endswith("*") and h.rstrip("*").upper().split("-")[0] in ("RS0ISS", "NA1SS", "ARISS")
+               for h in frame.path)

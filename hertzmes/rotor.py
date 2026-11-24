@@ -181,6 +181,10 @@ class RotorManager(QObject):
         super().__init__(parent)
         self.connected = False
         self.az, self.el = 0.0, None
+        # how far the controller's idea of north is from true north, degrees: true bearing =
+        # what the controller says + this. Found by pointing at a transmitter whose bearing is
+        # known (ROTOR page > FIND DIRECTION > SET TRUE NORTH). 0 leaves everything as it was.
+        self.correction = 0.0
         self._rotor: Rotor | None = None
         # extras for controllers that report status (Open Rotator)
         self.extended = False
@@ -213,7 +217,7 @@ class RotorManager(QObject):
         from .openrotator import Refused, refusal_reason
 
         try:
-            self._need().goto(az, el)
+            self._need().goto((az - self.correction) % 360.0 if self.correction else az, el)
         except Refused:
             # say why, in the operator's words, instead of failing silently; a tracking pass
             # repeats its target every second, so the same reason is shown once in a while
@@ -362,6 +366,8 @@ class RotorManager(QObject):
                 last = time.monotonic()
                 try:
                     self.az, self.el = self._rotor.position()
+                    if self.correction:
+                        self.az = (self.az + self.correction) % 360.0
                     self._fails = 0
                     self.positionChanged.emit(self.az, self.el)
                 except RigError as e:

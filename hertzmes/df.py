@@ -94,3 +94,48 @@ def describe(bearing: float, contrast_db: float) -> str:
                 "may not be directional on this frequency, or the signal is arriving by reflection.")
     sure = "a clear peak" if contrast_db >= 10 else "a weak peak, so take it as a rough guide"
     return f"Strongest toward {bearing:03.0f}° ({name}), {contrast_db:.0f} dB above the weakest direction: {sure}."
+
+
+def pattern(readings: dict, step: int) -> dict | None:
+    """What a full sweep against one steady signal says about the antenna: where it points
+    (`peak`), how wide its main beam is between the two bearings 3 dB down (`beamwidth`), and
+    how much weaker it hears from behind (`front_to_back`) and from the sides
+    (`front_to_side`, the stronger of the two at right angles), all in dB. None until the
+    whole circle has been measured."""
+    if len(readings) < 360 // step or len(readings) < 8:
+        return None
+    best = max(readings, key=readings.get)
+    top = readings[best]
+
+    def at(bearing: float) -> float:
+        """The reading at any bearing, between the measured ones in a straight line."""
+        lo = int(bearing // step) * step % 360
+        hi = (lo + step) % 360
+        f = (bearing % 360 - lo) / step
+        return readings[lo] * (1 - f) + readings[hi] * f
+
+    def edge(direction: int) -> float:
+        """Degrees from the peak to where the signal has fallen 3 dB, going one way."""
+        for k in range(1, 181):
+            if at(best + direction * k) <= top - 3.0:
+                a, b = at(best + direction * (k - 1)), at(best + direction * k)
+                return k - 1 + (a - (top - 3.0)) / max(1e-9, a - b)
+        return 180.0
+
+    width = edge(1) + edge(-1)
+    return {"peak": float(best), "beamwidth": min(360.0, width), "front_to_back": top - at(best + 180),
+            "front_to_side": top - max(at(best + 90), at(best - 90))}
+
+
+def describe_pattern(p: dict) -> str:
+    if p["beamwidth"] >= 300 or p["front_to_back"] < 3:
+        return ("The antenna hears about the same all round on this signal: it is not directional here, or the "
+                "signal is arriving by reflection.")
+    return (f"The antenna's beam is {p['beamwidth']:.0f}° wide (to 3 dB down), {p['front_to_back']:.0f} dB down off "
+            f"the back and {p['front_to_side']:.0f} dB down off the sides.")
+
+
+def north_correction(present: float, measured: float, true_bearing: float) -> float:
+    """The correction to use from now on, given the one in use while a transmitter whose true
+    bearing is known was found at `measured` (-180 to 180)."""
+    return (present + true_bearing - measured + 180.0) % 360.0 - 180.0

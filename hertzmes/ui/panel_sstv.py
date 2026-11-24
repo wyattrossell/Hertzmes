@@ -9,10 +9,12 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QDialog, QFileDialog, QGridLayout, QHBoxLayout, QLineEdit, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from .. import sstv, timesync
-from .widgets import TouchCombo, button, label
+from ..rig import Mode
+from .widgets import TouchCombo, button, field, label
 
 PICTURES = "Pictures (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)"
 
@@ -106,6 +108,66 @@ class ImageView(QWidget):
         p.drawImage(QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h), self._img)
 
 
+class SstvTune(QDialog):
+    """Where to listen for SSTV: the usual frequency of each band, or one typed in for a
+    special event. Tapping one tunes the radio and closes the window."""
+
+    def __init__(self, parent, panel):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.panel, self.ctx = panel, panel.ctx
+        self.std_btns = {}
+        g = QGridLayout()
+        g.setSpacing(6)
+        for i, (name, hz, mode) in enumerate(sstv.STANDARD):
+            b = button(f"{name}   {hz / 1e6:.3f} {mode}", on_click=lambda _=False, e=(name, hz, mode): self._go(*e))
+            self.std_btns[name] = b
+            g.addWidget(b, i // 2, i % 2)
+        special = self.ctx.settings.get("sstv_special") or {}
+        self.mhz = QLineEdit(f"{special['hz'] / 1e6:.4f}" if special.get("hz") else "")
+        self.mhz.setPlaceholderText("MHz, such as 14.233")
+        self.mhz.returnPressed.connect(self._special)
+        self.mode = TouchCombo(["USB", "LSB", "FM"])
+        self.mode.select_data(special.get("mode") or "USB")
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addLayout(field("SPECIAL EVENT OR YOUR OWN FREQUENCY", self.mhz), 2)
+        row.addLayout(field("MODE", self.mode), 1)
+        tune = button("TUNE", "primary", on_click=self._special)
+        tune.setFixedWidth(90)
+        row.addWidget(tune, 0, Qt.AlignBottom)
+        note = label("80 m to 10 m are the SSTV frequencies of the ARRL band plan; 6 m and 2 m are the ones usually "
+                     "used. The space station sends pictures on 145.800 FM during its events (mode PD120). AUTO TUNE "
+                     "on the SSTV screen goes to the one for the band the radio is on.", "note")
+        note.setWordWrap(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(label("SSTV FREQUENCY", "title"))
+        lay.addLayout(g)
+        lay.addLayout(row)
+        lay.addWidget(note)
+        lay.addWidget(button("CLOSE", on_click=self.reject))
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(560, win.width() - 60) if win else 560)
+
+    def _go(self, name: str, hz: int, mode: str) -> None:
+        if self.panel.tune_to(name, hz, mode):
+            self.accept()
+
+    def _special(self) -> None:
+        try:
+            hz = int(round(float(self.mhz.text().replace(",", ".")) * 1e6))
+            if not 100_000 <= hz <= 3_000_000_000:
+                raise ValueError
+        except ValueError:
+            self.ctx.error("A frequency in MHz, such as 14.233.")
+            return
+        mode = self.mode.currentData()
+        self.ctx.set("sstv_special", {"hz": hz, "mode": mode})
+        self._go("YOUR OWN", hz, mode)
+
+
 class SstvPanel(QWidget):
     wants_waterfall = False
     bandwidth = 1100.0
@@ -133,8 +195,19 @@ class SstvPanel(QWidget):
         rx_row.addWidget(self.rx_info, 1)
         rx_row.addWidget(self.rx_mode)
         rx_row.addWidget(button("START RX NOW", on_click=self.start_rx))
+        # the radio put where SSTV is: one tap for the usual frequency of the band it is on, and a
+        # window with every band's, the space station's, and a frequency of the operator's own
+        self.auto_btn = button("AUTO TUNE", "primary", on_click=self.auto_tune)
+        self.freq_btn = button("FREQUENCIES", on_click=lambda: SstvTune(self.window(), self).exec())
+        self.tuned = label("", "status")
+        tune_row = QHBoxLayout()
+        tune_row.setSpacing(6)
+        tune_row.addWidget(self.auto_btn)
+        tune_row.addWidget(self.freq_btn)
+        tune_row.addWidget(self.tuned, 1)
         left = QVBoxLayout()
         left.setSpacing(6)
+        left.addLayout(tune_row)
         left.addWidget(self.rx_view, 1)
         left.addLayout(rx_row)
 
@@ -191,6 +264,41 @@ class SstvPanel(QWidget):
             self.tx_view.update()
         elif key == "callsign":
             self._rebuild()
+
+    # ---- tuning the radio ---------------------------------------------------------------
+    def auto_tune(self) -> bool:
+        """The usual SSTV frequency for the band the radio is on (or the nearest band that has one)."""
+        rig = self.ctx.rig
+        if not rig.connected:
+            self.ctx.error("Connect a radio first (RIG page).")
+            return False
+        model = rig.preset.model
+        fm_only = model.protocol in ("manual", "tmv71")
+        return self.tune_to(*sstv.auto_frequency(rig.state.freq, model.coverage, fm_only))
+
+    def tune_to(self, name: str, hz: int, mode: str) -> bool:
+        """Put the radio on an SSTV frequency. On a radio with a separate data mode the sideband's
+        data mode is chosen, so that it is the sound card the radio transmits."""
+        rig = self.ctx.rig
+        if not rig.connected:
+            self.ctx.error("Connect a radio first (RIG page).")
+            return False
+        model = rig.preset.model
+        if mode == "FM":
+            want = Mode.FM
+        elif model.data_mode and model.protocol not in ("sim", "sdr", "manual"):
+            want = Mode.DATA_U if mode == "USB" else Mode.DATA_L
+        else:
+            want = Mode.USB if mode == "USB" else Mode.LSB
+        rig.set_freq(hz)
+        rig.set_mode(want)
+        text = f"{name}: {hz / 1e6:.3f} MHz {want.value}"
+        self.tuned.setText(text)
+        if not rig.cat:
+            self.ctx.info(f"SSTV, {text}. This radio is tuned by hand: set it there yourself.")
+        else:
+            self.ctx.info(f"SSTV, {text}.")
+        return True
 
     # ---- panel interface used by the DIGI page -------------------------------------
     def activate(self, mode: str) -> None:

@@ -1,6 +1,7 @@
-"""MAP page: everything heard that says where it is, on one map, with no internet. APRS
-stations and objects (heard by an FM radio on the PKT mode or by the SDR), ships (AIS) and
-aircraft (ADS-B), each with the last few places it was seen, and this station."""
+"""MAP page: everything heard that says where it is, on a street map in colour that needs no
+internet (towns, counties, highways, rivers and lakes come with the program). APRS stations
+and objects (heard by an FM radio on the PKT mode or by the SDR), ships (AIS) and aircraft
+(ADS-B), each with the last few places it was seen, and this station."""
 
 from __future__ import annotations
 
@@ -11,86 +12,72 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QListWidget, QSizePolicy, QVBoxLayout, QWidget
 
 from .. import adsb, timesync, tracks
-from .pages_grid import GridMap
 from .pages_scan import geo_bearing
+from .streetmap import StreetMap
 from .widgets import button, grid_of, label, touch_scroll
 
-KIND_COLORS = {tracks.APRS: "#3fae4a", tracks.SHIP: "#3498db", tracks.PLANE: "#ffb000"}
+# their colours in a map palette
+KIND_KEYS = {tracks.APRS: "aprs", tracks.SHIP: "ship", tracks.PLANE: "plane", tracks.BALLOON: "balloon"}
 
 
-class TrackMap(GridMap):
-    """The grid map, with tracks drawn over it instead of grid squares."""
+class TrackMap(StreetMap):
+    """The street map, with what has been heard drawn over it."""
 
-    def __init__(self, colors: dict, theme: str = ""):
-        super().__init__(colors, theme)
-        self.zooms = (1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0)       # close enough to see one town
-        self.tracks: list[tracks.Track] = []
-        self.chosen = ""                          # key of the track tapped
-        self.on_pick = None                       # fn(key) when a track is tapped
-
-    def _colour(self, kind: str) -> QColor:
-        if self.theme == "night":
-            return QColor(self.colors["text"])
-        return QColor(KIND_COLORS[kind])
-
-    def paintEvent(self, e):
-        super().paintEvent(e)                    # land, night, the grid, this station
-        c = self.colors
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
+    def _overlay(self, p: QPainter) -> None:
+        super()._overlay(p)                      # the scale, and this station
+        c = self.pal
         area = QRectF(self.rect()).adjusted(-20, -20, 20, 20)
-        font = QFont(self.font())
+        font = QFont("Segoe UI")
         font.setPixelSize(11)
         font.setBold(True)
-        p.setFont(font)
-        labels = len(self.tracks) <= 60 or self.zoom >= 4
+        labels = len(self.tracks) <= 60 or self.zoom >= 7
         for t in self.tracks:
-            colour = self._colour(t.kind)
+            colour = QColor(c[KIND_KEYS[t.kind]])
             if len(t.trail) > 1:                 # where it has been
                 faint = QColor(colour)
-                faint.setAlpha(120)
-                p.setPen(QPen(faint, 1.5))
+                faint.setAlpha(170)
+                p.setPen(QPen(faint, 2.0))
+                p.setBrush(Qt.NoBrush)
                 p.drawPolyline(QPolygonF([self.xy(la, lo) for la, lo in t.trail]))
             mid = self.xy(t.lat, t.lon)
+            if t.aim is not None:                # a balloon: where it will come down
+                land = self.xy(t.aim[0], t.aim[1])
+                p.setPen(QPen(colour, 1.6, Qt.DashLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawLine(mid, land)
+                p.setPen(QPen(QColor(c["halo"]), 5))
+                for dx, dy in ((7, 7), (7, -7)):
+                    p.drawLine(QPointF(land.x() - dx, land.y() - dy), QPointF(land.x() + dx, land.y() + dy))
+                p.setPen(QPen(colour, 2.6))
+                for dx, dy in ((7, 7), (7, -7)):
+                    p.drawLine(QPointF(land.x() - dx, land.y() - dy), QPointF(land.x() + dx, land.y() + dy))
+                self._text(p, land.x() + 10, land.y() + 4, "LANDS HERE?" if t.aim[2] else "LANDS HERE", font,
+                           c[KIND_KEYS[t.kind]], c["halo"])
             if not area.contains(mid):
                 continue
-            ring = QPen(QColor(c["accent"]), 3) if t.key == self.chosen else QPen(QColor(c["bg"]), 1.2)
+            ring = QPen(QColor(c["home"]), 3) if t.key == self.chosen else QPen(QColor(c["halo"]), 1.6)
             p.setPen(ring)
             p.setBrush(colour)
             if t.course is not None and t.kind != tracks.APRS:          # a pointer, nose along the course
                 a = math.radians(t.course)
-                r = 8.0
+                r = 9.0
                 tip = QPointF(mid.x() + r * math.sin(a), mid.y() - r * math.cos(a))
                 left = QPointF(mid.x() + 0.6 * r * math.sin(a + 2.5), mid.y() - 0.6 * r * math.cos(a + 2.5))
                 right = QPointF(mid.x() + 0.6 * r * math.sin(a - 2.5), mid.y() - 0.6 * r * math.cos(a - 2.5))
                 p.drawPolygon(QPolygonF([tip, left, mid, right]))
             elif t.kind == tracks.SHIP:
-                p.drawRect(QRectF(mid.x() - 4.5, mid.y() - 4.5, 9, 9))
+                p.drawRect(QRectF(mid.x() - 5, mid.y() - 5, 10, 10))
             else:
-                p.drawEllipse(mid, 5.0, 5.0)
+                p.drawEllipse(mid, 5.5, 5.5)
             if labels or t.key == self.chosen:
-                p.setPen(QColor(c["text"]))
-                p.drawText(QRectF(mid.x() + 8, mid.y() - 8, 160, 16), Qt.AlignLeft | Qt.AlignVCenter, t.label)
-        p.end()
-
-    def mouseReleaseEvent(self, e):
-        if self._press is not None and not self._dragged:
-            best, key = 26.0, ""
-            for t in self.tracks:
-                q = self.xy(t.lat, t.lon)
-                d = abs(q.x() - e.position().x()) + abs(q.y() - e.position().y())
-                if d < best:
-                    best, key = d, t.key
-            if self.on_pick is not None:
-                self.on_pick(key)
-        self._press = None
+                self._text(p, mid.x() + 9, mid.y() + 4, t.label, font, c[KIND_KEYS[t.kind]], c["halo"])
 
 
 class MapPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
-        self.map = TrackMap(ctx.colors, ctx.settings.get("theme"))
+        self.map = TrackMap(ctx.colors, ctx.settings.get("theme"), ctx.settings.get("map_style") or "day")
         self.map.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.map.on_pick = self._picked
         zoom = QHBoxLayout()
@@ -101,7 +88,13 @@ class MapPage(QWidget):
             zoom.addWidget(b)
         zoom.addWidget(button("HOME", on_click=self._home))
         zoom.addWidget(button("ALL", on_click=self._fit))
+        self.dark_btn = button("DARK", checkable=True)      # the map in dark colours instead of daylight ones
+        self.dark_btn.setChecked(ctx.settings.get("map_style") == "dark")
+        self.dark_btn.toggled.connect(self._dark)
+        zoom.addWidget(self.dark_btn)
         self.counts = label("", "status")
+        self.counts.setWordWrap(True)
+        self.counts.setMinimumWidth(40)
         zoom.addWidget(self.counts, 1)
         left = QVBoxLayout()
         left.setSpacing(6)
@@ -109,9 +102,10 @@ class MapPage(QWidget):
         left.addLayout(zoom)
 
         s = ctx.settings
-        shown = set(s.get("map_kinds") or [tracks.APRS, tracks.SHIP, tracks.PLANE])
+        shown = set(s.get("map_kinds") or [tracks.APRS, tracks.SHIP, tracks.PLANE, tracks.BALLOON])
         self.kind_btns = {}
-        for kind, text in ((tracks.APRS, "APRS"), (tracks.SHIP, "SHIPS"), (tracks.PLANE, "PLANES")):
+        for kind, text in ((tracks.APRS, "APRS"), (tracks.SHIP, "SHIPS"), (tracks.PLANE, "PLANES"),
+                           (tracks.BALLOON, "SONDES")):
             b = button(text, checkable=True)
             b.setChecked(kind in shown)
             b.toggled.connect(self._kinds)
@@ -129,10 +123,18 @@ class MapPage(QWidget):
         right = QVBoxLayout()
         right.setSpacing(6)
         right.setContentsMargins(0, 0, 0, 0)
-        right.addLayout(grid_of(self.kind_btns.values(), 3, spacing=4))
+        right.addLayout(grid_of(self.kind_btns.values(), 2, spacing=4))
         right.addWidget(self.list, 1)
+        # the rotator turned to whatever is chosen on the map, and kept on it as it moves
+        self.point_btn = button("POINT ANTENNA", checkable=True)
+        self.point_btn.toggled.connect(self._point_toggled)
+        self._pointed = (None, None)
+        both = QHBoxLayout()
+        both.setSpacing(4)
+        both.addWidget(self.point_btn)
+        both.addWidget(self.air_btn)
         right.addWidget(self.info)
-        right.addWidget(self.air_btn)
+        right.addLayout(both)
         rw = QWidget()
         rw.setLayout(right)
         rw.setFixedWidth(250)
@@ -155,6 +157,7 @@ class MapPage(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self.map.home = self._home_place()
+        self.map.home_label = (self.ctx.settings.get("callsign") or "").upper()
         self.timer.start(5000)
         if self.air_btn.isChecked():
             self._air_toggled(True)
@@ -175,6 +178,10 @@ class MapPage(QWidget):
         elif key == "grid":
             self.map.home = self._home_place()
             self.map.update()
+
+    def _dark(self, on: bool) -> None:
+        self.ctx.settings.set("map_style", "dark" if on else "day")
+        self.map.set_style("dark" if on else "day")
 
     def _home_place(self):
         obs = self.ctx.observer()
@@ -225,19 +232,53 @@ class MapPage(QWidget):
         if keep in self._rows:
             self.list.setCurrentRow(self._rows.index(keep))
         self.list.blockSignals(False)
+        self._point()
         n = {k: sum(1 for t in items if t.kind == k) for k in self.kind_btns}
         air = " Listening on 1090 MHz." if self.ctx.air.running else ""
-        self.counts.setText(f"{n[tracks.APRS]} APRS  {n[tracks.SHIP]} ships  {n[tracks.PLANE]} planes.{air}")
+        sondes = f"  {n[tracks.BALLOON]} sondes." if n[tracks.BALLOON] else ""
+        self.counts.setText(f"{n[tracks.APRS]} APRS  {n[tracks.SHIP]} ships  {n[tracks.PLANE]} planes.{sondes}{air}")
         if keep:
             self._describe(keep)
         elif not items:
             self.info.setText("Nothing with a position heard yet. APRS comes from DIGI > PKT or the SDR on "
                               "144.390 MHz; ships from the SDR on 161.975 or 162.025 MHz; aircraft from "
-                              "LISTEN 1090 with a HackRF.")
+                              "LISTEN 1090 with a HackRF; weather balloons from the SDR on 400 to 406 MHz.")
 
     # ---- choosing --------------------------------------------------------------------------------
+    # ---- the rotator ----------------------------------------------------------------------------------
+    def _point_toggled(self, on: bool) -> None:
+        self._pointed = (None, None)
+        if not on:
+            return
+        rotor = self.ctx.rotor
+        why = ("Connect the rotator first (SETUP > ROTATOR)." if not rotor.connected else
+               "Not while a satellite pass is being tracked." if rotor.pass_active else
+               "Set your grid locator in SETUP > STATION first." if self._home_place() is None else
+               "" if self.map.chosen else "Tap something on the map or in the list first.")
+        if why:
+            self.ctx.error(why)
+            self.point_btn.setChecked(False)
+        else:
+            self._point()
+
+    def _point(self) -> None:
+        """POINT ANTENNA is on: turn to the thing chosen, and again whenever it has moved 2 degrees."""
+        if not self.point_btn.isChecked():
+            return
+        rotor, home = self.ctx.rotor, self._home_place()
+        t = next((t for t in self.map.tracks if t.key == self.map.chosen), None)
+        if t is None or home is None or not rotor.connected or rotor.pass_active:
+            return
+        az, el = tracks.look_at(home[0], home[1], t)
+        last_az, last_el = self._pointed
+        if last_az is None or abs((az - last_az + 180) % 360 - 180) >= 2 or abs(el - last_el) >= 2:
+            self._pointed = (az, el)
+            rotor.goto(round(az) % 360, round(el))
+
     def _picked(self, key: str) -> None:
         self.map.chosen = key
+        self._pointed = (None, None)
+        self._point()
         self.map.update()
         if key in self._rows:
             self.list.blockSignals(True)
@@ -251,8 +292,9 @@ class MapPage(QWidget):
             self.map.chosen = key
             t = next((t for t in self.map.tracks if t.key == key), None)
             if t is not None:
-                self.map.centre = (t.lat, t.lon)
-                self.map._clamp()
+                self.map.view(t.lat, t.lon)
+            self._pointed = (None, None)
+            self._point()
             self.map.update()
             self._describe(key)
 
@@ -276,7 +318,7 @@ class MapPage(QWidget):
         if home is None:
             self.ctx.error("Set your grid locator in SETUP > STATION first.")
             return
-        self.map.set_zoom(max(self.map.zoom, 8.0), home)
+        self.map.view(home[0], home[1], max(self.map.zoom, 10))
 
     def _fit(self) -> None:
         """Zoom out until everything on the map, and this station, is in view."""
@@ -284,15 +326,4 @@ class MapPage(QWidget):
         home = self._home_place()
         if home:
             pts.append(home)
-        if not pts:
-            self.map.show_world()
-            return
-        lats, lons = [p[0] for p in pts], [p[1] for p in pts]
-        mid = ((max(lats) + min(lats)) / 2, (max(lons) + min(lons)) / 2)
-        span_lat, span_lon = max(0.2, max(lats) - min(lats)), max(0.4, max(lons) - min(lons))
-        w, h = max(1, self.map.width()), max(1, self.map.height())
-        base = min(w / 360.0, h / 180.0)
-        want = 0.8 * min(w / span_lon, h / span_lat) / base
-        steps = self.map.zooms
-        zoom = max(z for z in steps if z <= want) if want >= steps[0] else steps[0]
-        self.map.set_zoom(zoom, mid)
+        self.map.fit(pts)

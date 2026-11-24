@@ -352,11 +352,33 @@ on 1090 MHz for aircraft while the page is open (and lets it go when you leave).
 are forgotten five minutes after they were last heard, ships after an hour, APRS stations
 after three hours.
 
-The maps (MAP and GRID) carry town names, country borders and state and province borders
-from Natural Earth (public domain, naturalearthdata.com), stored in the program
-(`hertzmes/places.json`, 0.7 MB, 7,342 towns): more towns appear as you zoom in, and none
-of it needs the internet. There are no roads: Natural Earth's road file is 15 MB and too
-coarse to be useful close in.
+**The map is a street map in colour, and needs no internet.** Everything it draws comes
+with the program (`hertzmes/basemap`, about 31 MB):
+
+- land, sea, lakes and rivers, and the built-up area of towns;
+- country borders, state and province borders, and every US county, with the county's name
+  once it is large enough on the screen to hold it;
+- highways: in the United States every interstate and freeway (orange, with its number on
+  a blue shield), every US highway (yellow) and, close in, every state highway (white),
+  with their numbers; elsewhere the main roads, without numbers;
+- 162,000 towns of a thousand people or more, the larger ones first as you zoom in.
+
+Drag to move; + and - (or a mouse wheel) to zoom, from the whole world down to about ten
+metres to the pixel; a scale in miles and kilometres sits bottom left. DARK draws the same
+map in dark colours, and the night theme draws it in red only.
+
+How good it is: US roads and county lines are the Census Bureau's own and are within a
+few tens of metres. Coastlines, lakes, rivers, built-up areas and roads outside the United
+States are Natural Earth's 1:10 million data, good to a few hundred metres, so close in a
+shore or a foreign road can sit visibly off. There are no streets inside towns, no
+buildings and no street names: it shows where the towns, counties and main roads are, not
+how to find a house.
+
+Where it comes from: Natural Earth (public domain, naturalearthdata.com); the US Census
+Bureau's 2023 cartographic boundary files and TIGER/Line primary and secondary roads
+(public domain); town names and populations from GeoNames (geonames.org, licensed
+CC BY 4.0). `devtools/build_basemap.py` makes the files from those downloads and says
+which ones. The GRID and PROP maps are the older plain ones (`hertzmes/places.json`).
 
 ## SCAN: finding, naming and hearing signals with an SDR alone
 
@@ -661,6 +683,166 @@ None of these has been tried against the real service yet. Keys and passwords ar
 `secrets.json`, encrypted by Windows for your user account (DPAPI); they are not readable
 on another PC or under another login.
 
+## Band plan (LOG page) and your license class
+
+On the LOG page, between the count of contacts and EDIT, the BAND PLAN box lists the bands
+from 160 m to 70 cm. Choosing one opens that band as a coloured bar and a list: where
+Morse is, where the digital modes are, where speech is, the beacons to keep clear of, and
+on VHF and UHF the repeater, simplex and satellite parts. A mark shows where the radio is
+now, WHERE TO LOOK names the usual frequencies (FT8, SSTV, calling frequencies), and the
+two buttons at the bottom step to the next band up or down. It is for finding your way
+with the tuning knob; it does not tune the radio or stop a transmission.
+
+SETUP > STATION has LICENSE CLASS (Novice, Technician, General, Advanced, Amateur Extra).
+The band plan shows only what that license may use: the parts it may not are hatched on
+the bar and listed as NOT ON THIS LICENSE with the classes that may. Until a class is
+chosen everything is shown, as for Amateur Extra, and the window says so.
+
+Where the numbers come from, and their standing:
+- What each class may transmit where is the FCC's rules (47 CFR 97.301, 97.305, 97.307) as
+  ARRL lists them at arrl.org/frequency-allocations, read 2026-11-23, including the 60 m
+  channels and the 15 kHz low-power segment.
+- How each band is shared out is the ARRL band plan (arrl.org/band-plan), read the same
+  day. It is voluntary. Morse may be sent anywhere a license may transmit at all; "CW"
+  means the part kept for it by custom.
+- A few lines are common practice that neither page lists, written from memory and marked
+  so in the program: the FT8 frequencies, APRS on 144.390, and that the digital modes on
+  40 m and 12 m start a little below where the ARRL plan says (7.070 and 24.915).
+- United States only. Rules change: check before relying on an edge.
+
+## Fox hunting (MORE > FOX)
+
+For finding a hidden transmitter. It needs a directional antenna on the rotator and
+something that measures the signal: an SDR receiver, or a radio whose S-meter the computer
+can read.
+
+1. Tune the receiver to the transmitter. Tap MY SPOT, then tap the map where you are (zoom
+   in first). A GPS receiver, if one is connected, says where you are by itself; the grid
+   square from SETUP is kilometres wide and too rough for this.
+2. SWEEP FOR A BEARING turns the antenna once round, measuring every 15 degrees (about a
+   minute and a half), and says where the signal was strongest. The readings appear as
+   spokes round your place on the map. KEEP IT draws that bearing as a line from where you
+   are.
+3. Move a good way ACROSS that line, not along it, say where you are again, and sweep
+   again. Where the two lines cross is the transmitter: the page gives its position, how
+   far and which way it is from you, and how far off the crossing may well be (drawn as a
+   circle). More bearings from other places tighten it.
+
+**How the distance is found.** One bearing gives a direction and no distance. Distance
+comes from the crossing of bearings taken at different places, and from nothing else that
+can be trusted. The doubt given assumes each swept bearing may be ten degrees off; two
+lines that cross at a narrow angle are unsure along their length, which is why moving well
+to the side matters. When the lines run nearly side by side, or spread apart instead of
+meeting (one of them is a reflection), the page says so and gives no position.
+
+A second, rough, figure is given when two sweeps were made one beyond the other along much
+the same line: from how much stronger the signal became (in open country, twice the
+voltage is half the distance). Hills and buildings upset it badly; it is a check, not a
+measurement.
+
+BY HAND takes a bearing got another way (a hand-held antenna, or another hunter's report)
+with the place it was taken from. Bearings are from true north, so the rotator has to be
+set to true north. The hunt is kept in `foxhunt.json` in the data folder until NEW HUNT.
+FIND DIRECTION on the ROTOR page is the same sweep by itself, without the map.
+
+Tested with the simulated rotator and a stand-in receiver: never yet on a real signal.
+
+## Repeaters (MORE > REPEATERS)
+
+With an SDR receiver connected, FIND REPEATERS watches the parts of the bands where
+repeaters transmit (2 m and 70 cm, or 10 m to 70 cm). When a carrier comes up it tunes to
+it, measures exactly where it is and the sub-audible tone (CTCSS) under the speech, and adds
+it to the list with the offset that part of the band uses. Leave it running: a repeater is
+only found while it is transmitting, and many send no tone on their output at all (the list
+says "no tone" then; NAME lets you put in the one you know). The list is kept between runs.
+
+- WRITE TO THE RADIO stores the 2 m and 70 cm ones in a Kenwood TM-V71A's memory channels
+  (from the channel you give), each with its shift, offset, tone and a six-letter name.
+  Nothing that would transmit outside 144-148 / 430-450 MHz is written.
+- SAVE AS A FILE writes `Documents\Hertzmes\repeaters.csv` in the layout the CHIRP
+  programming software reads (Baofeng and many others). The MD-390 has to be programmed
+  with its own software: copy them in from that file.
+- TUNE TO IT puts the connected radio on the repeater's output.
+
+The band segments are the ARRL band plan's; the 70 cm offsets (+5 MHz on 442-445, -5 MHz on
+447-450) are the usual ones, from memory. Tested with a stand-in receiver and the pretend
+TM-V71A only. The memory-write command's layout is Hamlib's and has not met the radio.
+
+## Weather balloons
+
+Tune the SDR receiver, in NFM, to a radiosonde (400 to 406 MHz; SCAN finds them). A Vaisala
+RS41, the usual kind, is decoded: its serial number, position, height, climb or fall, and
+the wind carrying it. It appears on the MAP page (SONDES) with a dashed line to where it
+will land:
+
+- once it has burst and is falling, the landing place is worked out by letting it fall
+  through the winds it reported on the way up, with its own measured fall speed. In a
+  simulated flight this came within about 130 m;
+- while it is still climbing only a rough guess can be made (it assumes a burst at 30 km
+  and a 6 m/s landing) and it is marked LANDS HERE? with a question mark.
+
+POINT ANTENNA on the MAP page keeps the rotator on it, tilted up to its height. After it
+lands it goes on transmitting: the FOX page finds it on the ground. The decoder was written
+from rs1729's RS project and reproduces that decoder's published frames exactly, and it
+decodes two real off-air recordings from that project; it has not yet heard a balloon
+through this program's own receiver. Pressure, temperature and humidity are not decoded,
+nor are other makes of sonde.
+
+## Signals: what is this? (MORE > SIGNALS)
+
+This is the signal identification database of the program Artemis (AresValley), which
+comes from the Signal Identification Wiki (sigidwiki.com): about five hundred kinds of
+signal with their frequencies, bandwidth, modulation, where they are heard, a description
+and a waterfall picture. It is not shipped with Hertzmes. GET THE DATABASE fetches it once
+(it asks first; a few hundred small public files from GitHub, nothing about you is sent)
+into `sigid\` in the data folder, and from then on the page works with no internet.
+
+Type a frequency and a width, or tap FROM SCAN to take the signal chosen on the SCAN page,
+or FROM RADIO, or search by words ("radar", "FSK", "time signal"). The list is best fit
+first. A signal's waterfall picture is fetched the first time you look at it and kept.
+Artemis itself is GPLv3, as Hertzmes is; the database's own licence is not stated in its
+repository, which is why it is fetched to your computer rather than included here.
+
+## More station tools
+
+**Point the antenna at something (MAP > POINT ANTENNA).** Choose a station, ship, aircraft
+or balloon and the rotator turns to it and follows it, tilted up for things with a height.
+
+**True north and the antenna's pattern (ROTOR > FIND DIRECTION).** After a sweep the window
+also says how wide the antenna's beam is and how far down it is off the back and sides.
+SET TRUE NORTH takes the real bearing (or the position) of the transmitter just found, and
+from the difference corrects every rotator bearing from then on (setting `rotor_north`;
+CLEAR removes it). A NOAA weather transmitter whose site you know is a good one to use.
+
+**Packet TOOLS (DIGI > PKT).** DIGIPEATER repeats what it hears, for an event or where there
+is no permanent digipeater: FILL-IN answers only WIDE1-1; FULL also WIDEn-N. It is off
+unless switched on, needs your callsign, never repeats the same packet twice in 30 seconds,
+and the button reads DIGI ON in red while it runs, because the station then transmits by
+itself. SET UP FOR THE SPACE STATION puts the radio on 145.825 MHz FM with ARISS as the
+path and says when the next pass is; a packet that comes back by way of the station is
+marked. SPEED chooses 1200 or 9600 baud. 9600 (G3RUH) needs the radio's DATA socket set to
+9600 and uses the sound card at its full 48 kHz; from an SDR it is decoded while that speed
+is chosen. Written from Dire Wolf's source and tested against itself and through this
+program's FM receiver; it has not met another 9600-baud station.
+
+**Real Morse from the radio's own keyer (DIGI > CW).** With a QRP Labs QMX or a Yaesu
+(FT-891) in CW mode, what you send is keyed by the radio itself, at the speed chosen, not
+as a tone through the sound card (which is still what happens in USB or a data mode). The
+QMX command is from its CAT manual. The FT-891's (load text memory 1, then play it) follows
+its CAT book and, for which "play" number it is, Hamlib from memory: not yet tried on the
+radio. Texts are limited to 78 (QMX) and 50 (FT-891) characters at a time.
+
+**Transmit audio set by itself (Yaesu FT-891).** While a sound-card mode transmits, the
+radio's ALC meter is read over CAT. If the ALC was working, the transmit level is stepped
+down for the next transmission; if it never moved, the level is stepped up until it just
+does, and then held under that. A high SWR reading raises a warning. Setting
+`tx_auto_level` (on). The meters' scale has not been checked against the radio's own.
+
+**TYT MD-390 / MD-380 as an FM radio.** In analog FM, on a Digirig with the two-pin cable
+(the same plug as a Baofeng), it works like any radio with no CAT: maker TYT, model
+"MD-390 / MD-380 in analog FM". Its DMR speech cannot be decoded (the voice coder is
+proprietary).
+
 ## HamQTH: who is that, and a copy of the log
 
 Data provided by HamQTH.com. HamQTH is a free callbook and logbook; all it asks of programs
@@ -943,6 +1125,29 @@ compared with GridTracker: reporting your own decodes to PSK Reporter, and its c
 DIGI > SSTV sends and receives pictures in Robot 36, Martin M1/M2 and Scottie S1/S2.
 Reception starts by itself on the mode header and saves each finished picture to
 `Documents\Hertzmes\sstv`; START RX NOW joins a transmission already under way.
+
+**Tuning.** AUTO TUNE puts the radio on the usual SSTV frequency for the band it is on (or
+the nearest band that has one), in the right mode. FREQUENCIES lists them all to choose
+from, and has a box for a frequency of your own for a special event (it is remembered):
+
+| Band | Frequency | Mode |
+|---|---|---|
+| 80 m | 3.845 MHz | LSB |
+| 40 m | 7.171 MHz | LSB |
+| 20 m | 14.230 MHz | USB |
+| 15 m | 21.340 MHz | USB |
+| 10 m | 28.680 MHz | USB |
+| 6 m | 50.680 MHz | USB |
+| 2 m | 145.500 MHz | FM |
+| ISS | 145.800 MHz | FM (mode PD120, during ARISS events) |
+
+80 m to 10 m are the SSTV frequencies in the ARRL band plan (arrl.org/band-plan, read
+2026-11-23). 6 m and 2 m are not in that plan: they are the ones usually quoted, written
+from memory. On a radio with a separate data mode the sideband's data mode is chosen
+(DATA-U rather than USB), so that the radio transmits the sound card and not its
+microphone. An FM-only radio is sent only to the FM frequencies; the space station's is
+never chosen by AUTO TUNE. A radio with no CAT is not moved: the message says where to
+put it.
 
 To send, LOAD PICTURE takes any image file. It is resampled to exactly what the chosen mode
 carries (320x240 or 320x256), which is all an analogue SSTV mode can send: a larger file

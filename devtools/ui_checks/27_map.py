@@ -88,6 +88,79 @@ for w in mp.findChildren(QPushButton):
     assert w.height() >= 44 and p.x() >= m and p.x() + w.width() <= win.width() - m \
         and p.y() + w.height() <= win.height() - m, (w.text(), p, w.size())
 
+# ---- the map itself: a street map in colour, from the program's own data ---------------------------------------------
+from hertzmes import basemap
+from hertzmes.ui.streetmap import PALETTES
+
+sm = mp.map
+assert basemap.available() and sm.palette_name() == "day" and not mp.dark_btn.isChecked()
+
+
+def colours():
+    """The colours found on the map, sampled every few pixels."""
+    img = sm.grab().toImage()
+    return {img.pixelColor(x, y).name() for x in range(2, img.width() - 2, 3) for y in range(2, img.height() - 2, 3)}
+
+
+sm.view(37.13, -84.08, 10)                           # London, Kentucky: the interstate, US 25, a lake, county lines
+pump(0.3)
+seen = colours()
+day = PALETTES["day"]
+print("map drawn in %.0f ms; %d colours" % (sm.last_render_ms, len(seen)), flush=True)
+assert {day["land"], day["fw"], day["sea"], day["urban"]} <= seen, "land, a freeway, water and a town's area are drawn"
+assert sm.last_render_ms < 2500
+win.grab().save(os.path.join(out, "map_kentucky.png"))
+sm.view(37.13, -84.08, 12)
+pump(0.3)
+assert day["st"] in colours()                        # close in, the state highways (white) are there as well
+win.grab().save(os.path.join(out, "map_kentucky_close.png"))
+sm.view(30.0, -40.0, 6)                              # the middle of the Atlantic: nothing but sea
+pump(0.2)
+assert colours() - {day["sea"]} <= {c for c in colours() if c != day["land"]} and day["land"] not in colours()
+
+plus = next(b for b in mp.findChildren(QPushButton) if b.text() == "+")
+minus = next(b for b in mp.findChildren(QPushButton) if b.text() == "-")
+sm.view(37.13, -84.08, 9)
+plus.click()
+assert sm.zoom == 10
+minus.click()
+minus.click()
+assert sm.zoom == 8
+sm.view(37.13, -84.08, 99)
+assert sm.zoom == basemap.MAX_ZOOM
+sm.view(37.13, -84.08, -5)
+assert sm.zoom == basemap.MIN_ZOOM
+sm.view(37.13, -84.08, 10)
+pump(0.2)
+before = sm.centre                                   # dragging moves the map with the finger
+mid = sm.rect().center()
+QTest.mousePress(sm, Qt.LeftButton, pos=mid)
+QTest.mouseMove(sm, QPoint(mid.x() - 60, mid.y() + 40))
+QTest.mouseMove(sm, QPoint(mid.x() - 120, mid.y() + 80))
+QTest.mouseRelease(sm, Qt.LeftButton, pos=QPoint(mid.x() - 120, mid.y() + 80))
+pump(0.3)
+moved_to = sm.xy(*before)
+assert abs(moved_to.x() - (mid.x() - 120)) < 2 and abs(moved_to.y() - (mid.y() + 80)) < 2, moved_to
+assert sm.centre[1] > before[1] and sm.centre[0] > before[0] and sm._pix_key == sm._key()
+
+mp.dark_btn.click()                                  # dark colours, kept
+pump(0.3)
+assert ctx.settings.get("map_style") == "dark" and sm.palette_name() == "dark"
+assert PALETTES["dark"]["land"] in colours() and day["land"] not in colours()
+win.grab().save(os.path.join(out, "map_dark.png"))
+ctx.set("theme", "night")                            # the night theme is red only, whatever the switch says
+pump(0.3)
+assert sm.palette_name() == "night" and PALETTES["night"]["land"] in colours()
+ctx.set("theme", "tactical")
+mp.dark_btn.click()
+pump(0.3)
+assert ctx.settings.get("map_style") == "day" and day["land"] in colours()
+home_btn = next(b for b in mp.findChildren(QPushButton) if b.text() == "HOME")
+home_btn.click()                                     # this station in the middle, close in
+pump(0.2)
+spot = sm.xy(*sm.home)
+assert sm.zoom >= 10 and abs(spot.x() - sm.width() / 2) < 2 and abs(spot.y() - sm.height() / 2) < 2
+
 # ---- positions from the decoders: an APRS car, an APRS object, a ship -----------------------------------------------
 car = ax25.aprs_frame("PA3XYZ-9", ax25.position_info(52.30, 4.80, "/>", "on the A4"), [])
 obj = ax25.aprs_frame("PA3XYZ", b";NET      *092345z5210.00N/00430.00E-Net control here", [])   # a 9-character name
@@ -131,7 +204,7 @@ win.grab().save(os.path.join(out, "map_aprs.png"))
 # ---- the kind switches --------------------------------------------------------------------------------------------------
 mp.kind_btns[tracks.APRS].click()
 pump(0.4)
-assert rows() and all(r.startswith("477553000") for r in rows()) and ctx.settings.get("map_kinds") == ["ship", "plane"]
+assert rows() and all(r.startswith("477553000") for r in rows()) and ctx.settings.get("map_kinds") == ["ship", "plane", "balloon"]
 mp.kind_btns[tracks.APRS].click()
 pump(0.4)
 assert len(rows()) == 3

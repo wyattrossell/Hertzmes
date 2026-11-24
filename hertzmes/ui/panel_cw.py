@@ -21,7 +21,9 @@ from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QVBoxLayout, QWidget
 
 from .. import cw, secure
+from ..dsp import FS
 from ..logbook import Qso
+from ..rig import Mode
 from .widgets import TouchCombo, button, label, restyle
 
 SPEEDS = (10, 13, 15, 18, 20, 22, 25, 28, 30, 35)
@@ -221,8 +223,14 @@ class CwPanel(QWidget):
         restyle(self.send_btn)
 
     def _key(self, text: str) -> bool:
-        audio = cw.encode(text, wpm=int(self.speed.currentData()), tone_hz=float(self.page.freq),
-                          amplitude=self.page.amplitude())
+        wpm = int(self.speed.currentData())
+        audio = cw.encode(text, wpm=wpm, tone_hz=float(self.page.freq), amplitude=self.page.amplitude())
+        rig = self.ctx.rig
+        if rig.connected and rig.keys_cw and rig.state.mode in (Mode.CW, Mode.CWR):
+            # the radio is in CW mode and has a keyer of its own: real Morse, keyed by the radio
+            # itself, not a tone through the sound card (which needs USB or a data mode)
+            rig.send_cw(text, wpm, len(audio) / FS)
+            return True
         return self.page.transmit(audio)
 
     def phrase(self, template: str) -> None:

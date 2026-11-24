@@ -290,3 +290,78 @@ def test_bank_reads_navtex_and_fax_from_a_radios_sound_card():
     assert any(k == "FAX" and "starting" in t for k, _, t in said)
     assert any(k == "FAX" and "received" in t for k, _, t in said)
     bank.stop()
+
+
+# ---- weather balloons and 9600-baud packet: the fast data that comes off the discriminator -------------
+def test_a_balloon_survives_the_fm_receiver_and_reaches_the_map():
+    from hertzmes import sonde, tracks
+
+    frames = [sonde.encode("S1234567", 3100 + k, 37.2001 + k * 2e-4, -84.5002, 12_345.0 + 5.0 * k, 14.0, 75.0, 5.0,
+                           1_795_000_000.0 + k) for k in range(3)]
+    gap = np.zeros(22_400, np.float32)                               # a sonde sends one frame a second
+    disc = np.concatenate([gap] + [x for f in frames for x in (sonde.modulate(f), gap)])
+    d, dem, got = sdr.NbfmDemod(), sonde.Demodulator(), []
+    d.on_disc = lambda x: got.extend(dem.feed(x))
+    for iq in _chunks(_fm_from_disc(disc, hz_per_unit=48_000 / (2 * np.pi), noise=0.05)):
+        d.process(iq)
+    assert [r.frame for r in got] == [3100, 3101, 3102] and got[0].serial == "S1234567"
+    assert abs(got[0].lat - 37.2001) < 1e-4 and abs(got[0].lon + 84.5002) < 1e-4 and abs(got[0].alt_m - 12_345) < 5
+    assert abs(got[0].climb_ms - 5.0) < 0.2 and abs(got[0].speed_ms - 14.0) < 0.2 and abs(got[0].heading - 75.0) < 1
+
+    # through the bank: only in the balloons' band, and each report goes to the map
+    heard = {}
+    for freq in (403_500_000, 446_000_000):
+        rx = FakeReceiver(freq)
+        said, reports = [], []
+        heard[freq] = (said, reports)
+        bank = decoders.Bank(rx, lambda kind, f, text, said=said: said.append((kind, f, text)),
+                             on_report=lambda kind, rep, reports=reports: reports.append((kind, rep)))
+        bank.attach()
+        _push(bank, rx.demod.nfm.on_disc, disc, 4800)
+        if freq < 410_000_000:
+            _wait(lambda: len(reports) >= 3, 4)
+        else:
+            time.sleep(0.8)                              # nothing is to come: only see that nothing does
+        bank.stop()
+    said, reports = heard[403_500_000]
+    assert [k for k, _ in reports] == ["balloon"] * 3 and heard[446_000_000] == ([], [])
+    assert said and said[0][0] == "SONDE" and "S1234567" in said[0][2]
+    store = tracks.Tracks()
+    for _kind, rep in reports:
+        store.sonde(rep, 100.0)
+    t = store.current(101.0)[0]
+    assert t.kind == tracks.BALLOON and abs(t.alt_m - 12_355) < 10 and "climbing" in t.detail
+
+
+def test_9600_baud_packet_through_the_fm_receiver_only_when_asked_for():
+    from hertzmes import g3ruh
+
+    audio = np.concatenate([np.zeros(4800, np.float32), g3ruh.modulate(POSITION), np.zeros(9600, np.float32)])
+    heard = {}
+    for wanted in (True, False):
+        rx = FakeReceiver(145_825_000)
+        said, reports = [], []
+        heard[wanted] = (said, reports)
+        bank = decoders.Bank(rx, lambda kind, f, text, said=said: said.append((kind, f, text)),
+                             on_report=lambda kind, rep, reports=reports: reports.append(kind))
+        bank.fast_packet = lambda wanted=wanted: wanted
+        bank.attach()
+        # as the receiver's discriminator would deliver it: the transmitter's audio is its frequency deviation
+        _push(bank, rx.demod.nfm.on_disc, audio * 0.8, 4800)
+        if wanted:
+            _wait(lambda: len(said) >= 1, 3)
+        else:
+            time.sleep(0.8)
+        bank.stop()
+    said, reports = heard[True]
+    assert len(said) == 1 and said[0][0] == "APRS" and said[0][2].startswith("N0ABC-9") and said[0][2].endswith("(9600)")
+    assert reports == ["aprs"] and heard[False] == ([], [])
+    # and the listeners that measure a repeater's tone get the same discriminator blocks
+    rx = FakeReceiver(146_940_000)
+    bank = decoders.Bank(rx, lambda *a: None)
+    seen = []
+    bank.disc_listeners.append(lambda d: seen.append(len(d)))
+    bank.attach()
+    rx.demod.nfm.on_disc(np.zeros(4800, np.float32))
+    bank.stop()
+    assert seen == [4800]

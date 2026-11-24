@@ -13,9 +13,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QGridLa
                                QHeaderView, QLineEdit, QListWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
-from .. import logsync, lotw, timesync
+from .. import bandplan, logsync, lotw, timesync
 from ..geo import band_for
 from ..logbook import LOG_MODES, Qso, log_mode_for
+from .bandplan_ui import BandPlanDialog
 from .callbook import NicknamesDialog
 from .widgets import TouchCombo, button, confirm, field, label, touch_scroll
 
@@ -721,6 +722,14 @@ class LogPage(QWidget):
         foot = QHBoxLayout()
         foot.setSpacing(6)
         foot.addWidget(self.info, 1)
+        # the band plan for a band: where Morse, the digital modes and speech are, for this license
+        self.plan = TouchCombo()
+        self.plan.addItem("BAND PLAN", "")
+        for b in bandplan.BANDS:
+            self.plan.addItem(b.name, b.name)
+        self.plan.setFixedWidth(128)
+        self.plan.activated.connect(self._band_plan)
+        foot.addWidget(self.plan)
         foot.addWidget(button("EDIT", on_click=self._edit))
         foot.addWidget(button("DELETE", "danger", on_click=self._delete))
         foot.addWidget(button("EXPORT", on_click=lambda: ExportDialog(self, ctx).exec()))
@@ -759,6 +768,12 @@ class LogPage(QWidget):
                 rst = "599" if m in ("CW", "RTTY") else "59"
                 self.sent.setText(rst)
                 self.rcvd.setText(rst)
+
+    def _band_plan(self, _index: int) -> None:
+        name = self.plan.currentData()
+        self.plan.setCurrentIndex(0)                 # the box is a way in, not a setting: it goes back to its caption
+        if name:
+            BandPlanDialog(self.window(), self.ctx, name).exec()
 
     def _look_up(self):
         """Who is this? The callbook card for the callsign typed, or for the contact selected below."""

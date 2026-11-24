@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout, 
 RAIL = ("RIG", "DIGI", "SCAN", "MSG", "LOG", "SAT")      # pages with a button of their own down the side
 MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD, ON A MAP",
              "MAP": "MAP\nAPRS, SHIPS AND AIRCRAFT", "PICTURES": "PICTURES\nFAX, METEOR AND SSTV",
+             "FOX": "FOX\nFIND A HIDDEN TRANSMITTER", "REPEATERS": "REPEATERS\nFIND, STORE, PROGRAM",
+             "SIGNALS": "SIGNALS\nWHAT IS THIS SIGNAL?",
 "ROTOR": "ROTOR\nTURN THE ANTENNA", "SECURE": "SECURE\nSECURED MESSAGING",
              "SETUP": "SETUP\nRADIOS, STATION, SDR"}
 
@@ -27,8 +29,11 @@ from .pages_msg import MsgPage
 from .logging_ui import LogPage
 from .pages_ops import SecurePage
 from .pages_prop import PropPage
+from .pages_fox import FoxPage
 from .pages_map import MapPage
 from .pages_pictures import PicturesPage
+from .pages_repeaters import RepeatersPage
+from .pages_signals import SignalsPage
 from .pages_rig import RigPage
 from .pages_scan import ScanPage
 from .pages_setup import SetupPage
@@ -78,8 +83,13 @@ class MainWindow(QWidget):
         self.grid_page.pathRequested.connect(self._forecast_to)
         self.map_page = MapPage(ctx)
         self.pictures_page = PicturesPage(ctx)
+        self.fox_page = FoxPage(ctx)
+        self.repeaters_page = RepeatersPage(ctx)
+        self.signals_page = SignalsPage(ctx)
+        self.signals_page.scan_choice = lambda: self.scan_page.selected
         pages += [("LOG", LogPage(ctx)), ("PROP", self.prop_page), ("GRID", self.grid_page), ("MAP", self.map_page),
-                  ("PICTURES", self.pictures_page),
+                  ("PICTURES", self.pictures_page), ("FOX", self.fox_page), ("REPEATERS", self.repeaters_page),
+                  ("SIGNALS", self.signals_page),
                   ("SAT", SatPage(ctx)), ("ROTOR", RotorPage(ctx)),
                   ("SECURE", SecurePage(ctx)), ("SETUP", self.setup_page)]
         self.stack = QStackedWidget()

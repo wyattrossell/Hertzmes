@@ -43,6 +43,7 @@ class RigManager(QObject):
         self._keyed_by = ""                  # the method the radio was keyed by, so it is unkeyed the same way
         self._fault_told = False             # this keying's fault has been reported
         self._tx_logged = True               # this keying's frequency has been written to the event log
+        self._cw_until = 0.0                 # the radio is keying Morse by itself until then
         self._alive_until = 0.0              # a pass is being worked: transmit only while this keeps moving on
         self.on_event = None                 # called with a line of text for every tuning and PTT event
         self._tx_since = 0.0
@@ -118,6 +119,30 @@ class RigManager(QObject):
             fn(*args)
             self._event(f"{name} {' '.join(str(a) for a in args)}".strip())
         self._q.put(job)
+
+    @property
+    def keys_cw(self) -> bool:
+        """True when the connected radio can key real Morse itself from text."""
+        return bool(getattr(self._rig, "keys_cw", False))
+
+    def send_cw(self, text: str, wpm: int, seconds: float) -> None:
+        """Have the radio key text in Morse with its own keyer. `seconds` is how long it will
+        take: it is held to the TX watchdog's limit like every other transmission."""
+        self._q.put(lambda: self._send_cw(text, int(wpm), float(seconds)))
+
+    def _send_cw(self, text: str, wpm: int, seconds: float) -> None:
+        rig = self._need_rig()
+        if getattr(rig, "receive_only", False):
+            raise RigError("This is a receiver: it cannot transmit.")
+        if seconds > self.tx_timeout_s:
+            raise RigError(f"That takes {seconds:.0f} s to send in Morse, longer than the TX watchdog allows. "
+                           "Shorten it or raise the watchdog in SETUP.")
+        check = getattr(rig, "check_tx", None)
+        if check is not None:
+            check("cat")
+        rig.send_cw(text, wpm)
+        self._cw_until = time.monotonic() + seconds + 0.5
+        self._event(f"CW by the radio's keyer, {wpm} WPM, {seconds:.0f} s: {text}")
 
     def stop_tx(self) -> None:
         """Stop transmitting now, by every means there is, whatever this program believes
@@ -218,7 +243,7 @@ class RigManager(QObject):
             self._ptt_line = None
         was = self.connected
         self._rig, self._ptt_on, self.connected = None, False, False
-        self._keyed_by, self._alive_until = "", 0.0
+        self._keyed_by, self._alive_until, self._cw_until = "", 0.0, 0.0
         self._want_freq = self._want_tx = None
         if was:
             self._event(f"DISCONNECTED{': ' + reason if reason else ''}")
@@ -275,6 +300,12 @@ class RigManager(QObject):
     def _force_unkey(self) -> None:
         rig = self._need_rig()
         failed = None
+        if self._cw_until:
+            self._cw_until = 0.0
+            try:
+                rig.stop_cw()
+            except RigError as e:
+                failed = e
         try:
             self._key(False)
         except RigError as e:
@@ -348,7 +379,7 @@ class RigManager(QObject):
                   and (self._tx_seen or getattr(self._rig, "ptt_readback", False))):
                 self._tx_warned = True
                 self.error.emit(NOT_TRANSMITTING)
-        st.ptt = st.ptt or self._ptt_on
+        st.ptt = st.ptt or self._ptt_on or time.monotonic() < self._cw_until
         if self._ptt_on and not self._tx_logged:
             self._tx_logged = True               # read from the radio itself, just after it was keyed
             hz = st.tx_freq if st.split and st.tx_freq else st.freq

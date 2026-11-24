@@ -128,6 +128,8 @@ MODELS: list[RadioModel] = [
                coverage="10m/6m/2m/70cm"),
     RadioModel("baofeng-uv5r", "Baofeng", "UV-5R and alike (no CAT)", "manual", 0, data_mode=False,
                cat_ptt=False, coverage="2m/70cm"),
+    RadioModel("tyt-md390", "TYT", "MD-390 / MD-380 in analog FM (no CAT)", "manual", 0, data_mode=False,
+               cat_ptt=False, coverage="2m/70cm"),
     # ---- an SDR by itself: receive only, tuned by the computer (the device is chosen in SETUP > SDR) ----
     RadioModel("sdr-receiver", "SDR", "SDR receiver (HackRF, RTL-SDR): receive only", "sdr", 0,
                data_mode=False, cat_ptt=False, coverage="1 MHz - 6 GHz"),
