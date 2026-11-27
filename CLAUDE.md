@@ -45,9 +45,14 @@ How the clone on the original laptop (`...\Desktop\Projects\Radio tools`) is arr
 because it began life as a clone of FieldDeck:
 - remote `origin` = `wyattrossell/Hertzmes`; branch `main` tracks it. Work here.
 - remote `fielddeck` = `wyattrossell/FieldDeck`; branch `fielddeck-main` is its old `main`.
-- remote `usb` = `E:/Radio tools`, the stick. It was read, never written; after this merge
-  the stick's copy is BEHIND GitHub and should be updated with `git pull` there (or
-  re-copied) before anyone works on it again.
+- remote `usb` = `E:/Radio tools`, the stick. Brought up to date on 2026-11-27 at the
+  user's word (fetched from GitHub on this laptop, fast-forwarded, the missing
+  `Vertex Standard\` files restored from its own git objects): the stick, this folder and
+  GitHub were then the same commit and every stored file matched byte for byte. The
+  stick's `.venv` was left alone. It belongs to the bench computer (Python 3.11.9) and has
+  no `esptool`, which only the firmware loader needs: there, run
+  `.venv\Scripts\python.exe -m pip install -r requirements.txt` once. On any other
+  computer delete `.venv` and let `run.bat` rebuild it.
 - `TACRX\` still sits in that folder on that laptop (ignored by git).
 
 ## First steps on a new computer
