@@ -1192,7 +1192,15 @@ source for that showed it could not be done with settings alone, so the firmware
   `NORMAL_LIMITS`, `RotorManager.tool("apply", {...})`, `rotor.apply()`), and says so when
   a controller's firmware is too old to accept them. `tests/test_rotator_bench.py` (8).
 - The simulator mirrors all of it (`magnets`, `old_rules` for a pretend 1.1.0).
-- NOT YET ON THE BOARD unless noted below: flashing needs the user to hold BOOT.
+- ON THE BOARD since 2026-11-27 (COM9, bare ESP32, nothing wired): loaded with Hertzmes'
+  own loader (`fwloader.flash`, keep settings) while the user held BOOT; 22 seconds, both
+  parts hash-verified, `batt_min=0` survived. This was the loader's first real use and it
+  worked. Then stored in the controller: `enc_check 0` and the bench limits (az -20..20,
+  el 0..20, vmax 6/6, jog 3). Checked on the step count only (no motors wired): fault
+  stays clear with the encoders ignored; a 2 s jog moved 5.3 degrees; SET NORTH / SET LEVEL
+  gave CAL=3; a target of 90/45 stopped at 20/20; 350/0 went to -10/0; a held jog left
+  stopped by itself at -20. REMEMBER the controller is now in bench mode: before real
+  operation switch ENCODERS back to USED and press NORMAL LIMITS, then calibrate.
 
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no
