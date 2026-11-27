@@ -904,11 +904,9 @@ in `README.md` under Rotators and implemented in:
   (`RotorPage` status line and ROTATOR TOOLS dialog; `SatPage` sends a target every second
   for this rotator).
 
-THE FIRMWARE FILE NEVER ARRIVED. The user said they were supplying `OpenRotator.ino`, but
-it was not attached and was not on the old laptop. It belongs at
-`firmware/OpenRotator/OpenRotator.ino`, unmodified. Until it is there the version check
-has nothing to compare with (the app says so), and the simulator has not been compared
-with the real firmware's replies. Ask the user for the file first thing.
+THE FIRMWARE ARRIVED on 2026-11-26 (the user copied it in) and the real controller has now
+been talked to. See "The rotator on the bench" below. `openrotator_sim.py`'s `$STAT` field
+set turned out to match the real firmware's exactly.
 
 Finished and passing: the tests in `tests/test_openrotator.py` and the screen check
 `devtools/ui_checks/13_open_rotator.py`. The user was shown the plan and these defaults,
@@ -932,6 +930,209 @@ Where the older rotator code did not fit the user's specification (told to the u
 Next steps when the hardware exists: get the firmware file into place, read it and compare
 its replies with `openrotator_sim.py`, then try each link for real (ask whether it is safe
 to move the motors first).
+
+## The rotator on the bench (2026-11-26) — IT TALKS, and the silence is explained
+
+The user connected the rotator without its printed housing and asked to debug the wiring.
+The controller now answers Hertzmes. Read this before touching the hardware again.
+
+Third machine move: the project is at `E:\Radio tools`. The `.venv` that travelled pointed
+at `C:\Users\Wyatt\...\Python314` on the old laptop, so nothing would run; rebuilt on
+**Python 3.11.9**, the only real install here (`...\Programs\Python\Python313` is an empty
+leftover folder — just `Lib` — and can be deleted). All **909 tests pass** on 3.11, about
+4 min 20 s. `git` is at `C:\Program Files\Git\cmd\git.exe` but is NOT on PATH, and has no
+saved GitHub login: `git pull` fails with "cannot prompt because user interactivity has
+been disabled", so the user has to authenticate once before I can ever pull.
+`safe.directory` was added for `E:/Radio tools`. The `Vertex Standard\` files show as
+deleted in the working tree — they did not come across; nothing else is missing.
+`%APPDATA%\Hertzmes` did not exist (so no log, presets, keys or accounts again); running
+the program created a fresh one.
+
+### The controller, as found
+`ESP32-D0WD-V3` rev 3.1, MAC `not kept here`, so `$NET` names it `Rotator-30D8`. It is
+**COM3**, a bare `USB-SERIAL CH340` (VID 1A86 PID 7523) — not to be confused with the
+X6100's CH342 (1A86 55D2) or the Digirig's CP2102N (10C4 EA60). GS-232 at 9600, as the
+sketch's `Serial.begin(9600)` says. `$VER`, `$STAT` and `C2` all answer in exactly the
+documented shape, and `OpenRotatorSerial` connects and reads a position.
+
+### THE BUG, and the fix
+The stock 1.1.0 build **answered once and then went permanently silent** — mute to every
+command at 9600 and at 115200, across an EN/RST press and 200 s of listening, while Windows
+kept enumerating the CH340 as OK (the CH340 is powered from USB VBUS, independently of the
+ESP32, which is why the port stayed healthy). `esptool` could always connect on the first
+try, so the chip was never bricked, never held in reset, and the USB path was always sound:
+**the sketch was dying, not the hardware.**
+Cause (the user's own reading of the design agreed): `setup()` → `startRadios()` brings up
+Bluetooth Classic, a WiFi AP **and** `ETH.begin(ETH_PHY_W5500, …)` all at once, all
+defaulting to on, with `ETH.begin` running even though no W5500 is fitted — heavy on heap
+and on the 3V3 rail, which on this board also feeds both AS5600s, both driver VIOs and
+(when fitted) the W5500's ~150 mA through one AMS1117.
+Fix: `USE_BLUETOOTH`, `USE_WIFI`, `USE_ETHERNET` all set to **0** in the .ino (edited in
+place at the user's word, `FW_VERSION` deliberately left at 1.1.0). After reflashing,
+`--cycle` answers 4 of 4 open/close rounds where before it died after the first. Put
+Bluetooth back to 1 first when adding links back.
+
+### The toolchain I installed (the user said to fetch it)
+`%LOCALAPPDATA%\Hertzmes-tools\arduino`: **arduino-cli 1.6.0** plus **esp32 core 3.3.13**,
+with `arduino-cli.yaml` there pointing `directories.data/downloads/user` inside that same
+folder and `metrics.enabled: false`. Deleting the folder removes the lot (same arrangement
+as the HackRF tools). Build and flash:
+
+    & "$env:LOCALAPPDATA\Hertzmes-tools\arduino\arduino-cli.exe" --config-file <that yaml> `
+        compile --upload -p COM3 `
+        --fqbn esp32:esp32:esp32:PartitionScheme=huge_app "E:\Radio tools\firmware\OpenRotator"
+
+485 KB of program (15%), 33.6 KB of globals, 294 KB of RAM left — the headroom itself shows
+how much the three radios were costing. **Pin the core to 3.x**: `core install esp32:esp32`
+fetches 4.0.0, but the sketch's `timerBegin(1000000)` / `timerAlarm(...)` are the core 3.x
+API and the step generator is not worth gambling on. 3.3.13 is the newest 3.x; installing it
+removed the 4.0.0 tools by itself.
+
+### What the firmware source settled
+- Pin map matches the user's wiring document on all fourteen pins. `MS1`/`MS2` to GND is
+  genuinely 1/8 on a TMC2209 (whose table is 1/8, 1/32, 1/64, 1/16 — *not* the TMC2208's).
+  Steps/degree 26.6667 and 22.2222 follow from 6:1 and 5:1 gearing.
+- **`ENC_AZ` has exactly two causes**: the AS5600 not answering a read of register `0x0C`
+  on bus 0, or — checked twice a second — status register `0x0B` coming back without bit
+  `0x20`, **the magnet-detected bit**. A perfectly wired sensor with no magnet near it
+  raises this fault. `ENCAZ` is only written on a *successful* read, so a flat 0.0 means
+  that channel has never read once.
+- **`$SET batt_min 0` disables the battery check entirely** (`batteryTask` starts
+  `if (minV <= 0) { inhibit = false; return; }`). Done, and it is in the controller's flash
+  now, because the simplified design has no sense divider. `$DEFAULTS` would restore 10.0
+  and inhibit the rotator into NOPOWER with nothing able to satisfy it.
+- `$NET`'s `BT on` line is **not** inside `#if USE_BLUETOOTH` — it reports the stored
+  `cfgBt` setting, so it is NOT a test of the build. The proof the stripped build is live is
+  that the `WIFI` and `ETH` lines are *absent* (those are inside their `#if`s).
+- Azimuth travel defaults to `az_min -180` / `az_max 540` = **720°, two turns**, while the
+  SATRAN mechanics are described as 360° azimuth. Unresolved; it matters before first motion.
+- Commands Hertzmes knows nothing about: `$GET`, `$SET`, `$NET`, `$WIFI`, `$BT`, `$ETH`,
+  `$REBOOT`, `$DEFAULTS`, `$HELP`, and GS-232 jog `R`/`L`/`U`/`D`. The user approved adding
+  them to ROTATOR TOOLS as a settings panel with jog arrows. **NOT BUILT YET.**
+
+### The simplified design the user asked for (subtract only, never add)
+Removed: the **W5500** (one part, 8 connections, ~150 mA off 3V3); the **100k/22k battery
+divider** and its 3 connections (which also removes a 12 V wire running to a 3.3 V-only
+pin); Bluetooth/WiFi/Ethernet from the build. Kept deliberately: **two separate I2C buses**
+(both AS5600s are fixed at 0x36 and cannot share one — the obvious-looking simplification is
+impossible), both 100 µF caps across VM–GND, the 10k EN pull-up (it holds the drivers
+disabled through boot), and both encoder DIR pins to GND.
+**Rule replacing a part: never connect USB-C and the LM2596 output at the same time** — both
+land on the ESP32's 5V/VIN and whether this AITRIP board has an isolation diode is unknown.
+**Missing from the user's BOM, not surplus: the magnets.** An AS5600 is inert without a
+diametric magnet (≈6 × 2.5 mm, 0.5–3 mm gap, centred on the shaft).
+A browser prompt for an idiot-proof picture wiring diagram was given in the chat, not kept.
+
+### `devtools/rotor_check.py` (new, 2026-11-26)
+The rotator's equivalent of `cat_check.py`. Read-only by default; it will not pass `W`, `M`,
+`R`, `L`, `U`, `D`, rotctld `P`, or `$DEFAULTS` without `--allow-motion`.
+`rotor_check.py` (lists ports), `COM3` (probe + the Hertzmes driver), `--scan` (bauds),
+`--listen`, `--watch` ($STAT every 0.4 s, for turning an axis by hand), `--cycle` (does it
+survive a reopen), `--await` (reconnects through a power cycle), `--send "$GET"`.
+Lesson: the ESP32 ROM boot banner is printed once, at the instant of reset — listening
+minutes later proves nothing. `--await` exists because of that mistake.
+
+### First jog attempt, and the interference it found (2026-11-26)
+`rotor_check.py COM3 az+ 1.0 --jog --allow-motion` on a free motor shaft (no gearbox, no
+load). `STATE=MOVING`, `FAULT=NONE`, step count 348.7 -> 349.1.
+**THE MOTOR DID NOT TURN — the user watched it.** I wrote "the controller really did drive
+the motor" and that was WRONG: a moving step count proves only that the firmware generated
+step pulses, not that the shaft moved. The tool's wording has been fixed to say so. Note
+also how small the move was: 0.4 deg at the output is ~2.4 deg at the motor through 6:1,
+about 11 microsteps, so even a working motor would be hard to see — feel or mark the shaft,
+never judge by eye.
+Why it probably did not turn, untested: TMC2209 VREF still at the factory setting (possibly
+little or no coil current); coils possibly paired wrongly (OA1/OA2 must be ONE coil and
+OB1/OB2 the other — a multimeter reads a few ohms within a pair, open circuit between
+pairs); or a coil not connected. A stepper given steps with no current is silent and still.
+What IS proven: the firmware's step generator, the `$CLEAR`-then-jog path and the enable
+logic on GPIO 13 all work.
+**But energising the coils breaks the azimuth encoder**, repeatably:
+- drivers enabled (moving OR merely holding current): azimuth `encRead` fails, `ENCAZ`
+  freezes at its last good value, fault `ENC_AZ`;
+- `$MOTORS OFF`: azimuth reads again and the latched fault reverts to `ENC_EL`.
+It did NOT recover when stepping stopped — only when the drivers were released — so it is
+the energised state, not switching during motion. Two candidates, not yet separated: the
+NEMA 17's field swamping the (improvised) magnet, or StealthChop PWM noise on bus 0's
+unshielded Dupont SDA/SCL sharing a ground return with motor current. The fixes differ
+completely (distance / steel shield vs twisted short leads, star ground, slower I2C), so
+RE-TEST THIS as soon as both proper magnets are mounted, rather than chasing the
+improvised rig.
+Reading the fault field matters more than the value: a frozen `ENCAZ` means "failing" when
+the fault is `ENC_AZ` and "healthy, nothing moved" when the fault is `ENC_EL`, because
+`raiseFault()` latches only the first fault and azimuth is checked first (i=0). The same
+number means opposite things.
+Also: every `$CLEAR` runs `syncFromEncoders()`, which writes the elevation NOISE into
+`ax[EL].pos` (it went 10.9 -> 173.6 -> 8.4 across clears). Elevation's position is
+meaningless until its magnet is on. And `motorsOff` is not stored in flash: any reset
+re-enables the drivers (`setup()` ends with `digitalWrite(PIN_DRV_EN, LOW)`), so the
+motors are live and warm from boot whenever they are wired.
+`jog()` needs no calibration, unlike `goTo()` — but an UNCALIBRATED jog has no soft limits:
+it asks for 720 degrees and is stopped only by `timeout_s` (5 s), the stall detector or a
+fault. `--jog` always sends `S` afterwards for that reason.
+TMC2209 VREF was still at the factory setting for this test (the user said so): fine for one
+second on a free shaft, not for anything sustained.
+
+### Still open on the rotator
+- The wiring is not finished; only the bare ESP32 was connected for the flash. With no
+  encoders, `FAULT=ENC_AZ`, `ENCAZ=0.0`, `ENCEL=0.0`, `BATT=0.8V` (floating GPIO 34) and a
+  fast-blinking LED are all **correct** readings. Azimuth is axis 0 and `raiseFault()` latches
+  only the first fault, so `ENC_AZ` always wins and `ENC_EL` never appears.
+- 2026-11-26, 12 V and USB on with more wiring done: **azimuth now reads properly**
+  (`ENCAZ` steady at 348.7 over 18 s, `AZ` agreeing) and the latched fault moved to
+  **`ENC_EL`**. Elevation answers I2C but has **no magnetic field**: `ENCEL` jitters
+  randomly in a ±22° band poll to poll with nothing touching the axis (9.9, 20.2, -1.1,
+  0.0, 19.5, -21.8 …). Since `encDeg` is only written on a *successful* read, bus 1 and
+  that AS5600 are fine; what fails is the magnet-detected bit (`0x0B` bit `0x20`), checked
+  only twice a second, so the angle register succeeds and the status check kills it.
+  `$CLEAR` returns OK and the fault is back inside a second — that re-fault speed is the
+  magnet signature, as against I2C failure, where `$CLEAR`'s 20 angle retries would fail.
+  BEWARE: a single non-zero `ENCEL` sample proves nothing — an earlier reading of 9.4 was
+  taken as "that channel is proven" and it was only noise. Watch the time series.
+- The user reported the on-board LED **solid on**, which contradicts a latched fault (solid
+  requires no fault and no inhibit). Most likely they were reading the board's power LED.
+  Unresolved.
+- Nothing has moved a motor. The user has said 12 V is on and small moves are OK, but
+  `goTo` refuses until `cal == 3`, and calibration needs the azimuth encoder reading.
+- Running the GUI from a background shell exits immediately with code 0 (no interactive
+  desktop). Launch it detached: `Start-Process .venv\Scripts\python.exe -ArgumentList "-m","hertzmes"`.
+  Only one program can hold COM3: Hertzmes, the Arduino IDE's Serial Monitor and
+  `rotor_check.py` all lock each other out, and the failure looks exactly like a dead board.
+
+## Moving back to the laptop (2026-11-26, end of the session)
+
+The user is moving the project off this machine again. What travels and what does not:
+
+TRAVELS in the project folder: everything in git, including `firmware/OpenRotator/
+OpenRotator.ino` (now with the three features off) and `devtools/rotor_check.py`.
+TRAVELS in the hardware: the flashed firmware itself, and `batt_min=0`, which is in the
+ESP32's own NVS flash. A reflash does not erase it; only `$DEFAULTS` would.
+
+DOES NOT TRAVEL, and will have to be redone:
+- `.venv` — delete it and rebuild. It is tied to the machine it was made on; this is the
+  third time it has had to be rebuilt. `run.bat` does it on first start.
+- `%LOCALAPPDATA%\Hertzmes-tools\arduino` — arduino-cli 1.6.0 and esp32 core 3.3.13, about
+  1 GB, outside the project folder. On the laptop either install the Arduino IDE or fetch
+  it again the same way (ask the user first). Pin the core to the newest 3.x, not 4.x.
+- `%APPDATA%\Hertzmes` — created fresh here, so it holds only this session's `settings.json`
+  (with `rotor` = openrotator / usb / COM3), an empty `log.db`, `gateway\` and `winlink\`.
+  Nothing worth carrying except the rotor setting, and the COM port will likely differ
+  anyway. The user's real log, presets, keys and accounts are still on the ORIGINAL laptop
+  and have now failed to travel twice.
+- The port number: the controller was COM3 here. It is identified by being a bare
+  `USB-SERIAL CH340`, VID 1A86 PID 7523.
+
+Git on this machine: binary at `C:\Program Files\Git\cmd\git.exe`, NOT on PATH, and with no
+saved GitHub credentials, so `git pull` and `git push` both fail with "cannot prompt because
+user interactivity has been disabled". Committing locally works. The user has to
+authenticate once themselves before anything can be pushed from here:
+
+    & "C:\Program Files\Git\cmd\git.exe" push
+
+Also on this machine: the `Vertex Standard\` files are absent from the working tree (they
+show as deleted in `git status`) — they did not come across in the copy to `E:`. Do NOT
+commit those deletions; the folder is wanted, and it is the reason the GitHub repo must
+stay private.
 
 ## Working files that did not travel
 
