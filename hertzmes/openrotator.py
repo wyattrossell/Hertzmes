@@ -30,18 +30,50 @@ LINK_HELP = {
     "usb": "USB: pick the controller's COM port (9600 baud). It restarts when the port opens, "
            "so connecting takes about 2 seconds.",
     "bt": "Bluetooth: pair the controller in Windows first, then pick its OUTGOING "
-          "\"Standard Serial over Bluetooth link\" COM port.",
+          "\"Standard Serial over Bluetooth link\" COM port. Needs firmware built with Bluetooth on "
+          "(the included build is USB only).",
     "wifi": "WiFi: join the controller's own network first. Its name is Rotator-XXXX and the "
-            "default password is 12345678.",
+            "default password is 12345678. Needs firmware built with WiFi on (the included build "
+            "is USB only).",
     "eth": "Ethernet: one cable straight from this computer to the controller, with the "
-           "computer's adapter left on automatic addressing.",
+           "computer's adapter left on automatic addressing. Needs a W5500 module and firmware "
+           "built with Ethernet on (the included build is USB only).",
     "sim": "A pretend controller inside Hertzmes, for trying the screens with no hardware.",
 }
 BAUD = 9600
 SETTLE_S = 2.0               # the ESP32 restarts when a serial port opens; wait, then discard its boot text
+OPEN_TRIES = 3               # position requests at connect (each waits up to 1.6 s for an answer)
 LOW_BATTERY_V = 10.5
+NO_BATTERY_SENSE_V = 3.0     # a reading this low is a floating pin: the build has no battery sense wire
 STATUS_INTERVAL_S = 5.0
 FIRMWARE_FILE = Path("firmware") / "OpenRotator" / "OpenRotator.ino"
+
+
+# The controller's settings ($GET / $SET), in its own order, with what each one is for.
+PARAM_HELP = {
+    "az_spd": "azimuth: motor steps per degree of antenna movement",
+    "el_spd": "elevation: motor steps per degree of antenna movement",
+    "az_mdir": "azimuth motor direction (1 or -1)",
+    "el_mdir": "elevation motor direction (1 or -1)",
+    "az_edir": "azimuth encoder direction (1 or -1)",
+    "el_edir": "elevation encoder direction (1 or -1)",
+    "az_zero": "azimuth encoder reading at north (set by SET NORTH)",
+    "el_zero": "elevation encoder reading when level (set by SET LEVEL)",
+    "az_vmax": "azimuth top speed, degrees per second",
+    "el_vmax": "elevation top speed, degrees per second",
+    "az_min": "azimuth travel: lowest unwound bearing, degrees",
+    "az_max": "azimuth travel: highest unwound bearing, degrees",
+    "el_min": "elevation travel: lowest angle, degrees",
+    "el_max": "elevation travel: highest angle, degrees",
+    "accel": "acceleration, degrees per second squared",
+    "jog_v": "jog speed, degrees per second",
+    "stall_deg": "encoder-versus-motor error that counts as a stall, degrees",
+    "timeout_s": "stop if no command arrives for this many seconds",
+    "batt_min": "volts below which the motors are held off (0 = no check, for bench work)",
+    "cal": "calibration done: 1 azimuth, 2 elevation, 3 both",
+}
+MEASURE_STALL_DEG = 400.0    # stall detection out of the way while a measurement compares motor and encoder
+STALL_OFF_ABOVE = 45.0       # a stall_deg this large means detection is effectively off
 
 
 class Refused(RigError):
@@ -87,7 +119,7 @@ def describe(stat: dict) -> str:
     parts = [f"State {stat.get('STATE', '?')}", f"Fault {stat.get('FAULT', '?')}"]
     batt = stat_number(stat, "BATT")
     if batt is not None:
-        parts.append(f"Battery {batt:.1f} V")
+        parts.append(f"Battery {batt:.1f} V" if batt >= NO_BATTERY_SENSE_V else "Battery not measured")
     azu = stat_number(stat, "AZU")
     if azu is not None:
         parts.append(f"Cable azimuth {azu:.1f}°")
@@ -144,9 +176,58 @@ class _Extras:
     extended = True                  # RotorManager polls status and offers the tools
     wants_every_target = True        # send the true bearing every second; the controller does the rest
     el_max = 90.0
+    can_jog = False                  # the controller only has jog commands on its serial links
+    _eol = b"\n"
 
     def _dollar(self, cmd: str) -> str:
         raise NotImplementedError
+
+    def _dollar_lines(self, cmd: str) -> list[str]:
+        """A command whose answer is several lines ($GET): read until the controller goes quiet."""
+        self.t.flush_input()
+        self.t.write(cmd.encode("ascii") + self._eol)
+        lines: list[str] = []
+        while True:
+            raw = self.t.read_until(b"\n", 0.25 if lines else 1.0)
+            if not raw.endswith(b"\n"):
+                break
+            text = raw.decode("ascii", "replace").strip()
+            if text and text != "?>":
+                lines.append(text)
+        return lines
+
+    def params(self) -> dict[str, float]:
+        """Every setting stored in the controller."""
+        out: dict[str, float] = {}
+        for _ in range(2):
+            for line in self._dollar_lines("$GET"):
+                name, sep, value = line.partition("=")
+                try:
+                    if sep:
+                        out[name.strip()] = float(value)
+                except ValueError:
+                    pass
+            if out:
+                return out
+        raise RigError("the controller did not list its settings")
+
+    def set_param(self, name: str, value: float) -> str:
+        if name not in PARAM_HELP:
+            raise RigError(f"unknown setting {name!r}")
+        return self._dollar(f"$SET {name} {float(value):g}")
+
+    def reboot(self) -> str:
+        return self._dollar("$REBOOT")
+
+    def defaults(self) -> str:
+        return self._dollar("$DEFAULTS")
+
+    def jog(self, axis: str, direction: int) -> None:
+        raise RigError("Jogging needs the USB or Bluetooth link: the controller has no jog command "
+                       "on its network port.")
+
+    def jog_stop(self, axis: str = "") -> None:
+        self.stop()
 
     def status(self) -> dict[str, str]:
         return parse_stat(self._dollar("$STAT"))
@@ -178,6 +259,21 @@ class _Extras:
 class OpenRotatorSerial(_Extras, Gs232Rotor):
     """USB and Bluetooth: GS-232. Commands end in CR, replies in CR LF."""
 
+    can_jog = True
+    _eol = b"\r"
+    _JOG = {("az", 1): b"R", ("az", -1): b"L", ("el", 1): b"U", ("el", -1): b"D"}
+
+    def jog(self, axis: str, direction: int) -> None:
+        """Turn slowly until told to stop (or a soft limit, or the controller's command timeout).
+        Works before calibration, which is the point: it is how the antenna gets to north."""
+        self.t.flush_input()
+        self.t.write(self._JOG[(axis, 1 if direction > 0 else -1)] + b"\r")
+        if b"?>" in self.t.read_until(b"\n", 0.2):
+            raise Refused("the rotator refused to jog")
+
+    def jog_stop(self, axis: str = "") -> None:
+        self.t.write({"az": b"A\r", "el": b"E\r"}.get(axis, b"S\r"))
+
     def __init__(self, open_transport, settle: float = SETTLE_S, sleep=time.sleep):
         super().__init__(open_transport)
         self._settle, self._sleep = settle, sleep
@@ -188,7 +284,15 @@ class OpenRotatorSerial(_Extras, Gs232Rotor):
             if self._settle:
                 self._sleep(self._settle)        # boot loader output finishes arriving...
             self.t.flush_input()                 # ...and is thrown away before the first command
-            self.position()
+            # A controller that did restart may still be starting its radios (several seconds
+            # with no encoders or Ethernet module fitted): ask a few times before giving up.
+            for attempt in range(OPEN_TRIES):
+                try:
+                    self.position()
+                    break
+                except RigError:
+                    if attempt == OPEN_TRIES - 1:
+                        raise
         except RigError:
             self.close()
             raise
@@ -270,6 +374,103 @@ class OpenRotatorTcp(_Extras, RotctldRotor):
         if parse_version(reply) is None:
             raise RigError(f"unexpected version reply: {reply!r}")
         return reply
+
+
+def _unwrapped(samples: list[float], wraps: bool) -> float:
+    """Total change across a series of readings; an azimuth encoder wraps at 360."""
+    total = 0.0
+    for a, b in zip(samples, samples[1:]):
+        d = b - a
+        total += (d + 180.0) % 360.0 - 180.0 if wraps else d
+    return total
+
+
+def measure_axis(rotor, axis: str, seconds: float = 4.0, sleep=time.sleep, on_status=None) -> dict:
+    """Jog one axis the positive way (clockwise / up) for a few seconds and compare how far
+    the motor was told to go with how far the encoder says the antenna went.
+
+    Returns a dict: commanded and seen (degrees), spd_now and spd_suggested (steps per
+    degree), same_direction, and `problem` ("" when the two agree well enough to judge).
+    Stall detection is set aside for the measurement and always put back."""
+    if not rotor.can_jog:
+        raise RigError("Measuring needs the USB or Bluetooth link (it uses the jog command).")
+    key, enc_key = ("AZU", "ENCAZ") if axis == "az" else ("EL", "ENCEL")
+    params = rotor.params()
+    stall, spd_now = params.get("stall_deg", 4.0), params.get(f"{axis}_spd", 0.0)
+    if stall >= STALL_OFF_ABOVE:
+        stall = 4.0                              # left over from an interrupted measurement: do not keep it
+    reply = rotor.set_param("stall_deg", MEASURE_STALL_DEG)
+    if not reply.upper().startswith("OK"):
+        raise RigError(reply)
+    believed: list[float] = []
+    seen: list[float] = []
+    state = ""
+    try:
+        def sample() -> None:
+            nonlocal state
+            st = rotor.status()
+            if on_status:
+                on_status(st)
+            a, b = stat_number(st, key), stat_number(st, enc_key)
+            if a is None or b is None:
+                raise RigError("the controller's status has no position in it")
+            believed.append(a)
+            seen.append(b)
+            state = st.get("STATE", "")
+
+        sample()
+        rotor.jog(axis, +1)
+        for _ in range(max(2, int(round(seconds / 0.5)))):
+            sleep(0.5)
+            sample()                             # also keeps the controller's command timeout fed
+            if state not in ("MOVING", "IDLE"):
+                break
+    finally:
+        try:
+            rotor.jog_stop(axis)
+            for _ in range(12):                  # settings cannot be changed while it is still turning
+                sleep(0.25)
+                if rotor.status().get("STATE") != "MOVING":
+                    break
+        finally:
+            rotor.set_param("stall_deg", stall)
+    commanded = believed[-1] - believed[0]
+    turned = _unwrapped(seen, axis == "az")
+    out = {"axis": axis, "commanded": commanded, "seen": turned, "spd_now": spd_now, "spd_suggested": spd_now,
+           "same_direction": turned >= 0, "problem": ""}
+    if state not in ("MOVING", "IDLE"):
+        out["problem"] = f"The controller stopped the test: it reports {state}."
+    elif commanded < 2.0:
+        out["problem"] = "The motor was hardly told to move. Is the axis already at the end of its travel?"
+    elif abs(turned) < 0.5:
+        out["problem"] = ("The encoder did not see the antenna move. Check that the motor turns the axis "
+                          "(driver power and current, wiring, the gear coupling) and that the encoder's magnet "
+                          "turns with the axis.")
+    else:
+        out["spd_suggested"] = spd_now * commanded / abs(turned)
+    return out
+
+
+def describe_measure(m: dict) -> str:
+    """What a measurement found, and what to do about it, for the operator."""
+    name = "Azimuth" if m["axis"] == "az" else "Elevation"
+    way = "clockwise (seen from above)" if m["axis"] == "az" else "upwards"
+    text = (f"{name}: the motor was told to turn {m['commanded']:.1f}\u00b0 and the encoder saw "
+            f"{m['seen']:+.1f}\u00b0.")
+    if m["problem"]:
+        return text + " " + m["problem"]
+    off = abs(m["spd_suggested"] / m["spd_now"] - 1.0) if m["spd_now"] else 0.0
+    if off <= 0.03:
+        text += " The scale is right."
+    else:
+        text += (f" Steps per degree should be about {m['spd_suggested']:.4f} (it is {m['spd_now']:g}): "
+                 "APPLY SCALE sets it.")
+    if not m["same_direction"]:
+        text += (f" Motor and encoder disagree about direction. If the antenna turned {way}, press the FLIP "
+                 "ENCODER button for this axis; if it turned the other way, press FLIP MOTOR.")
+    else:
+        text += f" If the antenna did not turn {way}, flip BOTH the motor and the encoder for this axis."
+    return text
 
 
 def build(cfg: dict):

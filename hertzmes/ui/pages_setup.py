@@ -493,7 +493,10 @@ class RotorTab(QWidget):
         link_box = field("OPEN ROTATOR LINK", self.link)
         self.link_label = link_box.itemAt(0).widget()
         g.addLayout(link_box, 2, 0)
-        g.addWidget(self.link_help, 2, 1, 1, 2)
+        g.addWidget(self.link_help, 2, 1)
+        # a new ESP32, or one with old firmware, cannot be connected to: it is loaded from here
+        self.loader_btn = button("FIRMWARE LOADER", on_click=self._loader)
+        g.addWidget(self.loader_btn, 2, 2, Qt.AlignBottom)
         g.addWidget(self.status, 3, 0, 1, 3)
         g.setRowStretch(4, 1)
         self.kind.activated.connect(lambda _: self._enable())
@@ -534,7 +537,7 @@ class RotorTab(QWidget):
         self.baud.setEnabled(k == "gs232")       # the Open Rotator is always 9600
         self.host.setEnabled(host_slot is not None)
         is_open = k == "openrotator"
-        for w in (self.link, self.link_label, self.link_help):
+        for w in (self.link, self.link_label, self.link_help, self.loader_btn):
             w.setVisible(is_open)
         self.link_help.setText(openrotator.LINK_HELP[self.link.currentData()] if is_open else "")
         self.host_label.setText("ROTATOR ADDRESS (HOST:PORT)" if is_open else "ROTCTLD HOST:PORT")
@@ -550,6 +553,12 @@ class RotorTab(QWidget):
     def _error(self, text: str) -> None:
         if not self.ctx.rotor.connected:
             self.status.setText(f"Not connected: {text}")
+
+    def _loader(self) -> None:
+        from .rotator_tools import FirmwareLoader
+
+        self._keep()
+        FirmwareLoader(self.window(), self.ctx, self._ports["usb"]).exec()
 
     def _toggle(self):
         if self.ctx.rotor.connected:

@@ -1,7 +1,7 @@
 """Open Rotator against the pretend controller in hertzmes/openrotator_sim.py.
 
-The real controller was not available when these were written; the simulator follows the
-protocol description the drivers were written from.
+The simulator follows firmware/OpenRotator/OpenRotator.ino; no controller running that
+firmware had been connected when these were written.
 """
 import time
 
@@ -77,7 +77,7 @@ def test_usb_and_bluetooth_wait_then_flush_before_the_first_command(monkeypatch)
         # the controller answered the first command with "?>" (junk in its own input); asked again
         assert r.t.writes[:2] == [b"C2\r", b"C2\r"] and c.commands == ["C2"]
         assert r.position() == (123.0, 45.0)
-        assert r.version() == "OpenRotator 1.0.0"
+        assert r.version() == "OpenRotator 1.1.0"
 
 
 def test_boot_junk_would_break_a_port_opened_without_the_flush():
@@ -208,10 +208,12 @@ def test_bad_value_is_not_called_a_refusal(server):
     c = SimController()
     r = tcp_rotor(c, server)
     r.open()
-    r.el_max = 200.0                                             # let a silly elevation reach the controller
+    r.el_max = 500.0                                             # let a silly elevation reach the controller
     with pytest.raises(RigError, match="rejected") as e:
-        r.goto(10, 150)
+        r.goto(10, 200)
     assert not isinstance(e.value, orot.Refused)
+    r.goto(10, 150)                                              # within what it accepts: held at its own limit
+    assert c.tel == 90.0
 
 
 # ---- status ----------------------------------------------------------------------------------------
@@ -235,19 +237,69 @@ def test_status_line_is_parsed_tolerantly(server):
         assert got["STATE"] == "IDLE" and got["BATT"] == "12.2V" and got["FUTURE"] == "1", name
 
 
-def test_unwrapped_azimuth_shows_cable_wrap():
+def test_controller_plans_north_crossings_itself():
+    """Hertzmes only ever sends the true bearing; the turn-counting is the controller's."""
     clock = Clock()
     c = SimController(clock=clock)
     r, _ = serial_rotor(c)
     r.open()
-    for bearing in (120, 240, 350, 100):                         # the long way round is forced by the cable limit
-        r.goto(bearing, 0)
-        for _ in range(40):
-            clock.t += 1.0
+
+    def run(seconds):
+        for _ in range(int(seconds * 2)):
+            clock.t += 0.5
             r.position()
+
+    r.goto(350, 10)                                              # a new slew: on the centre turn
+    run(15)
+    assert orot.stat_number(r.status(), "AZU") == 350.0
+    for bearing in (355, 0, 5, 10, 15):                          # a pass crossing north, a target a second
+        r.goto(bearing, 10)
+        run(1)
+    run(3)
     st = r.status()
-    assert st["AZ"] == "100.0" and abs(orot.stat_number(st, "AZU")) <= SimController.WRAP_LIMIT
-    assert orot.stat_number(st, "AZU") % 360 == 100.0
+    assert st["AZ"] == "15.0" and orot.stat_number(st, "AZU") == 375.0      # straight through, not 345 degrees back
+    assert [x for x in c.commands if x.startswith("W")][-5:] == ["W355 010", "W000 010", "W005 010",
+                                                                 "W010 010", "W015 010"]
+    clock.t += 11.0                                              # the pass is over
+    r.position()
+    r.goto(20, 10)                                               # next slew: back to the centre turn, cable unwound
+    run(15)
+    st = r.status()
+    assert orot.stat_number(st, "AZU") == 20.0 and st["STATE"] == "IDLE"
+
+
+def test_simulator_uses_the_firmware_s_own_words():
+    """The pretend controller must not drift from the firmware it stands in for."""
+    from hertzmes import openrotator_sim as sim
+
+    path = orot.firmware_path()
+    assert path.is_file(), "firmware/OpenRotator/OpenRotator.ino is missing"
+    ino = path.read_text(encoding="utf-8")
+    assert orot.bundled_version() == sim.DEFAULT_VERSION == "1.1.0"
+    for text in ('"AZ=%03d EL=%03d\\r\\n"', '"?>\\r\\n"', '"%.2f\\n%.2f\\n"', '"RPRT 0\\n"', '"RPRT -1\\n"',
+                 '"RPRT -9\\n"', "ERR axis moving or encoder not answering", "ERR bad value",
+                 "ERR unknown - try $HELP", "ERR usage: $MOTORS ON|OFF", "STATE=%s FAULT=%s CAL=%d AZ=%.1f AZU=%.1f",
+                 "ENCAZ=%.1f ENCEL=%.1f BATT=%.1fV VER=%s", '"az_vmax", 30', '"el_vmax", 15', '"az_min", -180',
+                 '"az_max", 540', '"batt_min", 10.0f', '"timeout_s", 5', "REPLAN_IDLE_MS    10000u",
+                 "REPLAN_JUMP_DEG   45.0f", "Serial.begin(9600)", "ROTCTLD_PORT  4533",
+                 "IPAddress(169, 254, 45, 33)", '"12345678"', '"Rotator-%02X%02X"'):
+        assert text in ino, text
+    c = SimController()
+    assert (c.AZ_SPEED, c.EL_SPEED, c.AZ_MIN, c.AZ_MAX, c.BATT_MIN, c.WATCHDOG_S) == (30, 15, -180, 540, 10.0, 5.0)
+    assert c.gs232("$BOGUS") == b"ERR unknown - try $HELP\r\n"
+    assert c.gs232("$MOTORS MAYBE") == b"ERR usage: $MOTORS ON|OFF\r\n"
+    assert c.gs232("$AZ=400") == b"ERR bad value\r\n" and c.gs232("$north") == b"OK AZ=0.0\r\n"
+    assert c.gs232("W500 010") == b"?>\r\n" and c.gs232("M090") == b"" and c.gs232("B") == b"EL=000\r\n"
+    assert c.rotctl("P 800 10") == b"RPRT -1\n" and c.rotctl("P abc") == b"RPRT -1\n"
+
+
+def test_connecting_waits_for_a_controller_that_is_still_starting():
+    c = SimController()
+    c.azu = c.tazu = 77.0
+    port = SimSerial(c, boot_s=1.0)                              # deaf for its first second
+    r = orot.OpenRotatorSerial(lambda: port, settle=0.0)
+    r.open()
+    assert r.position()[0] == 77.0 and len(port.writes) >= 3
 
 
 # ---- tools ---------------------------------------------------------------------------------------------
@@ -304,7 +356,7 @@ def test_bundled_version_is_read_from_the_firmware_file(tmp_path):
 class Session:
     """A RotorManager wired to a pretend controller, with everything it reports collected."""
 
-    def __init__(self, monkeypatch, controller, bundled="1.0.0"):
+    def __init__(self, monkeypatch, controller, bundled="1.1.0"):
         self.c = controller
         monkeypatch.setattr(rotor_mod, "build_rotor",
                             lambda cfg: orot.OpenRotatorSerial(lambda: SimSerial(controller), settle=0.0))
@@ -340,7 +392,7 @@ def _direct():
 def session(monkeypatch):
     made = []
 
-    def make(controller=None, bundled="1.0.0"):
+    def make(controller=None, bundled="1.1.0"):
         s = Session(monkeypatch, controller or SimController(), bundled)
         made.append(s)
         return s
@@ -353,7 +405,7 @@ def session(monkeypatch):
 def test_manager_reports_version_status_and_low_battery(session):
     s = session()
     m = s.m
-    assert m.extended and m.wants_every_target and m.version == "OpenRotator 1.0.0" and m.firmware_note == ""
+    assert m.extended and m.wants_every_target and m.version == "OpenRotator 1.1.0" and m.firmware_note == ""
     assert s.stats[0]["STATE"] == "IDLE" and not s.infos and not s.errors
     assert s.c.commands[:3] == ["C2", "$VER", "$STAT"]
     s.c.batt = 10.4
@@ -405,9 +457,10 @@ def test_manager_tools(session):
     assert s.tools[-1] == ("set_north", True, "OK AZ=90.0") and "$AZ=90" in s.c.commands
     s.wait(lambda: s.m.az == 90.0, "position follows")
     s.m.goto(200, 0)
-    s.m.tool("set_level")                                          # while moving: the controller says no
-    s.wait(lambda: len(s.tools) == 3, "set level")
-    assert s.tools[-1] == ("set_level", False, "ERR MOVING") and s.errors[-1] == "ERR MOVING"    # shown verbatim
+    s.m.tool("set_north", 10)                                      # while it is turning: the controller says no
+    s.wait(lambda: len(s.tools) == 3, "set north refused")
+    refusal = "ERR axis moving or encoder not answering"
+    assert s.tools[-1] == ("set_north", False, refusal) and s.errors[-1] == refusal        # shown verbatim
     s.m.set_pass_active(True)
     s.m.tool("motors", False)
     s.wait(lambda: any("satellite pass" in e for e in s.errors), "blocked during a pass")
@@ -422,16 +475,16 @@ def test_position_polling_keeps_the_controller_moving(session):
     c = SimController()
     c.WATCHDOG_S = 1.2                                             # 5 s in the real thing; shortened for the test
     s = session(c)
-    s.m.goto(40, 0)                                                # 40 degrees at 12 degrees a second: over 3 s
-    s.wait(lambda: abs(s.m.az - 40.0) < 0.6, "arrived", timeout=8.0)
+    s.m.goto(150, 0)                                               # 150 degrees at 30 degrees a second: 5 s
+    s.wait(lambda: abs(s.m.az - 150.0) < 0.6, "arrived", timeout=10.0)
     assert not c.timed_out
     polls = [x for x in c.commands if x == "C2"]
     assert len(polls) >= 5 and c.commands.count("$STAT") <= 3      # position often, status seldom
     # and the watchdog itself: silence stops the simulated controller
     quiet = SimController(clock=(clock := Clock()))
-    quiet.gs232("W090 000")
+    quiet.gs232("W300 000")                                        # ten seconds away
     clock.t += 2.0
-    quiet.gs232("C2")
-    clock.t += 6.0                                                 # nobody talks for six seconds
+    assert quiet.gs232("C2") == b"AZ=060 EL=000\r\n"
+    clock.t += 8.0                                                 # nobody talks for eight seconds
     assert quiet.gs232("$STAT").decode().startswith("STATE=TIMEOUT")
-    assert 20 < quiet.azu < 90                                     # it stopped part way
+    assert quiet.azu == pytest.approx(210.0)                       # ran for the five allowed, then stopped

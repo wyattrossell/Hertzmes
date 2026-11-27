@@ -175,6 +175,8 @@ class RotorManager(QObject):
     info = Signal(str)
     statusChanged = Signal(object)               # dict from the controller's status line ({} = none)
     toolDone = Signal(str, bool, str)            # tool name, worked, the controller's reply
+    paramsChanged = Signal(object)               # dict of the controller's settings
+    measureDone = Signal(object)                 # dict from openrotator.measure_axis
     passChanged = Signal(bool)                   # a satellite pass is being tracked
 
     def __init__(self, parent=None):
@@ -196,6 +198,9 @@ class RotorManager(QObject):
         self.pass_active = False
         self._stat_at = 0.0
         self._stat_due = False
+        self._stat_every = 5.0
+        self.can_jog = False
+        self.params: dict = {}
         self._refusal = ("", 0.0)
         self._battery_warned = False
         self._q: queue.Queue = queue.Queue()
@@ -233,13 +238,41 @@ class RotorManager(QObject):
         self._q.put(lambda: self._tool(name, arg))
 
     def _tool(self, name: str, arg) -> None:
+        from . import openrotator
+
         rotor = self._need()
         if not rotor.extended:
             raise RigError("this rotator has no setup commands")
+        if name == "jog_stop":                   # stopping is always allowed
+            rotor.jog_stop(arg or "")
+            self._read_status()
+            return
         if self.pass_active:
             raise RigError("not while a satellite pass is being tracked")
+        if name == "jog":
+            try:
+                rotor.jog(*arg)
+            except openrotator.Refused:
+                self.error.emit(openrotator.refusal_reason(self._read_status() or {}))
+            return
+        if name == "params":
+            self.params = rotor.params()
+            self.paramsChanged.emit(dict(self.params))
+            return
+        if name == "measure":
+            try:
+                result = openrotator.measure_axis(rotor, arg, on_status=self._measure_status)
+            except RigError as e:
+                self.toolDone.emit(name, False, str(e))
+                raise
+            finally:
+                self._read_status()
+            self.measureDone.emit(result)
+            return
         call = {"clear_fault": rotor.clear_fault, "set_level": rotor.set_level,
-                "set_north": lambda: rotor.set_north(arg), "motors": lambda: rotor.motors(bool(arg))}[name]
+                "set_north": lambda: rotor.set_north(arg), "motors": lambda: rotor.motors(bool(arg)),
+                "set_param": lambda: rotor.set_param(*arg), "reboot": rotor.reboot,
+                "defaults": rotor.defaults}[name]
         try:
             reply = call()
         except RigError as e:
@@ -249,7 +282,33 @@ class RotorManager(QObject):
         if not ok:
             self.error.emit(reply)               # "ERR ..." is shown exactly as the controller sent it
         self.toolDone.emit(name, ok, reply)
+        if name in ("reboot", "defaults"):
+            time.sleep(1.5)                      # it is restarting; the next poll finds it again
+        if name in ("set_param", "defaults"):
+            try:
+                self.params = rotor.params()
+                self.paramsChanged.emit(dict(self.params))
+            except RigError:
+                pass
         self._read_status()
+
+    def _measure_status(self, st: dict) -> None:
+        """Status read during a measurement: show it, and keep the position display alive."""
+        from .openrotator import stat_number
+
+        self.status = st
+        self.statusChanged.emit(st)
+        az, el = stat_number(st, "AZ"), stat_number(st, "EL")
+        if az is not None:
+            if self.correction:
+                az = (az + self.correction) % 360.0
+            self.az, self.el = az, el
+            self.positionChanged.emit(az, el)
+
+    def set_status_interval(self, seconds: float) -> None:
+        """How often an extended controller is asked for its status (5 s normally; the setup
+        tools ask for 1 s while they are open so the readout is live)."""
+        self._stat_every = max(0.5, float(seconds))
 
     def simulate(self, what: str) -> None:
         """Simulated controller only: cause a fault, a low battery, lost calibration..."""
@@ -267,7 +326,7 @@ class RotorManager(QObject):
 
     def _read_status(self) -> dict | None:
         """Ask an extended controller how it is. None if it did not answer."""
-        from .openrotator import LOW_BATTERY_V, stat_number
+        from .openrotator import LOW_BATTERY_V, NO_BATTERY_SENSE_V, stat_number
 
         rotor = self._rotor
         if rotor is None or not rotor.extended:
@@ -281,7 +340,8 @@ class RotorManager(QObject):
         self.statusChanged.emit(st)
         batt = stat_number(st, "BATT")
         if batt is not None:
-            if batt < LOW_BATTERY_V and not self._battery_warned:
+            # a controller with no battery sense wire reads a volt or less: that is not a flat battery
+            if NO_BATTERY_SENSE_V <= batt < LOW_BATTERY_V and not self._battery_warned:
                 self._battery_warned = True
                 self.error.emit(f"Rotator battery is low: {batt:.1f} V.")
             elif batt >= LOW_BATTERY_V + 0.3:
@@ -311,6 +371,8 @@ class RotorManager(QObject):
         rotor.open()
         self._rotor, self._fails = rotor, 0
         self.extended, self.wants_every_target = rotor.extended, rotor.wants_every_target
+        self.can_jog = bool(getattr(rotor, "can_jog", False))
+        self.params = {}
         self.simulated = getattr(rotor, "sim", None) is not None
         self.status, self.version, self.firmware_note = {}, "", ""
         self._battery_warned, self._refusal = False, ("", 0.0)
@@ -340,7 +402,8 @@ class RotorManager(QObject):
             except Exception:
                 pass
             self._rotor = None
-        self.extended = self.wants_every_target = self.simulated = False
+        self.extended = self.wants_every_target = self.simulated = self.can_jog = False
+        self._stat_every = 5.0
         if self.status:
             self.status = {}
             self.statusChanged.emit({})
@@ -377,5 +440,5 @@ class RotorManager(QObject):
                         self._disconnect()
             # status is asked for far less often than position, and straight after a refusal
             if self._rotor and self._rotor.extended and (
-                    self._stat_due or time.monotonic() - self._stat_at >= 5.0):
+                    self._stat_due or time.monotonic() - self._stat_at >= self._stat_every):
                 self._read_status()

@@ -152,3 +152,6 @@ before it presses any button: `16` once sent a made-up login to the real hamqth.
 
 No screen check touches a real radio. Checks of a connected radio are done by hand with
 `devtools/cat_check.py` (never keys).
+- `33_rotator_setup_tools.py` drives ROTATOR TOOLS (jog, measure, flips, settings) against a
+  simulated rotator that is built wrong on purpose, and the firmware loader against a
+  stand-in board. No serial port is opened; about 40 seconds.

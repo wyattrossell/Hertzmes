@@ -19,13 +19,45 @@ Three things deliberately still say FieldDeck:
 - The on-air armor prefixes (`FDX` and the like) are unchanged for the same reason.
 The project folder is still called `Radio tools`.
 
+## Two lines of work, joined on 2026-11-27 (READ THIS FIRST)
+
+From 2026-11-21 to 2026-11-26 the project was developed in two places that did not know
+about each other:
+
+- **The Hertzmes line** (this file's history): the USB stick, renamed and grown from about
+  270 tests to about 910, stored in the private GitHub repository `wyattrossell/Hertzmes`.
+  Its last commit (7960d54, first contact with the real rotator, `rotor_check.py`, the
+  firmware with the three radio links switched off) had never been pushed.
+- **The FieldDeck line**: the original laptop, still under the old name, stored in the
+  private GitHub repository `wyattrossell/FieldDeck` (one commit, b398c70). Since the split
+  it had changed ONLY the Open Rotator files: the simulator rewritten to follow the
+  firmware source, the tabbed ROTATOR TOOLS window (jog, measure, flips, settings), the
+  firmware loader with a ready-built image, and `flash_openrotator.py`.
+
+On 2026-11-27 the user asked for the most mature version of both. Hertzmes is the base;
+the FieldDeck line's rotator work was ported onto it (package and names changed to
+hertzmes). Details are in "ROTATOR TOOLS and the firmware loader" below. The user approved
+committing it and pushing it to `wyattrossell/Hertzmes` `main`, which is now the one place
+the project lives. The FieldDeck repository is the old line, kept as an archive: nothing
+new goes there.
+
+How the clone on the original laptop (`...\Desktop\Projects\Radio tools`) is arranged,
+because it began life as a clone of FieldDeck:
+- remote `origin` = `wyattrossell/Hertzmes`; branch `main` tracks it. Work here.
+- remote `fielddeck` = `wyattrossell/FieldDeck`; branch `fielddeck-main` is its old `main`.
+- remote `usb` = `E:/Radio tools`, the stick. It was read, never written; after this merge
+  the stick's copy is BEHIND GitHub and should be updated with `git pull` there (or
+  re-copied) before anyone works on it again.
+- `TACRX\` still sits in that folder on that laptop (ignored by git).
+
+## First steps on a new computer
 ## First steps on a new computer
 
 1. Install Python 3.11 or newer (3.12 was used) and tick "Add to PATH".
 2. Delete the `.venv` folder if it came across on the USB stick: a virtual environment is
    tied to the computer it was made on. `run.bat` makes a fresh one on first start.
-3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (273 passed on
-   2026-11-21, about 45 seconds).
+3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (927 passed on
+   2026-11-27 on the combined tree, about three and a half minutes).
 4. The operator's own data is NOT in this folder. It is in `%APPDATA%\Hertzmes`
    (`settings.json`, `presets.json`, `log.db`, `keystore.json`, `secrets.json`,
    `js8_inbox.json`, `winlink\`). On the OLD laptop that folder is still called
@@ -1008,7 +1040,10 @@ removed the 4.0.0 tools by itself.
   SATRAN mechanics are described as 360° azimuth. Unresolved; it matters before first motion.
 - Commands Hertzmes knows nothing about: `$GET`, `$SET`, `$NET`, `$WIFI`, `$BT`, `$ETH`,
   `$REBOOT`, `$DEFAULTS`, `$HELP`, and GS-232 jog `R`/`L`/`U`/`D`. The user approved adding
-  them to ROTATOR TOOLS as a settings panel with jog arrows. **NOT BUILT YET.**
+  them to ROTATOR TOOLS as a settings panel with jog arrows. BUILT (on the FieldDeck line,
+  joined in on 2026-11-27): `$GET`, `$SET`, `$REBOOT`, `$DEFAULTS` and jog are in ROTATOR
+  TOOLS; `$NET`, `$WIFI`, `$BT`, `$ETH`, `$HELP` are still only reachable with
+  `rotor_check.py --send`.
 
 ### The simplified design the user asked for (subtract only, never add)
 Removed: the **W5500** (one part, 8 connections, ~150 mA off 3V3); the **100k/22k battery
@@ -1072,6 +1107,63 @@ it asks for 720 degrees and is stopped only by `timeout_s` (5 s), the stall dete
 fault. `--jog` always sends `S` afterwards for that reason.
 TMC2209 VREF was still at the factory setting for this test (the user said so): fine for one
 second on a free shaft, not for anything sustained.
+
+### ROTATOR TOOLS and the firmware loader (from the FieldDeck line, joined 2026-11-27)
+
+- `hertzmes/ui/rotator_tools.py`: the ROTATOR TOOLS window, four tabs (OPERATE, SET UP,
+  SETTINGS, FIRMWARE), and the `FirmwareLoader` window. `pages_track.py` only imports it.
+  SETUP > ROTATOR has a FIRMWARE LOADER button for boards that cannot be connected to.
+- `hertzmes/openrotator.py` gained `params()` ($GET), `set_param()` ($SET), `jog()` /
+  `jog_stop()` (GS-232 R L U D A E S; serial links only, `can_jog`), `reboot()`,
+  `defaults()`, `measure_axis()`, `describe_measure()`, `PARAM_HELP`, and at connect it asks
+  for position up to three times (`OPEN_TRIES`). `RotorManager.tool()` takes "params",
+  "set_param", "jog", "jog_stop", "measure", "reboot", "defaults"; signals `paramsChanged`,
+  `measureDone`; `set_status_interval()`.
+- MEASURE (`measure_axis`) jogs an axis the positive way for four seconds and compares the
+  motor count with the encoder: it reports the right steps per degree and whether motor
+  and encoder agree on direction. It sets `stall_deg` to 400 for the test and restores it
+  in a finally block; the window warns if it finds `stall_deg` at 45 or more. It needs the
+  encoder to read WHILE the drivers are energised, so the interference below blocks it.
+- `hertzmes/openrotator_sim.py` now follows the firmware source: 30 and 15 degrees a
+  second, azimuth travel -180 to 540 with the firmware's planAz rule, battery inhibit below
+  10.0 V, the firmware's exact ERR texts, $GET / $SET / $DEFAULTS / $REBOOT, jog, and `mech`
+  (how the pretend rotator was "really built") so a wrong gear ratio or a backwards motor
+  or encoder shows up as it would on hardware. `test_simulator_uses_the_firmware_s_own_words`
+  fails if simulator and firmware drift apart.
+- `hertzmes/fwloader.py`: writes `firmware/prebuilt/OpenRotator-1.1.0-usb-esp32.bin`
+  (checked against `manifest.json`) with the `esptool` package (in requirements.txt; GPL,
+  compatible). Writes 0x1000-0x8fff and 0xe000 onward, never the settings area
+  0x9000-0xdfff unless erase is chosen (so `batt_min=0` survives an update). It resets the
+  board and watches the boot text until it says DOWNLOAD, asking for the BOOT button when
+  the board does not get there alone (the user's CH340 DevKit does not: every DTR/RTS
+  timing gave boot:0x13). 460800 baud dropped data mid-read on that board; 230400 works.
+  esptool's output goes through a custom logger because Hertzmes runs without a console.
+  `devtools/flash_openrotator.py` is the same idea as a script, and also takes a backup.
+- The ready-built image was rebuilt on 2026-11-27 from the USB-only source with esp32 core
+  3.3.13: 485,253 bytes of program, the same figure as the build proven on the board. It
+  must be rebuilt whenever the .ino changes;
+  `test_ready_built_image_matches_the_source_in_this_folder` fails otherwise.
+- Fitted to the simplified hardware: a battery reading under 3 V is shown as "Battery not
+  measured" and never warned about (no sense divider: the pin floats at about 0.8 V); the
+  FACTORY DEFAULTS confirmation says the battery check comes back on; the Bluetooth, WiFi
+  and Ethernet link help says the included build is USB only.
+- The loader has NEVER written to a real board from inside the program (only against a
+  stand-in). The first real use should be watched.
+- Tests: `tests/test_rotator_tools.py` (16), screen checks `13_open_rotator.py` and
+  `33_rotator_setup_tools.py`. None write to hardware.
+- History the other line did not know: on 2026-11-26 the FieldDeck session flashed the
+  ALL-LINKS 1.1.0 build (core 4.0.0) onto the bare board, after backing up its factory AT
+  firmware to `Documents\FieldDeck\esp32-backup\factory_at_firmware_4MB.bin` on the original
+  laptop. On the bare board that build answered for as long as it was asked. It was that
+  build which later went silent on the wired board.
+- Toolchain on the original laptop: `%LOCALAPPDATA%\Programs\arduino-cli\arduino-cli.exe`
+  (1.6.0, default data folder `%LOCALAPPDATA%\Arduino15`), esp32 core 3.3.13 (4.0.0 was
+  replaced on 2026-11-27), `gh` installed and logged in, git on PATH. The controller was
+  COM4 on 2026-11-26 and COM9 on 2026-11-27 there.
+- 2026-11-27, read-only: the board answers on COM9 with the USB-only build (`$NET` shows
+  only the BT line), `batt_min=0`, `cal=0`, `FAULT=ENC_AZ` with `ENCAZ=0.0` and `ENCEL=0.0`,
+  i.e. neither encoder had read once since that power-up. What was wired at that moment was
+  not known; the user was asked.
 
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no

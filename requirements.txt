@@ -4,4 +4,5 @@ cryptography>=42
 numpy>=1.26
 sgp4>=2.23
 sounddevice>=0.4.6
+esptool>=5.0
 pytest>=8

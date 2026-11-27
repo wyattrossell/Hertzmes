@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, 
 
 from .. import df, foxhunt, openrotator, sat, sdr, timesync
 from ..rig import Mode
+from .rotator_tools import RotatorTools
 from .widgets import (FormDialog, PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
                       touch_scroll)
 
@@ -350,98 +351,6 @@ class DirectionFinder(QDialog):
             self.ctx.rotor.stop()
         self.ctx.sdr.remove_sink(self._quiet)
         super().done(result)
-
-
-class RotatorTools(QDialog):
-    """Setup commands of a controller that has them (Open Rotator)."""
-
-    NORTH = ("Point the antenna at {bearing}° true before continuing, and make sure the coax is "
-             "untwisted: this position becomes the middle of the cable's travel.\n\n"
-             "The controller will take the antenna's present direction to be {bearing}°.")
-    LEVEL = ("Set the boom level (pointing at the horizon) before continuing.\n\n"
-             "The controller will take the boom's present angle to be 0° elevation.")
-
-    def __init__(self, parent, ctx):
-        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
-        self.setWindowModality(Qt.WindowModal)
-        self.ctx = ctx
-        rotor = ctx.rotor
-        self.state = label("", "status")
-        self.state.setWordWrap(True)
-        self.result = label("", "note")
-        self.result.setWordWrap(True)
-        self.bearing = QLineEdit("0")
-        self.bearing.setMaxLength(3)
-        self.bearing.setFixedWidth(90)
-        self.clear_btn = button("CLEAR FAULT", on_click=lambda: self._run("clear_fault"))
-        self.north_btn = button("SET NORTH", on_click=self._north)
-        self.level_btn = button("SET LEVEL", on_click=self._level)
-        self.off_btn = button("MOTORS OFF", "danger", on_click=lambda: self._run("motors", False))
-        self.on_btn = button("MOTORS ON", on_click=lambda: self._run("motors", True))
-        self.tools = [self.clear_btn, self.north_btn, self.level_btn, self.off_btn, self.on_btn]
-        north = QHBoxLayout()
-        north.setSpacing(6)
-        north.addLayout(field("ANTENNA IS POINTING AT (0-359)", self.bearing))
-        north.addWidget(self.north_btn, 1, Qt.AlignBottom)
-        north.addWidget(self.level_btn, 1, Qt.AlignBottom)
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        row.addWidget(self.clear_btn)
-        row.addWidget(self.off_btn)
-        row.addWidget(self.on_btn)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(8)
-        lay.addWidget(label("ROTATOR TOOLS", "title"))
-        lay.addWidget(self.state)
-        lay.addLayout(north)
-        lay.addLayout(row)
-        if rotor.simulated:                      # ways to see the fault handling with no hardware
-            sim = QHBoxLayout()
-            sim.setSpacing(6)
-            for text, what in (("SIM: STALL", "stall"), ("SIM: LOW BATTERY", "lowbatt"),
-                               ("SIM: NO POWER", "nopower"), ("SIM: LOSE CAL", "uncal"),
-                               ("SIM: POWER OK", "power")):
-                sim.addWidget(button(text, on_click=lambda _=False, w=what: rotor.simulate(w)))
-            lay.addLayout(sim)
-        lay.addWidget(self.result)
-        lay.addWidget(button("CLOSE", on_click=self.accept))
-        win = parent.window() if parent else None
-        self.setMinimumWidth(min(700, win.width() - 60) if win else 700)
-        rotor.statusChanged.connect(self._status)
-        rotor.toolDone.connect(self._done)
-        rotor.passChanged.connect(self._pass)
-        rotor.connectionChanged.connect(lambda on: on or self.reject())
-        self._status(rotor.status)
-        self._pass(rotor.pass_active)
-
-    def _status(self, stat) -> None:
-        self.state.setText(openrotator.describe(stat) or "Waiting for the controller's status...")
-
-    def _pass(self, active: bool) -> None:
-        for b in self.tools:
-            b.setEnabled(not active)
-        if active:
-            self.result.setText("These are switched off while a satellite pass is being tracked.")
-
-    def _run(self, name: str, arg=None) -> None:
-        self.result.setText("Sent. Waiting for the controller...")
-        self.ctx.rotor.tool(name, arg)
-
-    def _north(self) -> None:
-        text = self.bearing.text().strip()
-        if not text.isdigit() or not 0 <= int(text) <= 359:
-            self.result.setText("The bearing is a whole number from 0 to 359.")
-            return
-        if confirm(self, self.NORTH.format(bearing=int(text)), "SET NORTH", title="SET NORTH?", width=520):
-            self._run("set_north", int(text))
-
-    def _level(self) -> None:
-        if confirm(self, self.LEVEL, "SET LEVEL", title="SET LEVEL?", width=520):
-            self._run("set_level")
-
-    def _done(self, name: str, ok: bool, reply: str) -> None:
-        self.result.setText(f"Controller: {reply}")
 
 
 class SatRadio(QDialog):

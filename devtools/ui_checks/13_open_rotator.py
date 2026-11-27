@@ -125,11 +125,11 @@ assert not tab.host.isEnabled() and not tab.port.isEnabled()
 QTest.mouseClick(tab.btn, Qt.LeftButton)
 until(lambda: ctx.rotor.connected, 5, "connect to the simulated controller")
 pump(0.3)
-assert tab.btn.text() == "DISCONNECT" and "Open Rotator connected, firmware 1.0.0" in tab.status.text()
+assert tab.btn.text() == "DISCONNECT" and "Open Rotator connected, firmware 1.1.0" in tab.status.text()
 bundled = openrotator.bundled_version()
 print("bundled firmware:", bundled, "|", tab.status.text(), flush=True)
-if bundled is None:
-    assert "No firmware file is bundled" in tab.status.text()
+assert bundled == "1.1.0"                                 # read from firmware/OpenRotator/OpenRotator.ino
+assert "No firmware file" not in tab.status.text() and not ctx.rotor.firmware_note     # same version: no notice
 assert Settings().get("rotor")["or_link"] == "sim" and Settings().get("rotor")["type"] == "openrotator"
 win.grab().save(os.path.join(out, "openrot_setup_connected.png"))
 
@@ -139,7 +139,7 @@ rp = win.stack.currentWidget()
 until(lambda: "State IDLE" in rp.ext.text(), 3, "status line")
 assert rp.ext.isVisible() and rp.tools_btn.isVisible() and inside(rp.tools_btn)
 assert "Fault NONE" in rp.ext.text() and "Battery 12.2 V" in rp.ext.text() and "Cable azimuth" in rp.ext.text()
-assert "Firmware 1.0.0" in rp.ext.text()
+assert "Firmware 1.1.0" in rp.ext.text()
 sim = ctx.rotor._rotor.sim
 rp._goto(45, None)
 until(lambda: abs(ctx.rotor.az - 45) < 1, 8, "turned to 45")
@@ -166,7 +166,7 @@ def click(dlg, text):
 def tools_script():
     dlg = next(w for w in app.topLevelWidgets() if isinstance(w, RotatorTools) and w.isVisible())
     seen["size"] = (dlg.width(), dlg.height())
-    seen["buttons"] = [(b.text(), b.height()) for b in dlg.findChildren(QPushButton)]
+    seen["buttons"] = [(b.text(), b.height()) for b in dlg.findChildren(QPushButton) if b.isVisible()]
     assert "Fault STALL_AZ" in dlg.state.text()
     dlg.grab().save(os.path.join(out, "openrot_tools.png"))
     click(dlg, "CLEAR FAULT")
@@ -208,10 +208,11 @@ def tools_script():
     # an error from the controller is shown exactly as sent
     ctx.rotor.goto(100, 0)
     pump(0.3)
-    confirm_script(["level"], "SET LEVEL")
-    click(dlg, "SET LEVEL")
-    until(lambda: dlg.result.text() == "Controller: ERR MOVING", 3, "ERR shown")
-    assert said("ERR MOVING")
+    confirm_script(["270"], "SET NORTH")
+    click(dlg, "SET NORTH")
+    refusal = "ERR axis moving or encoder not answering"
+    until(lambda: dlg.result.text() == "Controller: " + refusal, 3, "ERR shown")
+    assert said(refusal)
 
     # a pass begins: the tools switch off
     ctx.rotor.set_pass_active(True)

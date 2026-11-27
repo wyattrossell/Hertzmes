@@ -1,0 +1,582 @@
+"""ROTATOR TOOLS for a controller that has setup commands (Open Rotator), and the firmware loader."""
+
+from __future__ import annotations
+
+import threading
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QProgressBar,
+                               QTabWidget, QVBoxLayout, QWidget)
+
+from .. import fwloader, openrotator
+from .widgets import TouchCombo, button, confirm, field, label, restyle, touch_scroll
+
+
+def _version_text(text: str) -> str:
+    v = openrotator.parse_version(text)
+    return ".".join(str(p) for p in v) if v else "unknown"
+
+
+class RotatorTools(QDialog):
+    """Everyday commands (OPERATE), first-time setup of a newly built rotator (SET UP), every
+    stored setting (SETTINGS) and the firmware (FIRMWARE)."""
+
+    NORTH = ("Point the antenna at {bearing}° true before continuing, and make sure the coax is "
+             "untwisted: this position becomes the middle of the cable's travel.\n\n"
+             "The controller will take the antenna's present direction to be {bearing}°.")
+    LEVEL = ("Set the boom level (pointing at the horizon) before continuing.\n\n"
+             "The controller will take the boom's present angle to be 0° elevation.")
+    MEASURE = ("The {name} axis will turn slowly {way} for about four seconds, roughly 25°, then stop.\n\n"
+               "Make sure it has room to turn that far, the cables are free, and nobody is near the "
+               "antenna. Stall detection is set aside for the test and put back afterwards. STOP on "
+               "this screen, or switching the motor power off, ends it at once.")
+    DEFAULTS = ("Every setting stored in the controller goes back to its factory value: calibration, motor and "
+                "encoder directions, steps per degree, travel limits and the WiFi settings. The controller "
+                "then restarts.\n\n"
+                "That includes the battery check, which comes back ON at 10 V. A controller built with no "
+                "battery sense wire will then report NOPOWER and refuse to move until BATTERY CHECK is "
+                "switched off again on the SET UP tab.")
+
+    def __init__(self, parent, ctx):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.ctx = ctx
+        rotor = self.rotor = ctx.rotor
+        self.params: dict = dict(rotor.params)
+        self._jogged = False
+        self._measuring = False
+        self._pending_scale: tuple[str, float] | None = None
+
+        self.state = label("", "status")
+        self.state.setWordWrap(True)
+        self.result = label("", "note")
+        self.result.setWordWrap(True)
+        self.result.setMinimumHeight(52)
+        self.result.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.tabs = QTabWidget()
+        self.tabs.tabBar().setFocusPolicy(Qt.NoFocus)
+        self.tabs.addTab(self._operate_tab(), "OPERATE")
+        self.tabs.addTab(self._setup_tab(), "SET UP")
+        self.tabs.addTab(self._settings_tab(), "SETTINGS")
+        self.tabs.addTab(self._firmware_tab(), "FIRMWARE")
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(6)
+        lay.addWidget(self.state)
+        lay.addWidget(self.tabs, 1)
+        lay.addWidget(self.result)
+        lay.addWidget(button("CLOSE", on_click=self.accept))
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(780, win.width() - 40) if win else 780)
+
+        rotor.statusChanged.connect(self._status)
+        rotor.toolDone.connect(self._done)
+        rotor.passChanged.connect(self._pass)
+        rotor.paramsChanged.connect(self._params)
+        rotor.measureDone.connect(self._measured)
+        rotor.connectionChanged.connect(lambda on: on or self.reject())
+        self.finished.connect(self._closing)
+        rotor.set_status_interval(1.0)           # a live readout while this window is open
+        rotor.tool("params")
+        self._status(rotor.status)
+        self._pass(rotor.pass_active)
+        self._show_params()
+
+    # ---- tabs ---------------------------------------------------------------------------------
+    def _operate_tab(self) -> QWidget:
+        rotor = self.rotor
+        self.bearing = QLineEdit("0")
+        self.bearing.setMaxLength(3)
+        self.bearing.setFixedWidth(90)
+        self.clear_btn = button("CLEAR FAULT", on_click=lambda: self._run("clear_fault"))
+        self.north_btn = button("SET NORTH", on_click=self._north)
+        self.level_btn = button("SET LEVEL", on_click=self._level)
+        self.off_btn = button("MOTORS OFF", "danger", on_click=lambda: self._run("motors", False))
+        self.on_btn = button("MOTORS ON", on_click=lambda: self._run("motors", True))
+        north = QHBoxLayout()
+        north.setSpacing(6)
+        north.addLayout(field("ANTENNA IS POINTING AT (0-359)", self.bearing))
+        north.addWidget(self.north_btn, 1, Qt.AlignBottom)
+        north.addWidget(self.level_btn, 1, Qt.AlignBottom)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.clear_btn)
+        row.addWidget(self.off_btn)
+        row.addWidget(self.on_btn)
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+        lay.addLayout(north)
+        lay.addLayout(row)
+        if rotor.simulated:                      # ways to see the fault handling with no hardware
+            sim = QHBoxLayout()
+            sim.setSpacing(6)
+            for text, what in (("SIM: STALL", "stall"), ("SIM: LOW BATTERY", "lowbatt"),
+                               ("SIM: NO POWER", "nopower"), ("SIM: LOSE CAL", "uncal"),
+                               ("SIM: POWER OK", "power")):
+                sim.addWidget(button(text, on_click=lambda _=False, w=what: rotor.simulate(w)))
+            lay.addLayout(sim)
+        lay.addStretch(1)
+        self.tools = [self.clear_btn, self.north_btn, self.level_btn, self.off_btn, self.on_btn]
+        return w
+
+    def _setup_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+        jog = QHBoxLayout()
+        jog.setSpacing(6)
+        self.jog_btns = {}
+        for text, axis, direction in (("◄ AZ LEFT", "az", -1), ("AZ RIGHT ►", "az", 1),
+                                      ("▼ EL DOWN", "el", -1), ("EL UP ▲", "el", 1)):
+            b = button(text)
+            b.pressed.connect(lambda a=axis, d=direction: self._jog(a, d))
+            b.released.connect(lambda a=axis: self._jog_stop(a))
+            self.jog_btns[(axis, direction)] = b
+            jog.addWidget(b, 1)
+        self.stop_btn = button("STOP", "danger", on_click=lambda: self._jog_stop(""))
+        jog.addWidget(self.stop_btn, 1)
+        measure = QHBoxLayout()
+        measure.setSpacing(6)
+        self.measure_az = button("MEASURE AZIMUTH", on_click=lambda: self._measure("az"))
+        self.measure_el = button("MEASURE ELEVATION", on_click=lambda: self._measure("el"))
+        self.apply_scale = button("APPLY SCALE", "primary", on_click=self._apply_scale)
+        self.apply_scale.setEnabled(False)
+        self.bench = button("", on_click=self._bench)
+        for b in (self.measure_az, self.measure_el, self.apply_scale, self.bench):
+            measure.addWidget(b, 1)
+        flips = QHBoxLayout()
+        flips.setSpacing(6)
+        self.flip_btns = {}
+        for text, name in (("FLIP AZ MOTOR", "az_mdir"), ("FLIP AZ ENCODER", "az_edir"),
+                           ("FLIP EL MOTOR", "el_mdir"), ("FLIP EL ENCODER", "el_edir")):
+            b = button(text, on_click=lambda _=False, n=name: self._flip(n))
+            self.flip_btns[name] = b
+            flips.addWidget(b, 1)
+        hint = label("", "note")
+        hint.setWordWrap(True)
+        hint.setText("Hold a jog button to turn slowly; let go to stop. Jogging works before calibration: "
+                     "it is how the antenna is brought to north and level. RIGHT must turn the antenna "
+                     "clockwise seen from above, UP must raise it."
+                     if self.rotor.can_jog else
+                     "Jogging and measuring need the USB or Bluetooth link: the controller has no jog "
+                     "command on its network port.")
+        lay.addLayout(jog)
+        lay.addLayout(measure)
+        lay.addLayout(flips)
+        lay.addWidget(hint)
+        lay.addStretch(1)
+        self.setup_tools = [self.measure_az, self.measure_el, self.bench, *self.flip_btns.values()]
+        self.jog_only = [*self.jog_btns.values(), self.measure_az, self.measure_el]
+        return w
+
+    def _settings_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+        self.plist = QListWidget()
+        self.plist.setObjectName("decodes")
+        self.plist.setMinimumHeight(120)
+        touch_scroll(self.plist)
+        self.plist.currentItemChanged.connect(self._param_selected)
+        self.value = QLineEdit()
+        self.value.setFixedWidth(130)
+        self.value.setPlaceholderText("new value")
+        self.value.returnPressed.connect(self._set_value)
+        self.set_btn = button("SET", "primary", on_click=self._set_value)
+        self.reload_btn = button("RELOAD", on_click=lambda: self.rotor.tool("params"))
+        self.defaults_btn = button("FACTORY DEFAULTS", "danger", on_click=self._defaults)
+        self.reboot_btn = button("RESTART", on_click=lambda: self._run("reboot"))
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.value)
+        for b in (self.set_btn, self.reload_btn, self.defaults_btn, self.reboot_btn):
+            row.addWidget(b, 1)
+        lay.addWidget(self.plist, 1)
+        lay.addLayout(row)
+        self.settings_tools = [self.set_btn, self.defaults_btn, self.reboot_btn]
+        return w
+
+    def _firmware_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+        self.fw_info = label("", "status")
+        self.fw_info.setWordWrap(True)
+        self.loader_btn = button("FIRMWARE LOADER", on_click=self._loader)
+        lay.addWidget(self.fw_info)
+        lay.addWidget(self.loader_btn)
+        lay.addStretch(1)
+        self._show_firmware()
+        return w
+
+    # ---- live state ------------------------------------------------------------------------------
+    def _status(self, stat) -> None:
+        if not stat:
+            self.state.setText("Waiting for the controller's status...")
+            return
+        num = openrotator.stat_number
+        cal = {"0": "not calibrated", "1": "azimuth only", "2": "elevation only", "3": "north and level set"}
+        az, el, enc_az, enc_el = (num(stat, k) for k in ("AZ", "EL", "ENCAZ", "ENCEL"))
+        line = openrotator.describe(stat)
+        if None not in (az, el, enc_az, enc_el):
+            line += (f"\nMotor count: AZ {az:.1f}°  EL {el:.1f}°     Encoders: AZ {enc_az:.1f}°  "
+                     f"EL {enc_el:.1f}°     {cal.get(stat.get('CAL', ''), '')}")
+        self.state.setText(line)
+
+    def _pass(self, active: bool) -> None:
+        self._enable()
+        if active:
+            self.result.setText("These are switched off while a satellite pass is being tracked.")
+
+    def _enable(self) -> None:
+        free = not self.rotor.pass_active and not self._measuring
+        for b in (*self.tools, *self.setup_tools, *self.settings_tools):
+            b.setEnabled(free)
+        for b in self.jog_only:
+            b.setEnabled(free and self.rotor.can_jog)
+        self.apply_scale.setEnabled(free and self._pending_scale is not None)
+
+    def _closing(self, _result) -> None:
+        if self._jogged:
+            self.rotor.tool("jog_stop", "")
+        self.rotor.set_status_interval(5.0)
+
+    # ---- OPERATE ------------------------------------------------------------------------------------
+    def _run(self, name: str, arg=None) -> None:
+        self.result.setText("Sent. Waiting for the controller...")
+        self.rotor.tool(name, arg)
+
+    def _north(self) -> None:
+        text = self.bearing.text().strip()
+        if not text.isdigit() or not 0 <= int(text) <= 359:
+            self.result.setText("The bearing is a whole number from 0 to 359.")
+            return
+        if confirm(self, self.NORTH.format(bearing=int(text)), "SET NORTH", title="SET NORTH?", width=520):
+            self._run("set_north", int(text))
+
+    def _level(self) -> None:
+        if confirm(self, self.LEVEL, "SET LEVEL", title="SET LEVEL?", width=520):
+            self._run("set_level")
+
+    def _done(self, name: str, ok: bool, reply: str) -> None:
+        if name == "measure":                    # only reported here when it could not be done
+            self._measuring = False
+            self._enable()
+        self.result.setText(f"Controller: {reply}")
+        if ok and name == "set_param" and reply.split("=")[0].endswith(("_edir",)):
+            self.result.setText(f"Controller: {reply}. An encoder now reads the other way: do SET NORTH "
+                                "(azimuth) or SET LEVEL (elevation) again.")
+
+    # ---- SET UP -------------------------------------------------------------------------------------
+    def _jog(self, axis: str, direction: int) -> None:
+        self._jogged = True
+        self.rotor.tool("jog", (axis, direction))
+
+    def _jog_stop(self, axis: str) -> None:
+        self.rotor.tool("jog_stop", axis)
+
+    def _measure(self, axis: str) -> None:
+        name, way = ("azimuth", "clockwise (seen from above)") if axis == "az" else ("elevation", "upwards")
+        if not confirm(self, self.MEASURE.format(name=name, way=way), "START", title=f"MEASURE {name.upper()}?",
+                       width=540):
+            return
+        self._measuring, self._pending_scale = True, None
+        self._enable()
+        self.result.setText(f"Measuring {name}: turning slowly for about four seconds...")
+        self.rotor.tool("measure", axis)
+
+    def _measured(self, m: dict) -> None:
+        self._measuring = False
+        off = abs(m["spd_suggested"] / m["spd_now"] - 1.0) if m["spd_now"] else 0.0
+        self._pending_scale = (m["axis"], m["spd_suggested"]) if not m["problem"] and off > 0.03 else None
+        self._enable()
+        self.result.setText(openrotator.describe_measure(m))
+
+    def _apply_scale(self) -> None:
+        if self._pending_scale:
+            axis, value = self._pending_scale
+            self._pending_scale = None
+            self._run("set_param", (f"{axis}_spd", round(value, 4)))
+            self._enable()
+
+    def _flip(self, name: str) -> None:
+        if name not in self.params:
+            self.result.setText("The controller's settings have not been read yet. Try again in a moment.")
+            return
+        self._run("set_param", (name, -1.0 if self.params[name] >= 0 else 1.0))
+
+    def _bench(self) -> None:
+        if "batt_min" not in self.params:
+            return
+        self._run("set_param", ("batt_min", 10.0 if self.params["batt_min"] <= 0 else 0.0))
+
+    # ---- SETTINGS -------------------------------------------------------------------------------------
+    def _params(self, params: dict) -> None:
+        self.params = dict(params)
+        self._show_params()
+
+    def _show_params(self) -> None:
+        p = self.params
+        keep = self.plist.currentItem().data(Qt.UserRole) if self.plist.currentItem() else None
+        self.plist.blockSignals(True)
+        self.plist.clear()
+        for name in openrotator.PARAM_HELP:
+            if name in p:
+                item = QListWidgetItem(f"{name} = {p[name]:g}      {openrotator.PARAM_HELP[name]}")
+                item.setData(Qt.UserRole, name)
+                self.plist.addItem(item)
+                if name == keep:
+                    self.plist.setCurrentItem(item)
+        self.plist.blockSignals(False)
+        for name, b in self.flip_btns.items():
+            arrow = "" if name not in p else ("  (+)" if p[name] >= 0 else "  (−)")
+            b.setText(b.text().split("  ")[0] + arrow)
+        if "batt_min" in p:
+            self.bench.setText("BATTERY CHECK: OFF" if p["batt_min"] <= 0 else f"BATTERY CHECK: {p['batt_min']:g} V")
+        else:
+            self.bench.setText("BATTERY CHECK")
+        if p.get("stall_deg", 0) >= openrotator.STALL_OFF_ABOVE:
+            self.result.setText(f"WARNING: stall detection is effectively off (stall_deg = {p['stall_deg']:g}). "
+                                "Set stall_deg back to 4 on the SETTINGS tab.")
+
+    def _param_selected(self, item, _old=None) -> None:
+        if item is not None:
+            name = item.data(Qt.UserRole)
+            self.value.setText(f"{self.params.get(name, 0):g}")
+
+    def _set_value(self) -> None:
+        item = self.plist.currentItem()
+        if item is None:
+            self.result.setText("Tap a setting first.")
+            return
+        try:
+            value = float(self.value.text().strip())
+        except ValueError:
+            self.result.setText("The value has to be a number.")
+            return
+        self._run("set_param", (item.data(Qt.UserRole), value))
+
+    def _defaults(self) -> None:
+        if confirm(self, self.DEFAULTS, "RESET EVERYTHING", title="FACTORY DEFAULTS?", width=520):
+            self._run("defaults")
+
+    # ---- FIRMWARE ----------------------------------------------------------------------------------------
+    def _show_firmware(self) -> None:
+        running = _version_text(self.rotor.version)
+        bundled = openrotator.bundled_version()
+        lines = [f"This controller is running OpenRotator {running}."]
+        try:
+            image = fwloader.load_image()
+            lines.append(f"Hertzmes includes a ready-built OpenRotator {image.version} for the {image.chip} "
+                         "DevKit, which the FIRMWARE LOADER can write over the USB cable. Nothing is downloaded.")
+            if image.links:
+                lines.append(f"Links in that build: {image.links}.")
+            if openrotator.version_older(self.rotor.version, image.version):
+                lines.append("The controller's firmware is OLDER than the one included.")
+            self.loader_btn.setEnabled(True)
+        except fwloader.LoaderError as e:
+            lines.append(str(e))
+            self.loader_btn.setEnabled(False)
+        if bundled:
+            lines.append(f"Source (version {bundled}): {openrotator.firmware_path()}")
+        self.fw_info.setText("\n".join(lines))
+
+    def _loader(self) -> None:
+        cfg = self.ctx.settings.get("rotor")
+        port = cfg.get("or_port_usb", "") if cfg.get("or_link") == "usb" else ""
+        self.accept()                            # the loader needs the port this window's link is using
+        FirmwareLoader(self.parent(), self.ctx, port).exec()
+
+
+class FirmwareLoader(QDialog):
+    """Write the OpenRotator firmware that ships with Hertzmes to an ESP32 over USB."""
+
+    _step = Signal(str)
+    _progress = Signal(float)
+    _boot = Signal(bool)
+    _log = Signal(str)
+    _finished = Signal(bool, str)
+
+    ABOUT = ("Loads OpenRotator {version} onto an ESP32 DevKit (ESP32-WROOM-32) through its USB cable. "
+             "Nothing is downloaded: the firmware is part of Hertzmes. Use it for a new board, or to "
+             "update a controller. If the board does not enter its loading mode by itself, you will be "
+             "asked to hold its BOOT button for a few seconds.")
+    ERASE = ("The controller's stored settings will be erased as well: calibration, motor and encoder "
+             "directions, steps per degree, travel limits and WiFi settings. It will start as a "
+             "factory-fresh controller and must be set up again.")
+
+    def __init__(self, parent, ctx, port: str = "", backend_factory=None):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.ctx = ctx
+        self._backend_factory = backend_factory
+        self._running = False
+        self._cancel = False
+        self.version = ""                        # what the controller reported after a successful load
+        try:
+            self.image = fwloader.load_image()
+            about = self.ABOUT.format(version=self.image.version)
+            if self.image.links:
+                about += f" This build: {self.image.links}."
+        except fwloader.LoaderError as e:
+            self.image, about = None, str(e)
+
+        self.port = TouchCombo()
+        self._fill_ports(port)
+        self.keep = button("", checkable=True)
+        self.keep.setChecked(True)
+        self.keep.toggled.connect(self._keep_text)
+        self._keep_text(True)
+        self.status = label("", "status")
+        self.status.setWordWrap(True)
+        self.status.setMinimumHeight(54)
+        self.status.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 1000)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(14)
+        self.detail = label("", "note")
+        self.load_btn = button("LOAD FIRMWARE", "primary", on_click=self._start)
+        self.load_btn.setEnabled(self.image is not None)
+        self.close_btn = button("CLOSE", on_click=self._close)
+        note = label(about, "note")
+        note.setWordWrap(True)
+
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addLayout(field("CONTROLLER'S USB PORT", self.port), 2)
+        self.refresh_btn = button("REFRESH", on_click=lambda: self._fill_ports(self.port.currentData() or ""))
+        top.addWidget(self.refresh_btn, 0, Qt.AlignBottom)
+        top.addWidget(self.keep, 2, Qt.AlignBottom)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.load_btn, 2)
+        row.addWidget(self.close_btn, 1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(label("OPEN ROTATOR FIRMWARE LOADER", "title"))
+        lay.addWidget(note)
+        lay.addLayout(top)
+        lay.addWidget(self.status)
+        lay.addWidget(self.bar)
+        lay.addWidget(self.detail)
+        lay.addLayout(row)
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(700, win.width() - 60) if win else 700)
+
+        self._step.connect(self._on_step)
+        self._progress.connect(lambda f: self.bar.setValue(int(f * 1000)))
+        self._boot.connect(self._on_boot)
+        self._log.connect(lambda text: self.detail.setText(text[:90]))
+        self._finished.connect(self._on_finished)
+
+    def _fill_ports(self, current: str) -> None:
+        self.port.clear()
+        for device, description in fwloader.serial_ports():
+            self.port.addItem(f"{device}  {description}"[:46], device)
+        if current and self.port.findData(current) < 0:
+            self.port.addItem(f"{current}  (not present)", current)
+        if current:
+            self.port.select_data(current)
+
+    def _keep_text(self, on: bool) -> None:
+        self.keep.setText("KEEP CONTROLLER SETTINGS" if on else "ERASE CONTROLLER SETTINGS")
+        kind = "" if on else "danger"
+        if self.keep.property("kind") != kind:
+            self.keep.setProperty("kind", kind)
+            restyle(self.keep)
+
+    def _start(self) -> None:
+        port = self.port.currentData() or ""
+        if not port:
+            self.status.setText("Choose the COM port the controller's USB cable is on.")
+            return
+        keep = self.keep.isChecked()
+        if not keep and not confirm(self, self.ERASE, "ERASE AND LOAD", title="ERASE SETTINGS?", width=520):
+            return
+        self._running, self._cancel = True, False
+        self._lock(True)
+        self.bar.setValue(0)
+        self.detail.setText("")
+        delay = 0
+        if self.ctx.rotor.connected:             # the rotator link may be holding this very port
+            self.status.setText("Disconnecting the rotator link...")
+            self.ctx.rotor.disconnect_rotor()
+            delay = 900
+        QTimer.singleShot(delay, lambda: threading.Thread(
+            target=self._work, args=(port, keep), name="firmware-loader", daemon=True).start())
+
+    def _work(self, port: str, keep: bool) -> None:
+        dialog = self
+
+        class Rep(fwloader.Reporter):
+            def step(self, text):
+                dialog._step.emit(text)
+
+            def progress(self, fraction):
+                dialog._progress.emit(float(fraction))
+
+            def need_boot(self, on):
+                dialog._boot.emit(bool(on))
+
+            def log(self, text):
+                dialog._log.emit(str(text))
+
+        try:
+            backend = self._backend_factory() if self._backend_factory else None
+            version = fwloader.flash(port, self.image, keep, Rep(), backend=backend, cancelled=lambda: self._cancel)
+            self._finished.emit(True, version)
+        except fwloader.LoaderError as e:
+            self._finished.emit(False, str(e))
+        except Exception as e:                   # never leave the window stuck on "working"
+            self._finished.emit(False, f"The loader failed unexpectedly: {e!r}")
+
+    def _lock(self, busy: bool) -> None:
+        for w in (self.port, self.keep, self.load_btn, self.refresh_btn):
+            w.setEnabled(not busy and (w is not self.load_btn or self.image is not None))
+        self.close_btn.setText("CANCEL" if busy else "CLOSE")
+        self.load_btn.setText("LOADING..." if busy else "LOAD FIRMWARE")
+
+    def _on_step(self, text: str) -> None:
+        self.status.setText(text)
+        # once the board is being written there is nothing safe to cancel
+        self.close_btn.setEnabled(not self._running or text.startswith(("Looking", "HOLD")))
+
+    def _on_boot(self, on: bool) -> None:
+        kind = "title" if on else "status"
+        if self.status.property("kind") != kind:
+            self.status.setProperty("kind", kind)
+            restyle(self.status)
+
+    def _on_finished(self, ok: bool, text: str) -> None:
+        self._running = False
+        self._on_boot(False)
+        self._lock(False)
+        self.close_btn.setEnabled(True)
+        if ok:
+            self.version = text
+            self.bar.setValue(1000)
+            self.status.setText(f"Done. The controller is running {text}. Close this window and press "
+                                "CONNECT in SETUP > ROTATOR.")
+            self.ctx.info(f"Firmware loaded: {text}.")
+        else:
+            self.status.setText(text)
+            self.ctx.error(text)
+
+    def _close(self) -> None:
+        if self._running:
+            self._cancel = True                  # takes effect while it is still waiting for the board
+            self.status.setText("Cancelling...")
+            return
+        self.accept()
+
+    def reject(self) -> None:                    # Esc must not abandon a write in progress
+        if not self._running:
+            super().reject()

@@ -1,0 +1,13 @@
+{
+  "name": "OpenRotator",
+  "version": "1.1.0",
+  "chip": "ESP32",
+  "file": "OpenRotator-1.1.0-usb-esp32.bin",
+  "size": 550944,
+  "sha256": "c9494aa41983c0a9a85b8702d140e6f19636fe2b05735e976ce1dc6462f47c6a",
+  "source_sha256": "847699d59e36b67a00befb85d1afbe313345dbc178f3c06490c31b4e02fd5913",
+  "links": "USB only (Bluetooth, WiFi and Ethernet are switched off in this build)",
+  "built_with": "arduino-cli 1.6.0, esp32:esp32 3.3.13, esp32:esp32:esp32:PartitionScheme=huge_app",
+  "built": "2026-11-27",
+  "layout": "bootloader 0x1000, partition table 0x8000, settings (not written) 0x9000-0xdfff, otadata 0xe000, program 0x10000"
+}

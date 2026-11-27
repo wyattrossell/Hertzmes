@@ -239,6 +239,9 @@ for; and which power level the radio calls MEDIUM.
     hertzmes/rotor.py  rotator drivers
     hertzmes/openrotator.py      Open Rotator: links, status, tools, firmware check
     hertzmes/openrotator_sim.py  pretend Open Rotator controller
+    hertzmes/fwloader.py         firmware loader for the Open Rotator's ESP32
+    hertzmes/ui/rotator_tools.py ROTATOR TOOLS window and the loader window
+    firmware/prebuilt/            ready-built firmware image and its manifest
     firmware/OpenRotator/         the controller's firmware (Arduino sketch)
     hertzmes/sstv.py   SSTV picture encoder and receiver
     hertzmes/prop.py   propagation forecast (MINIMUF 3.5), sun position, heard stations
@@ -581,15 +584,87 @@ changed. What is different for this rotator:
 - The ROTOR page shows the controller's state, fault, battery voltage and unwound cable
   azimuth (asked for every five seconds). A refused target is explained in words: a fault,
   low battery, motors off, or not calibrated. A battery below 10.5 V is announced.
-- ROTATOR TOOLS on the ROTOR page: CLEAR FAULT, SET NORTH (with the bearing the antenna
-  is pointing at), SET LEVEL, MOTORS OFF / ON. They are disabled while a pass is tracked.
+- ROTATOR TOOLS on the ROTOR page, disabled while a pass is tracked (STOP always works):
+  - OPERATE: CLEAR FAULT, SET NORTH (with the bearing the antenna is pointing at),
+    SET LEVEL, MOTORS OFF / ON.
+  - SET UP, for a newly built rotator: hold-to-jog buttons for each axis (they work before
+    calibration; USB or Bluetooth link only, because the controller has no jog command on
+    its network port), MEASURE for each axis, FLIP buttons for motor and encoder direction,
+    and BATTERY CHECK off for a controller with no battery sense wire. A live line shows
+    the motor count beside the encoder reading.
+  - SETTINGS: every value stored in the controller, with what it is for; change one,
+    reload, FACTORY DEFAULTS, RESTART.
+  - FIRMWARE: the version on the controller, the version included, and the loader.
 - On connecting, the controller's firmware version is compared with the copy in
   `firmware/OpenRotator/OpenRotator.ino`; if the controller is older you are told where
-  that file is so it can be flashed with the Arduino IDE. Nothing is downloaded.
+  that file is. Nothing is downloaded.
 
-All of this has been tested only against the simulated controller, which was written from
-the protocol description, not from the firmware: the firmware file itself has not been
-added to `firmware/OpenRotator/` yet, and no real controller has been connected.
+The firmware (version 1.1.0) is in `firmware/OpenRotator/OpenRotator.ino`. It is for an
+ESP32 DevKit (ESP32-WROOM-32) with two NEMA 17 steppers on TMC2209 STEP/DIR drivers and two
+AS5600 encoders on the output axes; the pin list is at the top of the file,
+`rotator_wiring.svg` is the wiring diagram and `OpenRotator - Connection List.pdf` lists
+every connection. As it stands the source has Bluetooth, WiFi and Ethernet switched OFF
+(three `#define USE_...` lines): the simplified first build is USB only, with no W5500
+module and no battery sense divider. The other links in the table above need those lines
+set back to 1 and the firmware rebuilt.
+
+On a controller with no battery sense wire the battery reading is a floating pin (under a
+volt). Hertzmes shows it as "Battery not measured" and does not warn about it; the
+controller itself must have its battery check off (`batt_min` 0, the BATTERY CHECK button)
+or it reports NOPOWER and refuses to move.
+
+### Setting up a newly built rotator
+
+1. Load the firmware (below), connect over USB, open ROTATOR TOOLS > SET UP.
+2. With no battery sense wire, switch BATTERY CHECK off.
+3. Jog each axis a little. AZ RIGHT must turn the antenna clockwise seen from above and
+   EL UP must raise it. If an axis stops with a STALL fault straight away, that is the
+   controller noticing that motor and encoder disagree: CLEAR FAULT and go on. A step
+   count that moves does not prove the shaft moved: mark the shaft and look.
+4. MEASURE each axis. It turns the axis slowly for four seconds and compares how far the
+   motor was told to go with how far the encoder saw the antenna go. It says whether the
+   steps-per-degree value is right (APPLY SCALE stores the corrected one) and whether motor
+   and encoder agree about direction (the FLIP buttons fix that). Stall detection is set
+   aside during the test and always put back.
+5. Jog to north with the coax untwisted and to level, then SET NORTH and SET LEVEL.
+
+`devtools/rotor_check.py` is the bench tool for the same job from a terminal: read-only
+unless `--allow-motion` is given, with `--watch` for turning an axis by hand and `--cycle`
+/ `--await` for checking that the controller survives reconnects and power cycles.
+
+### Firmware loader
+
+Hertzmes carries a ready-built OpenRotator image in `firmware/prebuilt/`, so building a
+rotator needs no Arduino tools. FIRMWARE LOADER (SETUP > ROTATOR when Open Rotator is
+chosen, or ROTATOR TOOLS > FIRMWARE) writes it to an ESP32 DevKit over its USB cable.
+Nothing is downloaded. It keeps the controller's stored settings unless ERASE CONTROLLER
+SETTINGS is chosen, refuses any chip that is not a plain ESP32 before writing anything,
+and checks afterwards that the controller answers with the new version. Boards that do
+not enter loading mode by themselves are handled: the loader asks you to hold the BOOT
+button. The flashing itself is done by the `esptool` package (GPL, installed with the
+other requirements). The included image is the USB-only build described above.
+
+The image in `firmware/prebuilt/` must be rebuilt whenever `OpenRotator.ino` changes; a
+test fails if the two no longer match. Build with the esp32 core 3.x (3.3.13 was used),
+not 4.x: the sketch's step timer uses the 3.x timer calls.
+
+    arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app --output-dir firmware/build firmware/OpenRotator
+    python devtools/flash_openrotator.py COM9 firmware/build/OpenRotator.ino.merged.bin
+
+Then copy `OpenRotator.ino.merged.bin` (without its blank tail) into `firmware/prebuilt/`
+and update `manifest.json` (version, sha256 of the image, sha256 of the source, links).
+
+### What has and has not been tried on real hardware
+
+The simulated controller follows the firmware source line by line, and a test checks that
+the two still agree. On the real controller (an ESP32 DevKit on a CH340 USB adapter):
+position, version, status, settings and unknown-command replies match the simulator; the
+USB link survives repeated reconnects with the USB-only build (the build with all three
+radio links on went silent on the wired board); the firmware's step generator and enable
+logic run. Not yet achieved or tried: a motor actually turning under control, calibration,
+MEASURE, the firmware loader writing to a real board from inside Hertzmes, and the
+Bluetooth, WiFi and Ethernet links. Known open fault on the bench build: with the drivers
+energised the azimuth encoder stops reading.
 
 ## Encryption and the rules
 
