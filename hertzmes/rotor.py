@@ -259,6 +259,21 @@ class RotorManager(QObject):
             self.params = rotor.params()
             self.paramsChanged.emit(dict(self.params))
             return
+        if name == "apply":                      # several settings at once (limit presets)
+            try:
+                problems = rotor.apply(dict(arg))
+            except RigError as e:
+                self.toolDone.emit(name, False, str(e))
+                raise
+            self.params = rotor.params()
+            self.paramsChanged.emit(dict(self.params))
+            if problems and openrotator.version_older(self.version, openrotator.SMALL_TRAVEL_FROM):
+                problems.append("This controller's firmware is older than "
+                                f"{openrotator.SMALL_TRAVEL_FROM}, which is needed for small travel limits and "
+                                "for ignoring the encoders: load the included firmware (FIRMWARE tab).")
+            self.toolDone.emit(name, not problems, "settings stored" if not problems else "; ".join(problems))
+            self._read_status()
+            return
         if name == "measure":
             try:
                 result = openrotator.measure_axis(rotor, arg, on_status=self._measure_status)

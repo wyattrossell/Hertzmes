@@ -30,6 +30,16 @@ class RotatorTools(QDialog):
                "Make sure it has room to turn that far, the cables are free, and nobody is near the "
                "antenna. Stall detection is set aside for the test and put back afterwards. STOP on "
                "this screen, or switching the motor power off, ends it at once.")
+    NO_ENCODERS = ("The controller will IGNORE its encoders: no encoder or stall faults, and nothing checks "
+                   "that the antenna went where the motors were told. This is for bench work with no magnets "
+                   "fitted.\n\n"
+                   "Calibration is cleared now and after every power-up: jog to north and level, then SET NORTH "
+                   "and SET LEVEL, each time. Keep the travel limits small (BENCH LIMITS) and stay by the "
+                   "power switch.")
+    BENCH = ("Sets a small, slow envelope for seeing a half-built rotator turn:\n\n"
+             "azimuth -20° to +20°, elevation 0° to 20°, top speed 6° a second, jog 3° a second.\n\n"
+             "The limits take hold once SET NORTH and SET LEVEL have been done; before that a jog goes no "
+             "further than the width of the travel (40° and 20°). NORMAL LIMITS puts the full travel back.")
     DEFAULTS = ("Every setting stored in the controller goes back to its factory value: calibration, motor and "
                 "encoder directions, steps per degree, travel limits and the WiFi settings. The controller "
                 "then restarts.\n\n"
@@ -156,20 +166,28 @@ class RotatorTools(QDialog):
             b = button(text, on_click=lambda _=False, n=name: self._flip(n))
             self.flip_btns[name] = b
             flips.addWidget(b, 1)
+        bench = QHBoxLayout()
+        bench.setSpacing(6)
+        self.enc_btn = button("", on_click=self._encoders)
+        self.bench_limits = button("BENCH LIMITS", on_click=self._bench_limits)
+        self.normal_limits = button("NORMAL LIMITS", on_click=lambda: self._run("apply", openrotator.NORMAL_LIMITS))
+        for b in (self.enc_btn, self.bench_limits, self.normal_limits):
+            bench.addWidget(b, 1)
         hint = label("", "note")
         hint.setWordWrap(True)
-        hint.setText("Hold a jog button to turn slowly; let go to stop. Jogging works before calibration: "
-                     "it is how the antenna is brought to north and level. RIGHT must turn the antenna "
-                     "clockwise seen from above, UP must raise it."
+        hint.setText("Hold a jog button to turn slowly; let go to stop. It works before calibration. RIGHT "
+                     "must turn the antenna clockwise seen from above, UP must raise it."
                      if self.rotor.can_jog else
                      "Jogging and measuring need the USB or Bluetooth link: the controller has no jog "
                      "command on its network port.")
         lay.addLayout(jog)
         lay.addLayout(measure)
         lay.addLayout(flips)
+        lay.addLayout(bench)
         lay.addWidget(hint)
         lay.addStretch(1)
-        self.setup_tools = [self.measure_az, self.measure_el, self.bench, *self.flip_btns.values()]
+        self.setup_tools = [self.measure_az, self.measure_el, self.bench, *self.flip_btns.values(),
+                            self.enc_btn, self.bench_limits, self.normal_limits]
         self.jog_only = [*self.jog_btns.values(), self.measure_az, self.measure_el]
         return w
 
@@ -269,6 +287,8 @@ class RotatorTools(QDialog):
             self._measuring = False
             self._enable()
         self.result.setText(f"Controller: {reply}")
+        if ok and name == "set_param" and "enc_check=" in reply:
+            self.result.setText(f"Controller: {reply}. Calibration was cleared: do SET NORTH and SET LEVEL.")
         if ok and name == "set_param" and reply.split("=")[0].endswith(("_edir",)):
             self.result.setText(f"Controller: {reply}. An encoder now reads the other way: do SET NORTH "
                                 "(azimuth) or SET LEVEL (elevation) again.")
@@ -311,6 +331,21 @@ class RotatorTools(QDialog):
             return
         self._run("set_param", (name, -1.0 if self.params[name] >= 0 else 1.0))
 
+    def _encoders(self) -> None:
+        if "enc_check" not in self.params:
+            self.result.setText("This controller's firmware has no encoder switch (it came with 1.1.1). "
+                                "Load the included firmware from the FIRMWARE tab.")
+            return
+        if self.params["enc_check"]:
+            if confirm(self, self.NO_ENCODERS, "IGNORE ENCODERS", title="IGNORE THE ENCODERS?", width=560):
+                self._run("set_param", ("enc_check", 0.0))
+        else:
+            self._run("set_param", ("enc_check", 1.0))
+
+    def _bench_limits(self) -> None:
+        if confirm(self, self.BENCH, "SET BENCH LIMITS", danger=False, title="BENCH LIMITS?", width=560):
+            self._run("apply", openrotator.BENCH_LIMITS)
+
     def _bench(self) -> None:
         if "batt_min" not in self.params:
             return
@@ -341,6 +376,14 @@ class RotatorTools(QDialog):
             self.bench.setText("BATTERY CHECK: OFF" if p["batt_min"] <= 0 else f"BATTERY CHECK: {p['batt_min']:g} V")
         else:
             self.bench.setText("BATTERY CHECK")
+        ignored = "enc_check" in p and not p["enc_check"]
+        self.enc_btn.setText("ENCODERS: IGNORED" if ignored else "ENCODERS: USED")
+        kind = "danger" if ignored else ""
+        if self.enc_btn.property("kind") != kind:
+            self.enc_btn.setProperty("kind", kind)
+            restyle(self.enc_btn)
+        small = "az_min" in p and p["az_max"] - p["az_min"] < 360
+        self.bench_limits.setText("BENCH LIMITS (ON)" if small else "BENCH LIMITS")
         if p.get("stall_deg", 0) >= openrotator.STALL_OFF_ABOVE:
             self.result.setText(f"WARNING: stall detection is effectively off (stall_deg = {p['stall_deg']:g}). "
                                 "Set stall_deg back to 4 on the SETTINGS tab.")

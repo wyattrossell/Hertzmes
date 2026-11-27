@@ -77,7 +77,7 @@ def test_usb_and_bluetooth_wait_then_flush_before_the_first_command(monkeypatch)
         # the controller answered the first command with "?>" (junk in its own input); asked again
         assert r.t.writes[:2] == [b"C2\r", b"C2\r"] and c.commands == ["C2"]
         assert r.position() == (123.0, 45.0)
-        assert r.version() == "OpenRotator 1.1.0"
+        assert r.version() == "OpenRotator 1.1.1"
 
 
 def test_boot_junk_would_break_a_port_opened_without_the_flush():
@@ -275,7 +275,7 @@ def test_simulator_uses_the_firmware_s_own_words():
     path = orot.firmware_path()
     assert path.is_file(), "firmware/OpenRotator/OpenRotator.ino is missing"
     ino = path.read_text(encoding="utf-8")
-    assert orot.bundled_version() == sim.DEFAULT_VERSION == "1.1.0"
+    assert orot.bundled_version() == sim.DEFAULT_VERSION == "1.1.1"
     for text in ('"AZ=%03d EL=%03d\\r\\n"', '"?>\\r\\n"', '"%.2f\\n%.2f\\n"', '"RPRT 0\\n"', '"RPRT -1\\n"',
                  '"RPRT -9\\n"', "ERR axis moving or encoder not answering", "ERR bad value",
                  "ERR unknown - try $HELP", "ERR usage: $MOTORS ON|OFF", "STATE=%s FAULT=%s CAL=%d AZ=%.1f AZU=%.1f",
@@ -356,7 +356,7 @@ def test_bundled_version_is_read_from_the_firmware_file(tmp_path):
 class Session:
     """A RotorManager wired to a pretend controller, with everything it reports collected."""
 
-    def __init__(self, monkeypatch, controller, bundled="1.1.0"):
+    def __init__(self, monkeypatch, controller, bundled="1.1.1"):
         self.c = controller
         monkeypatch.setattr(rotor_mod, "build_rotor",
                             lambda cfg: orot.OpenRotatorSerial(lambda: SimSerial(controller), settle=0.0))
@@ -392,7 +392,7 @@ def _direct():
 def session(monkeypatch):
     made = []
 
-    def make(controller=None, bundled="1.1.0"):
+    def make(controller=None, bundled="1.1.1"):
         s = Session(monkeypatch, controller or SimController(), bundled)
         made.append(s)
         return s
@@ -405,7 +405,7 @@ def session(monkeypatch):
 def test_manager_reports_version_status_and_low_battery(session):
     s = session()
     m = s.m
-    assert m.extended and m.wants_every_target and m.version == "OpenRotator 1.1.0" and m.firmware_note == ""
+    assert m.extended and m.wants_every_target and m.version == "OpenRotator 1.1.1" and m.firmware_note == ""
     assert s.stats[0]["STATE"] == "IDLE" and not s.infos and not s.errors
     assert s.c.commands[:3] == ["C2", "$VER", "$STAT"]
     s.c.batt = 10.4
@@ -421,7 +421,7 @@ def test_manager_reports_version_status_and_low_battery(session):
 
 
 @pytest.mark.parametrize("controller,bundled,expect", [("0.9.0", "1.0.0", True), ("1.0.0", "1.0.0", False),
-                                                       ("1.1.0", "1.0.0", False), ("1.9.0", "1.10.0", True),
+                                                       ("1.1.1", "1.0.0", False), ("1.9.0", "1.10.0", True),
                                                        ("1.0.0", None, False)])
 def test_manager_firmware_notice(session, controller, bundled, expect):
     s = session(SimController(version=controller), bundled)

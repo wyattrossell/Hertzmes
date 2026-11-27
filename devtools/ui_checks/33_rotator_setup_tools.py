@@ -176,12 +176,39 @@ def tools_script():
     click(dlg, "BATTERY CHECK")
     until(lambda: dlg.bench.text() == "BATTERY CHECK: 10 V", 3, "battery check on")
 
+    # the bench row: ignore the encoders (no magnets fitted), a small slow envelope, and back again
+    assert dlg.enc_btn.text() == "ENCODERS: USED" and dlg.bench_limits.text() == "BENCH LIMITS"
+    answer(dlg, "CANCEL", ["IGNORE", "magnets", "Calibration is cleared"])
+    click(dlg, "ENCODERS")
+    assert sim.p["enc_check"] == 1
+    answer(dlg, "IGNORE ENCODERS")
+    click(dlg, "ENCODERS")
+    until(lambda: dlg.enc_btn.text() == "ENCODERS: IGNORED", 3, "encoders ignored")
+    assert sim.p["enc_check"] == 0 and sim.cal == 0 and "SET NORTH" in dlg.result.text()
+    answer(dlg, "SET BENCH LIMITS", ["-20", "elevation", "NORMAL LIMITS"])
+    click(dlg, "BENCH LIMITS")
+    until(lambda: dlg.bench_limits.text() == "BENCH LIMITS (ON)", 4, "bench limits on")
+    assert (sim.AZ_MIN, sim.AZ_MAX, sim.EL_MAX, sim.p["jog_v"]) == (-20, 20, 20, 3)
+    assert dlg.result.text() == "Controller: settings stored"
+    fits(dlg, "set up, bench row")
+    dlg.grab().save(os.path.join(out, "tools_bench.png"))
+    QTest.mousePress(right, Qt.LeftButton)                   # uncalibrated jog: stops by itself at the width
+    until(lambda: sim.azu - 0 > 5, 6, "bench jog moving")
+    QTest.mouseRelease(right, Qt.LeftButton)
+    until(lambda: "State IDLE" in dlg.state.text(), 4, "bench jog stopped")
+    assert sim.fault == "NONE"                               # no stall faults with the encoders ignored
+    click(dlg, "NORMAL LIMITS")
+    until(lambda: dlg.bench_limits.text() == "BENCH LIMITS", 4, "normal limits back")
+    assert (sim.AZ_MIN, sim.AZ_MAX, sim.EL_MAX, sim.p["jog_v"]) == (-180, 540, 90, 6)
+    click(dlg, "ENCODERS")                                   # back on needs no confirmation
+    until(lambda: dlg.enc_btn.text() == "ENCODERS: USED", 3, "encoders used again")
+
     # ---- SETTINGS -----------------------------------------------------------------------------------------
     dlg.tabs.setCurrentIndex(2)
     pump(0.2)
     fits(dlg, "settings")
     rows = [dlg.plist.item(i).text() for i in range(dlg.plist.count())]
-    assert len(rows) == 20 and rows[0].startswith("az_spd = 22.") and "steps per degree" in rows[0]
+    assert len(rows) == 21 and rows[0].startswith("az_spd = 22.") and "steps per degree" in rows[0]
     dlg.plist.setCurrentRow(-1)                  # nothing chosen
     click(dlg, "SET")
     assert "Tap a setting first." in dlg.result.text()
@@ -207,7 +234,7 @@ def tools_script():
     pump(0.2)
     fits(dlg, "firmware")
     info = dlg.fw_info.text()
-    assert "running OpenRotator 1.1.0" in info and "ready-built OpenRotator 1.1.0" in info and "OLDER" not in info
+    assert "running OpenRotator 1.1.1" in info and "ready-built OpenRotator 1.1.1" in info and "OLDER" not in info
     assert dlg.loader_btn.isEnabled()
     dlg.grab().save(os.path.join(out, "tools_firmware.png"))
 
@@ -286,7 +313,7 @@ class FakeBoard:
         pass
 
     def running_version(self, port, timeout=15.0):
-        return "OpenRotator 1.1.0"
+        return "OpenRotator 1.1.1"
 
 
 def run_loader(board, script):
@@ -300,7 +327,7 @@ def loader_ok(dlg):
     fits(dlg, "loader")
     assert dlg.port.currentData() == "COM99" and dlg.keep.isChecked()
     assert dlg.keep.text() == "KEEP CONTROLLER SETTINGS" and dlg.load_btn.isEnabled()
-    assert any("Nothing is downloaded" in lb.text() and "1.1.0" in lb.text() for lb in dlg.findChildren(QLabel))
+    assert any("Nothing is downloaded" in lb.text() and "1.1.1" in lb.text() for lb in dlg.findChildren(QLabel))
     dlg.grab().save(os.path.join(out, "loader_idle.png"))
     click(dlg, "LOAD FIRMWARE")
     until(lambda: dlg.status.text().startswith("HOLD THE BOOT BUTTON"), 6, "asked for BOOT")
@@ -312,7 +339,7 @@ def loader_ok(dlg):
     dlg.reject()                                            # nor closing with Esc
     assert dlg.isVisible()
     until(lambda: dlg.status.text().startswith("Done."), 10, "finished")
-    assert dlg.bar.value() == 1000 and "OpenRotator 1.1.0" in dlg.status.text() and dlg.load_btn.isEnabled()
+    assert dlg.bar.value() == 1000 and "OpenRotator 1.1.1" in dlg.status.text() and dlg.load_btn.isEnabled()
     dlg.grab().save(os.path.join(out, "loader_done.png"))
     click(dlg, "CLOSE")
 
@@ -320,7 +347,7 @@ def loader_ok(dlg):
 assert ctx.rotor.connected
 board = FakeBoard(boot_after=6)
 dlg = run_loader(board, loader_ok)
-assert dlg.version == "OpenRotator 1.1.0" and not ctx.rotor.connected       # the link was dropped to free the port
+assert dlg.version == "OpenRotator 1.1.1" and not ctx.rotor.connected       # the link was dropped to free the port
 assert [c for c in board.calls if isinstance(c, tuple) and c[0] == "write"][0][1] == 0x1000
 assert not any(isinstance(c, tuple) and c[0] == "erase" for c in board.calls)
 assert any("Firmware loaded" in t for _, t in notes)

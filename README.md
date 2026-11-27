@@ -599,7 +599,7 @@ changed. What is different for this rotator:
   `firmware/OpenRotator/OpenRotator.ino`; if the controller is older you are told where
   that file is. Nothing is downloaded.
 
-The firmware (version 1.1.0) is in `firmware/OpenRotator/OpenRotator.ino`. It is for an
+The firmware (version 1.1.1) is in `firmware/OpenRotator/OpenRotator.ino`. It is for an
 ESP32 DevKit (ESP32-WROOM-32) with two NEMA 17 steppers on TMC2209 STEP/DIR drivers and two
 AS5600 encoders on the output axes; the pin list is at the top of the file,
 `rotator_wiring.svg` is the wiring diagram and `OpenRotator - Connection List.pdf` lists
@@ -613,20 +613,34 @@ volt). Hertzmes shows it as "Battery not measured" and does not warn about it; t
 controller itself must have its battery check off (`batt_min` 0, the BATTERY CHECK button)
 or it reports NOPOWER and refuses to move.
 
+Firmware 1.1.1 added three things for a rotator that is still being built. Azimuth travel
+(`az_min`, `az_max`) may be less than a full turn, and a target outside the travel goes to
+the nearest end of it. A jog before calibration goes no further than the width of the
+travel. And `enc_check` 0 makes the controller ignore its encoders, for bench work before
+the magnets are fitted: no encoder or stall faults, position is only the step count,
+calibration just declares where the antenna is and has to be done again after every
+power-up or change of settings. It also fixed the encoder check, which latched a fault on
+a single failed read instead of after a second of them.
+
 ### Setting up a newly built rotator
 
 1. Load the firmware (below), connect over USB, open ROTATOR TOOLS > SET UP.
 2. With no battery sense wire, switch BATTERY CHECK off.
-3. Jog each axis a little. AZ RIGHT must turn the antenna clockwise seen from above and
+3. While the mechanics are unfinished: BENCH LIMITS sets azimuth to 20 degrees either way,
+   elevation to 0-20 degrees, and slow speeds. If the encoder magnets are not fitted yet,
+   ENCODERS: USED / IGNORED switches the encoders off (the controller otherwise refuses to
+   move with an encoder fault). Then SET NORTH and SET LEVEL declare where the antenna is.
+   NORMAL LIMITS and switching the encoders back on undo both. MEASURE needs the encoders.
+4. Jog each axis a little. AZ RIGHT must turn the antenna clockwise seen from above and
    EL UP must raise it. If an axis stops with a STALL fault straight away, that is the
    controller noticing that motor and encoder disagree: CLEAR FAULT and go on. A step
    count that moves does not prove the shaft moved: mark the shaft and look.
-4. MEASURE each axis. It turns the axis slowly for four seconds and compares how far the
+5. MEASURE each axis. It turns the axis slowly for four seconds and compares how far the
    motor was told to go with how far the encoder saw the antenna go. It says whether the
    steps-per-degree value is right (APPLY SCALE stores the corrected one) and whether motor
    and encoder agree about direction (the FLIP buttons fix that). Stall detection is set
    aside during the test and always put back.
-5. Jog to north with the coax untwisted and to level, then SET NORTH and SET LEVEL.
+6. Jog to north with the coax untwisted and to level, then SET NORTH and SET LEVEL.
 
 `devtools/rotor_check.py` is the bench tool for the same job from a terminal: read-only
 unless `--allow-motion` is given, with `--watch` for turning an axis by hand and `--cycle`

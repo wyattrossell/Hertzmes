@@ -48,7 +48,7 @@ def test_settings_can_be_read_and_changed_on_both_links():
         tcp.open()
         for r in (serial_rotor(c), tcp):
             p = r.params()
-            assert list(p) == list(orot.PARAM_HELP) and len(p) == 20          # every setting, in the firmware's order
+            assert list(p) == list(orot.PARAM_HELP) and len(p) == 21          # every setting, in the firmware's order
             assert (p["az_spd"], p["el_spd"], p["az_vmax"], p["az_min"], p["az_max"]) == (26.6667, 22.2222, 30, -180, 540)
             assert r.set_param("jog_v", 3) == "OK jog_v=3" and r.params()["jog_v"] == 3
             assert r.set_param("az_mdir", -7) == "OK az_mdir=-1"              # the controller tidies it
@@ -293,7 +293,7 @@ def test_manager_measures_an_axis(session):
 # ---- the firmware loader ----------------------------------------------------------------------------------
 def test_ready_built_image_matches_the_source_in_this_folder():
     image = fwloader.load_image()
-    assert image.version == orot.bundled_version() == "1.1.0" and image.chip == "ESP32"
+    assert image.version == orot.bundled_version() == "1.1.1" and image.chip == "ESP32"
     source = orot.firmware_path().read_bytes()
     assert image.source_sha256 == hashlib.sha256(source).hexdigest(), \
         "firmware/OpenRotator/OpenRotator.ino has changed since firmware/prebuilt was built: rebuild it"
@@ -302,7 +302,7 @@ def test_ready_built_image_matches_the_source_in_this_folder():
     boot, rest = regions[0][1], regions[1][1]
     assert boot[0] == 0xE9 and rest[0x2000] == 0xE9              # bootloader, and the program at 0x10000
     assert 0x1000 + len(boot) <= fwloader.NVS[0]                 # nothing is written over the settings area
-    assert b"OpenRotator" in rest and b"1.1.0" in rest and len(rest) > 400_000
+    assert b"OpenRotator" in rest and b"1.1.1" in rest and len(rest) > 400_000
     assert "USB only" in image.links                             # the source has the radio links switched off
     flags = dict(line.split()[1:3] for line in source.decode("utf-8").splitlines() if line.startswith("#define USE_"))
     assert flags == {"USE_BLUETOOTH": "0", "USE_WIFI": "0", "USE_ETHERNET": "0"}
@@ -313,7 +313,7 @@ def test_damaged_or_missing_image_is_refused(tmp_path):
         fwloader.load_image(tmp_path)
     good = fwloader.load_image()
     (tmp_path / "fw.bin").write_bytes(good.data[:-1] + b"\x00")
-    manifest = {"version": "1.1.0", "chip": "ESP32", "file": "fw.bin", "sha256": hashlib.sha256(good.data).hexdigest()}
+    manifest = {"version": "1.1.1", "chip": "ESP32", "file": "fw.bin", "sha256": hashlib.sha256(good.data).hexdigest()}
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(fwloader.LoaderError, match="does not match its manifest"):
         fwloader.load_image(tmp_path)
@@ -374,7 +374,7 @@ class FakeBoard:
         self.calls.append("close")
 
     def running_version(self, port, timeout=15.0):
-        return "OpenRotator 1.1.0" if self.answers else ""
+        return "OpenRotator 1.1.1" if self.answers else ""
 
 
 class Collect(fwloader.Reporter):
@@ -400,14 +400,14 @@ def load(board, **kw):
 def test_loader_updates_a_board_and_keeps_its_settings():
     board = FakeBoard(auto=True)
     version, rep = load(board)
-    assert version == "OpenRotator 1.1.0"
+    assert version == "OpenRotator 1.1.1"
     image = fwloader.load_image()
     assert board.calls == ["connect", "prepare", ("write", 0x1000, len(image.regions()[0][1])),
                            ("write", 0xE000, len(image.regions()[1][1])), "reset", "close"]
     assert not any(c[0] == "erase" for c in board.calls if isinstance(c, tuple))     # settings untouched
     assert all(not (addr < 0xE000 and addr + len(blob) > 0x9000) for addr, blob in board.flash.items())
     assert board.flash[0xE000][0x2000:] == image.data[0x10000:]                  # the program, byte for byte
-    assert rep.boot == [False] and rep.steps[-1] == "Done. The controller is running OpenRotator 1.1.0."
+    assert rep.boot == [False] and rep.steps[-1] == "Done. The controller is running OpenRotator 1.1.1."
     assert rep.fractions[0] == 0.0 and rep.fractions[-1] == 1.0
     assert rep.fractions == sorted(rep.fractions) and 0.0 < rep.fractions[1] < 0.1       # small part first, scaled
 
@@ -421,7 +421,7 @@ def test_loader_erases_settings_only_when_asked():
 def test_loader_asks_for_the_boot_button_when_the_board_needs_it():
     board = FakeBoard(auto=False, boot_after=5)                  # held after a few seconds
     version, rep = load(board)
-    assert version == "OpenRotator 1.1.0" and board.resets == 6
+    assert version == "OpenRotator 1.1.1" and board.resets == 6
     assert rep.boot == [True, False]
     assert any(s.startswith("HOLD THE BOOT BUTTON") for s in rep.steps)
     assert "You can let go of BOOT." in " ".join(rep.steps)

@@ -14,6 +14,23 @@
   Build: Arduino IDE 2.x, "esp32 by Espressif" core 3.x, board "ESP32 Dev
   Module", Partition Scheme "Huge APP (3MB No OTA/1MB SPIFFS)".
   No third-party libraries.
+
+  1.1.1 (2026-11-27)
+   - Azimuth travel (az_min / az_max) may now be less than a full turn, for
+     bench work and half-built mechanics. A target outside the travel goes to
+     the nearest end instead of being driven to regardless.
+   - A jog before calibration is limited to the width of the travel
+     (it was a fixed 720 degrees on both axes).
+   - New setting enc_check (default 1). Set to 0 for bench work with no
+     encoders or no magnets fitted: the encoders are ignored, so there are no
+     encoder or stall faults and no corrections from them. Position is then
+     only the step count, calibration just declares where the antenna is, and
+     it must be done again after every power-up. Changing the setting clears
+     the calibration.
+   - Encoder fault timing: one failed read no longer latches the fault at
+     once (an unsigned subtraction went negative); it now takes a second of
+     continuous failure, as intended. A missing magnet still counts as a
+     failure for as long as it is missing.
 */
 #include <Arduino.h>
 #include <Wire.h>
@@ -24,7 +41,7 @@
 #include <BluetoothSerial.h>
 
 #define FW_NAME    "OpenRotator"
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.1.1"
 
 // ---------------------------------------------------------------- features
 // 2026-11-26: all three off for first light on the simplified build. Bringing up
@@ -86,6 +103,7 @@ enum {
   P_TIMEOUT_S,             // stop if no command arrives for this long
   P_BATT_MIN,              // volts; below this motion is inhibited (0 = no check)
   P_CAL,                   // bit0 azimuth calibrated, bit1 elevation calibrated
+  P_ENC_CHECK,             // 1 = use the encoders (normal); 0 = ignore them (bench, open loop)
   P_COUNT
 };
 struct Param { const char *name; float def; float val; };
@@ -105,6 +123,7 @@ static Param P[P_COUNT] = {
   {"timeout_s", 5, 0},
   {"batt_min", 10.0f, 0},
   {"cal", 0, 0},
+  {"enc_check", 1, 0},
 };
 
 // ------------------------------------------------------------------- state
@@ -165,6 +184,7 @@ static float tgtDeg(int i)    { return (float)ax[i].tgt / spd(i); }
 static bool  axisMoving(int i){ return ax[i].rate != 0 || ax[i].tgt != ax[i].pos; }
 static bool  anyMoving()      { return axisMoving(AZ) || axisMoving(EL); }
 static bool  calibrated()     { return ((int)P[P_CAL].val & 3) == 3; }
+static bool  encChecked()     { return P[P_ENC_CHECK].val != 0; }
 
 static void saveParam(int i) { prefs.putFloat(P[i].name, P[i].val); }
 static void loadParams() {
@@ -174,8 +194,10 @@ static void loadParams() {
     if (P[P_AZ_MDIR + i].val >= 0) P[P_AZ_MDIR + i].val = 1; else P[P_AZ_MDIR + i].val = -1;
     if (P[P_AZ_EDIR + i].val >= 0) P[P_AZ_EDIR + i].val = 1; else P[P_AZ_EDIR + i].val = -1;
   }
-  if (P[P_AZ_MAX].val - P[P_AZ_MIN].val < 360.0f) { P[P_AZ_MIN].val = -180; P[P_AZ_MAX].val = 540; }
+  if (!(P[P_AZ_MAX].val > P[P_AZ_MIN].val)) { P[P_AZ_MIN].val = -180; P[P_AZ_MAX].val = 540; }
+  if (!(P[P_EL_MAX].val > P[P_EL_MIN].val)) { P[P_EL_MIN].val = 0; P[P_EL_MAX].val = 90; }
   if (P[P_ACCEL].val < 1.0f) P[P_ACCEL].val = P[P_ACCEL].def;
+  P[P_ENC_CHECK].val = P[P_ENC_CHECK].val != 0 ? 1 : 0;
 }
 
 // ---------------------------------------------------- step pulse generator
@@ -278,10 +300,12 @@ static bool encRead(int i) {
   uint16_t st = 0;
   bool ok = encRawDeg(i, raw);
   static uint8_t statusDiv[2] = {0, 0};
+  static bool magnetOk[2] = {true, true};
   if (ok && ++statusDiv[i] >= 25) {          // twice a second: is the magnet there?
     statusDiv[i] = 0;
-    ok = as5600Read(*encBus[i], 0x0B, 1, st) && (st & 0x20);
+    magnetOk[i] = as5600Read(*encBus[i], 0x0B, 1, st) && (st & 0x20);
   }
+  ok = ok && magnetOk[i];                    // no magnet: the angle is noise until it is back
   if (!ok) {
     if (a.encOk) { a.encOk = false; a.encBadMs = millis(); }
     return false;
@@ -299,10 +323,12 @@ static float encError(int i) {
 }
 
 static void encoderTask(uint32_t now) {
+  if (!encChecked()) { ax[AZ].errMs = 0; ax[EL].errMs = 0; return; }   // bench: encoders ignored
   for (int i = 0; i < 2; i++) {
     Axis &a = ax[i];
     if (!encRead(i)) {
-      if (now - a.encBadMs > 1000) raiseFault(i == AZ ? F_ENC_AZ : F_ENC_EL);
+      // encBadMs is taken after `now`, so the difference can be -1: compare signed.
+      if ((int32_t)(now - a.encBadMs) > 1000) raiseFault(i == AZ ? F_ENC_AZ : F_ENC_EL);
       continue;
     }
     float e = encError(i);
@@ -340,6 +366,7 @@ static void checkpointTask() {
 }
 
 static void syncFromEncoders() {
+  if (!encChecked()) return;                 // bench: the step count is all there is
   for (int i = 0; i < 2; i++) {
     bool ok = false;
     for (int tries = 0; tries < 20 && !ok; tries++) { ok = encRead(i); if (!ok) delay(20); }
@@ -387,11 +414,22 @@ static float planAz(float azCmd, float elCmd, uint32_t now) {
                (fabsf(wrap180(base - ref)) > REPLAN_JUMP_DEG && elCmd < REPLAN_JUMP_EL);
   float want = fresh ? 0.5f * (lo + hi) : ref;
   float best = base, bestErr = 1e9f;
+  bool found = false;
   for (int k = -2; k <= 2; k++) {
     float c = base + 360.0f * k;
     if (c < lo || c > hi) continue;
     float e = fabsf(c - want);
-    if (e < bestErr) { bestErr = e; best = c; }
+    if (e < bestErr) { bestErr = e; best = c; found = true; }
+  }
+  if (!found) {
+    // The bearing is outside the travel on every turn (the travel is less than a
+    // full circle): go to whichever end of the travel is nearest to it.
+    for (int k = -2; k <= 2; k++) {
+      float c = base + 360.0f * k;
+      float cl = c < lo ? lo : (c > hi ? hi : c);
+      float e = fabsf(c - cl);
+      if (e < bestErr) { bestErr = e; best = cl; }
+    }
   }
   return best;
 }
@@ -431,7 +469,9 @@ static int jog(int i, int dir) {
                           : (dir > 0 ? P[P_EL_MAX].val : P[P_EL_MIN].val);
     a.tgt = (int32_t)lroundf(lim * spd(i));
   } else {
-    a.tgt = a.pos + dir * (int32_t)lroundf(720.0f * spd(i));
+    // Not calibrated, so the limits cannot be placed: go no further than their width.
+    float width = (i == AZ) ? P[P_AZ_MAX].val - P[P_AZ_MIN].val : P[P_EL_MAX].val - P[P_EL_MIN].val;
+    a.tgt = a.pos + dir * (int32_t)lroundf(width * spd(i));
   }
   timedOut = false;
   return GO_OK;
@@ -504,17 +544,20 @@ static void printStat(Channel &ch) {
 // "This is where the antenna is pointing now": store the encoder zero.
 static bool calibrateAxis(int i, float here) {
   if (axisMoving(i)) return false;
-  float raw;
-  if (!encRawDeg(i, raw)) return false;
+  float raw = 0;
+  bool enc = encChecked();
+  if (enc && !encRawDeg(i, raw)) return false;
   if (i == AZ) here = wrap360(here);
-  P[P_AZ_ZERO + i].val = wrap360(raw - here);
-  saveParam(P_AZ_ZERO + i);
+  if (enc) {                                 // bench (no encoders): only the step count is set
+    P[P_AZ_ZERO + i].val = wrap360(raw - here);
+    saveParam(P_AZ_ZERO + i);
+  }
   P[P_CAL].val = (float)((int)P[P_CAL].val | (1 << i));
   saveParam(P_CAL);
   ax[i].pos = (int32_t)lroundf(here * spd(i));
   ax[i].tgt = ax[i].pos;
   ax[i].errMs = 0;
-  encRead(i);
+  if (enc) encRead(i);
   if (i == AZ) { azCheckpoint = here; prefs.putFloat("az_chk", here); }
   return true;
 }
@@ -551,7 +594,12 @@ static void handleExt(Channel &ch, char *line) {
         if (anyMoving()) { out(ch, "ERR stop first\r\n"); return; }
         P[i].val = strtof(val, nullptr);
         saveParam(i);
+        if (i == P_ENC_CHECK) {            // with or without encoders: the old calibration means nothing now
+          P[P_CAL].val = 0;
+          saveParam(P_CAL);
+        }
         loadParams();                      // re-apply the sanity checks
+        if (!encChecked()) P[P_CAL].val = 0;
         // A changed scale or direction makes the step count meaningless.
         hardStop(AZ); hardStop(EL);
         ax[AZ].dirOut = 0; ax[EL].dirOut = 0;
@@ -780,6 +828,7 @@ void setup() {
 
   prefs.begin("rotator", false);
   loadParams();
+  if (!encChecked()) P[P_CAL].val = 0;       // bench: nothing remembers where the antenna is
   azCheckpoint = prefs.getFloat("az_chk", 0.0f);
   cfgWifi = prefs.getUChar("wifi", 1);
   cfgBt   = prefs.getUChar("bt", 1);

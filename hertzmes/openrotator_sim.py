@@ -21,7 +21,7 @@ from .rig.transport import Transport
 
 STATES = ("IDLE", "MOVING", "TIMEOUT", "NOPOWER", "MOTORSOFF", "FAULT")
 FAULTS = ("NONE", "STALL_AZ", "STALL_EL", "ENC_AZ", "ENC_EL")
-DEFAULT_VERSION = "1.1.0"
+DEFAULT_VERSION = "1.1.1"
 BOOT_JUNK = (b"ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\n"
              b"\xff\x00\xfeload:0x3fff0030,len:1184\r\nentry 0x400805e4\r\n")
 
@@ -50,7 +50,10 @@ class SimController:
         self.commands: list[str] = []
         # settings that only matter to the commissioning tools (the rest are the attributes above)
         self.p = {"az_spd": 26.6667, "el_spd": 22.2222, "az_mdir": 1.0, "el_mdir": 1.0, "az_edir": 1.0,
-                  "el_edir": 1.0, "az_zero": 0.0, "el_zero": 0.0, "accel": 60.0, "jog_v": 6.0, "stall_deg": 4.0}
+                  "el_edir": 1.0, "az_zero": 0.0, "el_zero": 0.0, "accel": 60.0, "jog_v": 6.0, "stall_deg": 4.0,
+                  "enc_check": 1.0}
+        self.magnets = True              # False: encoders fitted but no magnets, so they read noise
+        self.old_rules = False           # True: behave like firmware 1.1.0 (no small travel, no enc_check)
         # how this particular rotator was really built: the values the settings SHOULD have
         self.mech = {"az_spd": 26.6667, "el_spd": 22.2222, "az_mdir": 1.0, "el_mdir": 1.0,
                      "az_edir": 1.0, "el_edir": 1.0}
@@ -101,6 +104,14 @@ class SimController:
 
     def _check_encoder(self, axis: str, h: float, moving: bool) -> None:
         """encoderTask in the firmware: a stall while moving, a quiet correction while stopped."""
+        if not self.p["enc_check"]:              # bench: the encoders are ignored
+            self._bad_since[axis] = None
+            return
+        if not self.magnets:                     # a second of failed reads latches the fault
+            if self.fault == "NONE":
+                self.fault = "ENC_AZ"
+                self._stop()
+            return
         err = self.enc_off[axis]
         limit = self.p["stall_deg"] if moving else 1.5
         if abs(err) <= limit:
@@ -116,6 +127,8 @@ class SimController:
             self._believe_encoder(axis)
 
     def _believe_encoder(self, axis: str) -> None:
+        if not self.p["enc_check"]:              # bench: the step count is all there is
+            return
         if axis == "az":
             self.azu += self.enc_off["az"]
             self.tazu = self.azu
@@ -167,8 +180,16 @@ class SimController:
         fresh = (self._clock() - self._last_target > self.REPLAN_IDLE_S
                  or (jump > self.REPLAN_JUMP_DEG and el < self.REPLAN_JUMP_EL))
         want = 0.5 * (self.AZ_MIN + self.AZ_MAX) if fresh else ref
-        options = [base + 360.0 * k for k in range(-2, 3) if self.AZ_MIN <= base + 360.0 * k <= self.AZ_MAX]
-        return min(options, key=lambda c: abs(c - want)) if options else base
+        turns = [base + 360.0 * k for k in range(-2, 3)]
+        options = [c for c in turns if self.AZ_MIN <= c <= self.AZ_MAX]
+        if options:
+            return min(options, key=lambda c: abs(c - want))
+        if self.old_rules:
+            return base
+        # outside the travel on every turn (less than a full circle of travel): the nearest end
+        clamped = [(abs(c - max(self.AZ_MIN, min(self.AZ_MAX, c))), max(self.AZ_MIN, min(self.AZ_MAX, c)))
+                   for c in turns]
+        return min(clamped)[1]
 
     def _go(self, az: float | None, el: float | None) -> str:
         """goTo in the firmware: "ok", "bad" (value out of range) or "refused"."""
@@ -198,10 +219,15 @@ class SimController:
             return "refused"
         self._vmax[axis] = self.p["jog_v"]
         calibrated = self.cal & (1 if axis == "az" else 2)
+        # not calibrated: the limits cannot be placed, so go no further than their width
+        az_far = 720.0 if self.old_rules else self.AZ_MAX - self.AZ_MIN
+        el_far = 720.0 if self.old_rules else self.EL_MAX - self.EL_MIN
         if axis == "az":
-            self.tazu = (self.AZ_MAX if direction > 0 else self.AZ_MIN) if calibrated else self.azu + direction * 720.0
+            self.tazu = ((self.AZ_MAX if direction > 0 else self.AZ_MIN) if calibrated
+                         else self.azu + direction * az_far)
         else:
-            self.tel = (self.EL_MAX if direction > 0 else self.EL_MIN) if calibrated else self.el + direction * 720.0
+            self.tel = ((self.EL_MAX if direction > 0 else self.EL_MIN) if calibrated
+                        else self.el + direction * el_far)
         self.timed_out = False
         return "ok"
 
@@ -210,11 +236,14 @@ class SimController:
              "el_min": "EL_MIN", "el_max": "EL_MAX", "timeout_s": "WATCHDOG_S", "batt_min": "BATT_MIN", "cal": "cal"}
     _ORDER = ("az_spd", "el_spd", "az_mdir", "el_mdir", "az_edir", "el_edir", "az_zero", "el_zero", "az_vmax",
               "el_vmax", "az_min", "az_max", "el_min", "el_max", "accel", "jog_v", "stall_deg", "timeout_s",
-              "batt_min", "cal")
+              "batt_min", "cal", "enc_check")
     _DEFAULT = {"az_spd": 26.6667, "el_spd": 22.2222, "az_mdir": 1.0, "el_mdir": 1.0, "az_edir": 1.0, "el_edir": 1.0,
                 "az_zero": 0.0, "el_zero": 0.0, "az_vmax": 30.0, "el_vmax": 15.0, "az_min": -180.0, "az_max": 540.0,
                 "el_min": 0.0, "el_max": 90.0, "accel": 60.0, "jog_v": 6.0, "stall_deg": 4.0, "timeout_s": 5.0,
-                "batt_min": 10.0, "cal": 0.0}
+                "batt_min": 10.0, "cal": 0.0, "enc_check": 1.0}
+
+    def names(self) -> tuple:
+        return tuple(n for n in self._ORDER if not (self.old_rules and n == "enc_check"))
 
     def get_param(self, name: str) -> float:
         return float(getattr(self, self._ATTR[name])) if name in self._ATTR else self.p[name]
@@ -229,10 +258,15 @@ class SimController:
                 self.p[axis + "_spd"] = self._DEFAULT[axis + "_spd"]
             for kind in ("_mdir", "_edir"):
                 self.p[axis + kind] = 1.0 if self.p[axis + kind] >= 0 else -1.0
-        if self.AZ_MAX - self.AZ_MIN < 360.0:
+        if (self.AZ_MAX - self.AZ_MIN < 360.0) if self.old_rules else not self.AZ_MAX > self.AZ_MIN:
             self.AZ_MIN, self.AZ_MAX = -180.0, 540.0
+        if not self.old_rules and not self.EL_MAX > self.EL_MIN:
+            self.EL_MIN, self.EL_MAX = 0.0, 90.0
         if self.p["accel"] < 1.0:
             self.p["accel"] = self._DEFAULT["accel"]
+        self.p["enc_check"] = 1.0 if self.p["enc_check"] else 0.0
+        if name == "enc_check" or not self.p["enc_check"]:
+            self.cal = 0                         # with or without encoders, the old calibration means nothing
         # a changed scale or direction makes the step count meaningless: start again from the encoders
         self._stop()
         for axis in ("az", "el"):
@@ -256,10 +290,10 @@ class SimController:
                 self._believe_encoder(axis)
             return "OK"
         if cmd == "$GET":
-            return "\r\n".join(f"{name}={self.get_param(name):g}" for name in self._ORDER)
+            return "\r\n".join(f"{name}={self.get_param(name):g}" for name in self.names())
         if cmd == "$SET" and arg:
             name, _, value = arg.partition(" ")
-            if value.strip() and name in self._ORDER:
+            if value.strip() and name in self.names():
                 if self._moving():
                     return "ERR stop first"
                 try:

@@ -56,7 +56,7 @@ because it began life as a clone of FieldDeck:
 1. Install Python 3.11 or newer (3.12 was used) and tick "Add to PATH".
 2. Delete the `.venv` folder if it came across on the USB stick: a virtual environment is
    tied to the computer it was made on. `run.bat` makes a fresh one on first start.
-3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (927 passed on
+3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (935 passed on
    2026-11-27 on the combined tree, about three and a half minutes).
 4. The operator's own data is NOT in this folder. It is in `%APPDATA%\Hertzmes`
    (`settings.json`, `presets.json`, `log.db`, `keystore.json`, `secrets.json`,
@@ -1164,6 +1164,35 @@ second on a free shaft, not for anything sustained.
   only the BT line), `batt_min=0`, `cal=0`, `FAULT=ENC_AZ` with `ENCAZ=0.0` and `ENCEL=0.0`,
   i.e. neither encoder had read once since that power-up. What was wired at that moment was
   not known; the user was asked.
+
+### Firmware 1.1.1 and bench mode (2026-11-27, at the user's word)
+
+The user (only the bare ESP32 connected, wiring diagram on the stick current, 3D parts not
+all printed, magnets not fitted) said: "lets keep small limits for right now. enough to see
+it turn", having said earlier that this "may require updating firmware". Reading the 1.1.0
+source for that showed it could not be done with settings alone, so the firmware was edited
+(`FW_VERSION` 1.1.1, changes listed at the top of the .ino):
+- `loadParams` reset any azimuth travel under 360 degrees to -180..540. Now any travel with
+  max above min is kept, and `planAz` sends a target outside the travel to the nearest end
+  (it used to drive to the bearing regardless when no turn of it fitted).
+- An uncalibrated jog went a fixed 720 degrees. Now: the width of the travel.
+- New setting `enc_check` (default 1). 0 = ignore the encoders: `encoderTask` and
+  `syncFromEncoders` do nothing, `calibrateAxis` only sets the step count. Calibration is
+  cleared at every boot in that mode, on any `$SET` in that mode, and whenever `enc_check`
+  changes. This is what lets a motor be seen turning before the magnets are fitted.
+- Encoder fault timing: `now - a.encBadMs` was unsigned and `encBadMs` is taken after
+  `now`, so one failed read made it huge and latched ENC_AZ / ENC_EL at once. Now a signed
+  compare, and a failed magnet-detected check stays failed until a later check passes, so a
+  missing magnet still faults after a second and a single glitch does not. THIS MAY BE PART
+  OF "energising the coils breaks the azimuth encoder" above: with the old code any single
+  bad read while the motors were on latched the fault. Re-test that finding on 1.1.1.
+- Built with core 3.3.13: 485,641 bytes. `firmware/prebuilt/OpenRotator-1.1.1-usb-esp32.bin`.
+- App side: ROTATOR TOOLS > SET UP has ENCODERS: USED / IGNORED, BENCH LIMITS (az -20..20,
+  el 0..20, 6 degrees a second, jog 3) and NORMAL LIMITS (`openrotator.BENCH_LIMITS`,
+  `NORMAL_LIMITS`, `RotorManager.tool("apply", {...})`, `rotor.apply()`), and says so when
+  a controller's firmware is too old to accept them. `tests/test_rotator_bench.py` (8).
+- The simulator mirrors all of it (`magnets`, `old_rules` for a pretend 1.1.0).
+- NOT YET ON THE BOARD unless noted below: flashing needs the user to hold BOOT.
 
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no

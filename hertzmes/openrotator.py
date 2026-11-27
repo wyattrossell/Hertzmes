@@ -71,7 +71,14 @@ PARAM_HELP = {
     "timeout_s": "stop if no command arrives for this many seconds",
     "batt_min": "volts below which the motors are held off (0 = no check, for bench work)",
     "cal": "calibration done: 1 azimuth, 2 elevation, 3 both",
+    "enc_check": "1 = use the encoders; 0 = ignore them (bench work with no magnets: open loop)",
 }
+# Settings for seeing a half-built rotator turn: a little travel, slowly. And the normal ones.
+BENCH_LIMITS = {"az_min": -20.0, "az_max": 20.0, "el_min": 0.0, "el_max": 20.0,
+                "az_vmax": 6.0, "el_vmax": 6.0, "jog_v": 3.0}
+NORMAL_LIMITS = {"az_max": 540.0, "az_min": -180.0, "el_max": 90.0, "el_min": 0.0,
+                 "az_vmax": 30.0, "el_vmax": 15.0, "jog_v": 6.0}
+SMALL_TRAVEL_FROM = "1.1.1"  # firmware that accepts azimuth travel under a full turn, and enc_check
 MEASURE_STALL_DEG = 400.0    # stall detection out of the way while a measurement compares motor and encoder
 STALL_OFF_ABOVE = 45.0       # a stall_deg this large means detection is effectively off
 
@@ -215,6 +222,19 @@ class _Extras:
         if name not in PARAM_HELP:
             raise RigError(f"unknown setting {name!r}")
         return self._dollar(f"$SET {name} {float(value):g}")
+
+    def apply(self, values: dict) -> list[str]:
+        """Store several settings. Returns what the controller did not accept, in words."""
+        problems = []
+        for name, value in values.items():
+            reply = self.set_param(name, value)
+            if not reply.upper().startswith("OK"):
+                problems.append(f"{name}: {reply}")
+        now = self.params()
+        for name, value in values.items():
+            if name in now and abs(now[name] - value) > 1e-3 and not any(p.startswith(name + ":") for p in problems):
+                problems.append(f"{name}: wanted {value:g}, the controller kept {now[name]:g}")
+        return problems
 
     def reboot(self) -> str:
         return self._dollar("$REBOOT")
