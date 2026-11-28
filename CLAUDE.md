@@ -1207,6 +1207,42 @@ source for that showed it could not be done with settings alone, so the firmware
   stopped by itself at -20. REMEMBER the controller is now in bench mode: before real
   operation switch ENCODERS back to USED and press NORMAL LIMITS, then calibrate.
 
+### Bench computer, 2026-11-27 evening: BOTH MOTORS TURN (the user watched)
+
+On the bench computer (`E:\Radio tools`, controller on COM3, firmware 1.1.1, bench mode,
+everything on the breakout board, 12 V on, free motor shafts).
+- First try that day: 3 s jogs at the bench speed (jog_v 3). The user said neither motor
+  moved. They then re-checked the wiring ("everything connected up again"); what they
+  changed was not said, so whether it was a wiring fault or simply too slow to see is not
+  known.
+- Second try: limits widened for the test (`az_min -360`, `az_max 360`, `el_max 360`,
+  `jog_v 30`), 12 s jog each axis = about 6 motor turns azimuth, 5 elevation. The user:
+  "they both turned." Bench limits and jog_v 3 were put back afterwards, counters zeroed
+  with `$NORTH` / `$LEVEL`. To show a motor turning, use this long fast jog, not 3 s.
+- Direction was not checked, VREF is still as the user left it (not measured), and the
+  drivers were left ON (holding current) at the end.
+- Encoders, earlier that day with `enc_check 1` and a magnet held by hand: the channel on
+  GPIO 32/33 (elevation) followed the magnet; the channel on GPIO 21/22 (azimuth) sat at
+  exactly 348.7 throughout and never raised a fault, the same value as on 2026-11-26.
+  Not explained (same encoder held twice? both on the elevation pins? a constant field at
+  the azimuth sensor?). The user then found and fixed a wiring fault (their words: "it was
+  a wiring issue that I fixed"; which wire was not said).
+- AFTER THE REWIRING, BOTH ENCODERS WORK, EACH ON ITS OWN CHANNEL (3-minute `--watch`,
+  drivers released, magnet turned by hand over one board at a time): azimuth swept a full
+  circle while elevation sat at 0.0, then elevation climbed through two turns while
+  azimuth did not move. `ENC_EL` is latched throughout only because no magnet is mounted.
+- Left in the controller at the end of that day: `enc_check 1` (encoders USED again), the
+  bench limits still set (az -20..20, el 0..20, vmax 6/6, jog 3), `cal=0`, drivers released
+  with `$MOTORS OFF` (a reset switches them on again). The user stopped to finish printing
+  the 3D parts. NEXT: magnets fixed on both shafts, then run a motor and see its encoder
+  follow (MEASURE in ROTATOR TOOLS), which also re-tests whether energised coils disturb
+  the azimuth sensor; set VREF; check direction; NORMAL LIMITS and calibrate.
+- The breakout board feeds the ESP32 5 V from the 12 V supply. The user made a data-only
+  USB cable (no 5 V wire) so USB and the supply do not meet; whether the board has an
+  isolation diode was never measured.
+- Do not pipe `rotor_check.py --jog` through `Select-Object -First n`: it cuts the process
+  short and the stop is never sent. `Select-String` is fine.
+
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no
   encoders, `FAULT=ENC_AZ`, `ENCAZ=0.0`, `ENCEL=0.0`, `BATT=0.8V` (floating GPIO 34) and a
