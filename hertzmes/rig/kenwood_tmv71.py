@@ -12,8 +12,21 @@ Where the wording comes from (both read on 2026-11-23):
 Neither says what the radio answers to TX and RX, so any answer beginning with the same two
 letters is taken as "done".
 
-NOT YET TRIED ON A RADIO. The radio has no command that reads its S-meter: all it will say
-is whether each band's squelch is open (BY).
+TRIED ON A REAL TM-V71A (type K, firmware 1.00 / 2.10) ON 2026-12-01, at 9600 baud through a
+Digirig changed to RS-232 levels: ID, TY, FO (read and set, both sides), VM, BC, BY, PC, DL, MU,
+TX and RX. What it showed:
+  * TX answers "TX 1" (keyed with band B as the PTT band); RX answers a bare "RX", also while
+    already receiving.
+  * It goes on answering every question while it transmits, keyed either way.
+  * While a band transmits, its BY reads 0 and the other band's is unchanged.
+  * Band A took 137.9125 MHz and refused 435 MHz; band B refused 145.8 MHz: each side stays
+    on the band it is on. Both sides took 5 kHz and 6.25 kHz steps.
+  * A short exchange takes about 32 ms and an FO line about 86 ms (read) or 122 ms (set) at
+    9600 baud, so one poll is about 270 ms.
+Not tried on the radio: ME and MN (writing memories), DCS, the D710.
+
+The radio has no command that reads its S-meter: all it will say is whether each band's
+squelch is open (BY).
 
 The two sides of the radio are band A (0) and band B (1). It receives on both at once and
 transmits on the one chosen as its PTT band, which is what lets it listen to a satellite on
@@ -133,6 +146,35 @@ def cmd_dual_set(single: bool) -> str:
     return f"DL {1 if single else 0}"
 
 
+def cmd_menu_read() -> str:
+    # MU: the radio's menu settings, 42 fields. Only ever READ here: sent with fields it would
+    # rewrite the whole menu. Field 38 is the band the DATA socket works on (the radio's menu
+    # 517) and field 39 its speed (menu 518); the PC socket's own speed (menu 519) is not in it.
+    # e.g.  MU 1,4,0,1,0,4,1,0,10,0,0,0,0,0,0,2,0,0,0,0,2,0,1,0,0,8,0,0,00,02,14,0D,0C,0E,0,0,0,1,0,4,1,1
+    return "MU"
+
+
+MENU_FIELDS = 42
+MENU_DATA_BAND = 38         # counted from 1, as the reference numbers them
+MENU_DATA_SPEED = 39
+#: MU field 38 -> (the band the DATA socket transmits on, the band whose sound it carries)
+DATA_BANDS = {0: (A, A), 1: (B, B), 2: (A, B), 3: (B, A)}
+DATA_SPEEDS = {0: 1200, 1: 9600}
+
+
+def parse_menu_data(payload: str) -> tuple[int, int, int] | None:
+    """(DATA transmit band, DATA receive band, DATA speed in baud) from an MU answer, or None
+    when the answer is not the 42 fields the reference describes: then nothing is assumed."""
+    p = [x.strip() for x in payload.split(",")]
+    if len(p) != MENU_FIELDS:
+        return None
+    try:
+        tx, rx = DATA_BANDS[int(p[MENU_DATA_BAND - 1])]
+        return tx, rx, DATA_SPEEDS.get(int(p[MENU_DATA_SPEED - 1]), 0)
+    except (ValueError, KeyError):
+        return None
+
+
 def cmd_me_set(channel: int, fo: Fo, lockout: int = 0) -> str:
     # ME: one memory channel. Sixteen fields: channel(3), then the same twelve as FO after its band
     # (frequency, step, shift, reverse, tone, CTCSS, DCS, tone no, CTCSS no, DCS no, offset, mode),
@@ -241,6 +283,12 @@ class TmV71Rig(TransportRig):
         self.kind = ""                  # its TY answer
         self.tx_fault = ""              # why it must not be transmitting now ("" = no reason)
         self.tx_fault_data = ""         # the same, for a transmission keyed through the DATA socket
+        # what the DATA socket is set to in the radio's menu, when the radio will say:
+        # (the band it transmits on, the band whose sound it carries, its speed), else None
+        self.data: tuple[int, int, int] | None = None
+        # True when the program keys this radio through the DATA socket (told by the manager from
+        # the preset's PTT method): the band that transmits is then the DATA band, not the PTT band
+        self.data_keying = False
         self._keyed = False
         self._power: list = [None, None]
         self._dual: bool | None = None
@@ -295,6 +343,14 @@ class TmV71Rig(TransportRig):
                                "that side of the radio may not cover it, or may have to be put on that "
                                "band (F, BAND SEL) on the radio itself first") from None
 
+    def _read_data(self) -> tuple[int, int, int] | None:
+        """Ask the radio which band its DATA socket works on. None if it will not say."""
+        try:
+            self.data = parse_menu_data(self._ask(cmd_menu_read()))
+        except RigError:
+            self.data = None
+        return self.data
+
     def _bc(self) -> tuple[int, int]:
         ctrl, ptt = parse_pair(self._ask(cmd_bc_read()), "BC")
         if ctrl not in (A, B) or ptt not in (A, B):
@@ -316,6 +372,7 @@ class TmV71Rig(TransportRig):
                 self.kind = self._ask(cmd_type())
             except RigError:
                 self.kind = ""
+            self._read_data()
             self.poll()
         except RigError:
             self.close()
@@ -351,20 +408,30 @@ class TmV71Rig(TransportRig):
                 self._dual = self._ask(cmd_dual_read()).strip() == "0"
             except RigError:
                 self._dual = None
+            if self._polls:                      # (open() has just asked)
+                self._read_data()                # the operator may have changed the menu
         self._polls += 1
         tx = transmit_freqs(fos[ptt])
         bad = [f for f in tx if not in_ham_band(f)]
         self.tx_fault = (f"band {NAMES[ptt]}, the one that transmits, is on {bad[0] / 1e6:.4f} MHz, "
                          f"outside {HAM_TEXT}") if bad else ""
-        off = [(b, f) for b in (A, B) for f in transmit_freqs(fos[b]) if not in_ham_band(f)]
+        data_bands = (self.data[0],) if self.data else (A, B)
+        off = [(b, f) for b in data_bands for f in transmit_freqs(fos[b]) if not in_ham_band(f)]
         self.tx_fault_data = (f"band {NAMES[off[0][0]]} is on {off[0][1] / 1e6:.4f} MHz, outside {HAM_TEXT}, and "
-                              "the DATA socket may be transmitting on it") if off else ""
+                              f"the DATA socket {'transmits' if self.data else 'may be transmitting'} on it"
+                              ) if off else ""
         rx = fos[self.rx_band]
         st = RigState(freq=rx.freq, mode=Mode.AM if rx.mode == MODE_AM else Mode.FM, ptt=self._keyed)
-        st.split = ptt != self.rx_band
-        st.tx_freq = tx[-1] if st.split else 0
+        sends = self.data[0] if self.data_keying and self.data else ptt      # the band the program's keying uses
+        st.split = sends != self.rx_band
+        st.tx_freq = transmit_freqs(fos[sends])[-1] if st.split else 0
         st.extra = {
-            "radio": self.ident, "ctrl": ctrl, "ptt": ptt, "rx": self.rx_band, "dual": self._dual,
+            "radio": self.ident, "ctrl": ctrl, "ptt": ptt, "tx": sends, "rx": self.rx_band, "dual": self._dual,
+            # the DATA socket (a sound interface): the band it transmits on, the band it hears,
+            # its speed; None when the radio would not say
+            "data_tx": self.data[0] if self.data else None,
+            "data_rx": self.data[1] if self.data else None,
+            "data_speed": self.data[2] if self.data else None,
             "bands": [{
                 "freq": fo.freq,
                 "mode": ("FM", "FM-N", "AM")[fo.mode] if 0 <= fo.mode <= 2 else "?",
@@ -499,15 +566,21 @@ class TmV71Rig(TransportRig):
         the radio afresh each time: the operator may have turned its knob since the last look.
 
         Keyed by CAT, the radio transmits on its PTT band. Keyed through the DATA socket (a
-        sound interface's RTS line), it transmits on its DATA BAND (menu 517), which no command
-        reads: so then both bands have to be inside."""
-        ptt = self._bc()[1]
-        for band in ((ptt,) if method == "cat" else (A, B)):
+        sound interface's RTS line), it transmits on its DATA BAND (menu 517), whatever the
+        PTT band is (seen on the radio, 2026-12-01). The radio is asked which that is; if it
+        will not say, both bands have to be inside."""
+        if method == "cat":
+            bands: tuple = (self._bc()[1],)
+            why = ""
+        else:
+            data = self._read_data()
+            bands = (data[0],) if data else (A, B)
+            why = (" Keying through the DATA socket transmits on the radio's DATA BAND (menu 517)" +
+                   (f", which is band {NAMES[data[0]]}." if data else
+                    ", which this radio would not tell the computer, so both bands have to be inside."))
+        for band in bands:
             for f in transmit_freqs(self._fo(band)):
                 if not in_ham_band(f):
-                    why = "" if method == "cat" else (" Keying through the DATA socket transmits on the radio's "
-                                                      "DATA BAND (menu 517), which the computer cannot read, so "
-                                                      "both bands have to be inside.")
                     raise RigError(f"TRANSMIT REFUSED: band {NAMES[band]} is on {f / 1e6:.4f} MHz, outside "
                                    f"{HAM_TEXT}.{why}")
 

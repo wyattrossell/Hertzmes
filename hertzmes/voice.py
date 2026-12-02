@@ -45,9 +45,11 @@ class _Quieter:
 
 class _Pipe:
     """Samples from one device to another, passed only while `gate` is set. `link` is given
-    for a pipe to the speaker only: its noise suppression switch then applies."""
+    for a pipe to the speaker only: its noise suppression switch then applies. `radio` says
+    which end is the radio's sound device ("in" or "out"): that end is opened raw, so that
+    Windows does not run its own sound processing on the radio's audio."""
 
-    def __init__(self, sd, src: int, dst: int, link=None):
+    def __init__(self, sd, src: int, dst: int, link=None, radio: str = ""):
         self._quiet = _Quieter(link, FS)
         self.gate = False
         self.peak = 0.0
@@ -55,11 +57,18 @@ class _Pipe:
         self._have = 0
         self._rest = np.zeros(0, dtype=np.float32)
         self._lock = threading.Lock()
-        self._in = sd.InputStream(device=src, samplerate=FS, channels=1, dtype="float32",
-                                  callback=self._take, extra_settings=audio._extra(sd, src))
+        kw = dict(samplerate=FS, channels=1, dtype="float32")
+        if radio == "in":
+            self._in = audio.radio_stream(sd, sd.InputStream, src, callback=self._take, **kw)
+        else:
+            self._in = sd.InputStream(device=src, callback=self._take,
+                                      extra_settings=audio._extra(sd, src), **kw)
         try:
-            self._out = sd.OutputStream(device=dst, samplerate=FS, channels=1, dtype="float32",
-                                        callback=self._give, extra_settings=audio._extra(sd, dst))
+            if radio == "out":
+                self._out = audio.radio_stream(sd, sd.OutputStream, dst, callback=self._give, **kw)
+            else:
+                self._out = sd.OutputStream(device=dst, callback=self._give,
+                                            extra_settings=audio._extra(sd, dst), **kw)
         except Exception:
             self._in.close()
             raise
@@ -223,8 +232,8 @@ class VoiceLink(QObject):
                                  "microphone or speaker. Make the laptop's microphone and speaker the "
                                  "default devices in the Windows sound settings.")
             self._listen = (_SdrPipe(sd, self.sdr, s_out, self.squelch, self) if from_sdr
-                            else _Pipe(sd, r_in, s_out, self))
-            self._talk = _Pipe(sd, m_in, r_out)
+                            else _Pipe(sd, r_in, s_out, self, radio="in"))
+            self._talk = _Pipe(sd, m_in, r_out, radio="out")
             self._listen.gate = True
             self._listen.start()
             self._talk.start()

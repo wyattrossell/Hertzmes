@@ -8,7 +8,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from .. import (decoders, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
+from .. import (decoders, direct, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
                 tracks, wsjtx)
 from ..audio import AudioEngine
 from ..config import Settings
@@ -37,6 +37,8 @@ class Ctx(QObject):
     lotwUsersDone = Signal(str, bool)  # what fetching LoTW's user list came to; True if it worked
     nicknamesChanged = Signal()        # a nickname was set, changed or removed
     gatewayEvent = Signal(str)         # something the mail gateway did (from its own threads)
+    directEvent = Signal(str)          # something direct mail did (from its own threads)
+    directMail = Signal(str, str)      # a direct message arrived: from, subject (from a session thread)
     sdrError = Signal(str)             # the SDR receiver could not carry on (from its own thread)
     sdrState = Signal()                # the SDR receiver connected or lost its connection
     decodedText = Signal(str, int, str)   # a decoder produced text: kind, frequency Hz, the text
@@ -70,6 +72,12 @@ class Ctx(QObject):
         # this station as a bridge between radio and e-mail (started by apply_gateway, not here)
         self.gateway = gateway.Gateway(self.settings, self.secrets, on_event=self.gatewayEvent.emit,
                                        key_radio=self._gateway_ptt)
+        # mail straight from station to station (answering is started by apply_direct, not here)
+        self.direct = direct.Direct(self.settings, self.secrets, on_event=self.directEvent.emit,
+                                    key_radio=self._gateway_ptt)
+        self.direct.on_mail = lambda m: self.directMail.emit(m.sender, m.subject)
+        self.directMail.connect(lambda who, subject: self.info(
+            f"Direct mail from {self.nicknames.named(who)}: {subject[:60]}"))
         self.time = TimeManager(self)
         self.audio = AudioEngine()
         self.heard = HeardLog()              # every station decoded, for the PROP and GRID maps
@@ -264,6 +272,10 @@ class Ctx(QObject):
     def apply_gateway(self) -> None:
         """Start, stop or restart the mail gateway as the settings say."""
         self.gateway.apply()
+
+    def apply_direct(self) -> None:
+        """Start, stop or restart answering direct-mail calls as the settings say."""
+        self.direct.apply()
 
     def _gateway_ptt(self, on: bool) -> None:
         """The gateway's modem keys the radio through the rig manager, so the TX watchdog applies."""
@@ -490,7 +502,8 @@ class Ctx(QObject):
         """Look for encrypted or signed traffic in received text (None when the feature is off)."""
         if not self.secure_enabled:
             return None
-        return secure.inspect_line(self.keystore.keys, text)
+        # the keys of the keystore, and the key shared with each station met by direct mail
+        return secure.inspect_line({**self.direct.reading_keys(), **self.keystore.keys}, text)
 
     def set_protection(self, mode: str, key_name: str = "") -> None:
         if not self.secure_enabled:
@@ -517,6 +530,7 @@ class Ctx(QObject):
 
     def shutdown(self) -> None:
         self.gateway.stop()
+        self.direct.stop()
         self.wsjtx.stop()
         self.time.shutdown()
         self.voice.stop()

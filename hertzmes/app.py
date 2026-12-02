@@ -28,6 +28,7 @@ def main(argv=None) -> int:
     ctx.time.apply_startup()                  # restore the chosen time source
     ctx.apply_wsjtx()                         # listen for WSJT-X's reports if that is switched on
     ctx.apply_gateway()                       # the mail gateway, if it is switched on (SETUP > GATEWAY)
+    ctx.apply_direct()                        # answering direct-mail calls, if that is switched on (MSG page)
     if ctx.lotw_in_use():                    # an operator who uses LoTW gets its user list kept fresh (weekly)
         ctx.fetch_lotw_users(only_if_stale=True)
     rotor_cfg = ctx.settings.get("rotor")

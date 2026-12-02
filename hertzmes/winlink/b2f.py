@@ -292,6 +292,8 @@ class Session:
                  master: bool = False,
                  collect_all: bool = False,
                  motd: Iterable[str] = (),
+                 hello: Callable[[], Iterable[str]] | None = None,
+                 on_comment: Callable[[str], None] | None = None,
                  timeout: float = 120.0):
         """
         password     Winlink account password; needed when the remote sends a
@@ -306,6 +308,13 @@ class Session:
                      names no stations it collects for, so the caller hands over all its
                      mail, and `outbound` is offered as given (the owner has already
                      chosen what this caller may have).
+        hello        called when our side of the handshake is sent; returns extra comment
+                     lines (each beginning with ";") that go out straight after the SID.
+                     The calling station sends its handshake after reading the other's, so
+                     its lines can answer what `on_comment` was given.
+        on_comment   called with each comment line of the remote's handshake that this
+                     protocol does not know. Other software ignores such lines. An exception
+                     ends the session.
         timeout      seconds of silence after which the link is given up.
         """
         self.mycall = mycall.upper()
@@ -323,6 +332,8 @@ class Session:
         self._on_received = on_received
         self._on_sent = on_sent
         self._motd = list(motd)
+        self._hello = hello
+        self._on_comment = on_comment
         self._abort = False
         self._rd = _Reader(transport, timeout, lambda: self._abort)
         self._props: dict[str, Proposal] = {}        # compressing is slow: do it once
@@ -464,6 +475,8 @@ class Session:
                 self._response = line[4:].strip()
             elif line.endswith(">"):
                 return challenge             # the prompt: our turn
+            elif line.startswith(";") and self._on_comment is not None:
+                self._on_comment(line)
 
     def _send_handshake(self, challenge: str) -> None:
         if challenge and not self._password:
@@ -472,6 +485,8 @@ class Session:
         if not self.collect_all:
             self._send_line(f";FW: {self.mycall}")
         self._send_line(f"[Hertzmes-{__version__.replace('-', '.')}-{LOCAL_SID}]")
+        for line in (self._hello() if self._hello is not None else ()):
+            self._send_line(line)
         if self._challenge:
             self._send_line(f";PQ: {self._challenge}")
         if challenge:

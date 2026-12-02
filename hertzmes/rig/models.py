@@ -130,6 +130,10 @@ MODELS: list[RadioModel] = [
                cat_ptt=False, coverage="2m/70cm"),
     RadioModel("tyt-md390", "TYT", "MD-390 / MD-380 in analog FM (no CAT)", "manual", 0, data_mode=False,
                cat_ptt=False, coverage="2m/70cm"),
+    # the TM-V71A through its DATA socket alone (sound and keying), for an interface that cannot
+    # talk to its PC socket: that socket needs RS-232 levels, which a standard Digirig does not give
+    RadioModel("kenwood-tmv71a-nocat", "Kenwood", "TM-V71A / TM-D710 (no CAT: DATA socket only)", "manual", 0,
+               data_mode=False, cat_ptt=False, coverage="2m/70cm"),
     # ---- an SDR by itself: receive only, tuned by the computer (the device is chosen in SETUP > SDR) ----
     RadioModel("sdr-receiver", "SDR", "SDR receiver (HackRF, RTL-SDR): receive only", "sdr", 0,
                data_mode=False, cat_ptt=False, coverage="1 MHz - 6 GHz"),

@@ -263,14 +263,86 @@ def test_a_transmit_frequency_outside_them_is_never_set():
     assert sim.fo[1][1] == 446_000_000 and not writes(sim) and (sim.ctrl, sim.ptt) == (0, 0)
 
 
-def test_keying_through_the_data_socket_needs_both_bands_inside():
+REAL_MENU = "1,4,0,1,0,4,1,0,10,0,0,0,0,0,0,2,0,0,0,0,2,0,1,0,0,8,0,0,00,02,14,0D,0C,0E,0,0,0,1,0,4,1,1"
+
+
+def test_the_data_band_is_read_from_the_radio_s_menu():
+    """What the user's TM-V71A answered to MU on 2026-12-01, when its DATA socket was seen to
+    transmit on band B: field 38 is that band, field 39 the DATA speed."""
+    assert kw.cmd_menu_read() == "MU"
+    assert kw.parse_menu_data(REAL_MENU) == (kw.B, kw.B, 1200)
+    fields = REAL_MENU.split(",")
+    for code, want in ((0, (kw.A, kw.A)), (1, (kw.B, kw.B)), (2, (kw.A, kw.B)), (3, (kw.B, kw.A))):
+        fields[37] = str(code)
+        assert kw.parse_menu_data(",".join(fields))[:2] == want
+    fields[38] = "1"
+    assert kw.parse_menu_data(",".join(fields))[2] == 9600
+    for odd in ("", "1,2,3", REAL_MENU + ",0", ",".join(fields[:37] + ["9"] + fields[38:]),
+                ",".join(fields[:37] + ["x"] + fields[38:])):
+        assert kw.parse_menu_data(odd) is None      # anything else: nothing is assumed
+
+    rig, sim, _ = radio()
+    assert rig.data == (kw.A, kw.A, 1200) and "MU" in sim.log
+    x = rig.poll().extra
+    assert (x["data_tx"], x["data_rx"], x["data_speed"]) == (0, 0, 1200)
+    sim.data_band, sim.data_speed = 3, 1            # the operator changes menus 517 and 518
+    for _ in range(13):
+        x = rig.poll().extra                        # noticed at the next slow look
+    assert (x["data_tx"], x["data_rx"], x["data_speed"]) == (1, 0, 9600)
+    assert not [ln for ln in sim.log if ln.startswith("MU ")]      # the menu is only ever read
+
+
+def test_keying_through_the_data_socket_is_judged_on_the_data_band():
     rig, sim, _ = radio()
     sim.fo[1][1] = 462_562_500                      # band B is somewhere it must not transmit
     rig.check_tx("cat")                             # by CAT it transmits on band A: allowed
-    with pytest.raises(RigError, match="DATA BAND"):
+    rig.check_tx("rts")                             # and so does the DATA socket, set to band A
+    rig.poll()
+    assert not rig.tx_fault and not rig.tx_fault_data
+    sim.data_band = 1                               # the operator sets the DATA band to B
+    with pytest.raises(RigError, match=r"band B is on 462.5625 MHz.*DATA BAND \(menu 517\), which is band B"):
+        rig.check_tx("rts")                         # asked afresh: no waiting for a poll
+    rig.check_tx("cat")
+    rig.poll()
+    assert "the DATA socket transmits on it" in rig.tx_fault_data and not rig.tx_fault
+    sim.data_band = 2                               # transmit on A, hear B
+    rig.check_tx("rts")
+    sim.data_band = 3                               # transmit on B, hear A
+    with pytest.raises(RigError, match="TRANSMIT REFUSED: band B"):
+        rig.check_tx("rts")
+    sim.fo[1][1], sim.fo[0][1] = 446_000_000, 151_820_000
+    rig.check_tx("rts")                             # band A is out of band now, but nothing transmits there
+    with pytest.raises(RigError, match="band A"):
+        rig.check_tx("cat")
+
+
+def test_a_radio_that_will_not_tell_its_data_band_needs_both_bands_inside():
+    sim = TmV71Sim()
+    sim.menu = False                                # it does not understand MU
+    rig, sim, _ = radio(sim)
+    assert rig.data is None and rig.poll().extra["data_tx"] is None
+    sim.fo[1][1] = 462_562_500
+    rig.check_tx("cat")
+    with pytest.raises(RigError, match="would not tell the computer, so both bands have to be inside"):
         rig.check_tx("rts")
     rig.poll()
-    assert "DATA socket" in rig.tx_fault_data and not rig.tx_fault
+    assert "may be transmitting" in rig.tx_fault_data and not rig.tx_fault
+
+
+def test_pretend_radio_answers_as_the_real_one_did():
+    rig, sim, port = radio()
+    assert sim.handle("TX") == "TX 0" and sim.handle("RX") == "RX"
+    sim.busy = [1, 1]                               # both squelches open, as on the bench
+    sim.handle("BC 1,1")
+    assert sim.handle("TX") == "TX 1"               # the real radio's answer with band B as the PTT band
+    assert (sim.handle("BY 0"), sim.handle("BY 1")) == ("BY 0,1", "BY 1,0")     # the sending band reads 0
+    sim.handle("RX")
+    assert sim.handle("BY 1") == "BY 1,1"
+    sim.data_band = 1
+    port.set_line("rts", True)                      # keyed through the DATA socket: band B again
+    assert sim.handle("BY 1") == "BY 1,0" and sim.sent[-1] == ("data", 446_000_000)
+    port.set_line("rts", False)
+    assert sim.handle("MU") == "MU " + REAL_MENU and sim.handle("MU 1,2") == "?"
 
 
 def test_split_onto_the_other_band_with_the_uplink_tone():
@@ -546,3 +618,25 @@ def test_event_log_keeps_timestamped_lines_and_rolls_over(tmp_path):
     stamp = lines[-1].split("  ")[0]
     assert datetime.strptime(stamp[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) and stamp.endswith("Z")
     assert log.tail(3)[-1] == lines[-1] and len(log.tail(3)) == 3
+
+
+def test_the_band_that_transmits_follows_how_the_radio_is_keyed():
+    sim = TmV71Sim()
+    sim.data_band = 1                               # the DATA socket is on band B, as on the user's radio
+    rig, sim, _ = radio(sim)
+    st = rig.poll()
+    assert st.extra["tx"] == 0 and st.extra["ptt"] == 0 and not st.split        # by CAT: the PTT band, A
+    rig.data_keying = True                          # the preset keys through the DATA socket
+    st = rig.poll()
+    assert st.extra["tx"] == 1 and st.extra["ptt"] == 0                         # the radio's own PTT band is not it
+    assert st.split and st.tx_freq == 446_000_000 and st.freq == 146_520_000
+    rig.set_rx_band(1)                              # MAIN on the band the sound interface hears
+    st = rig.poll()
+    assert not st.split and st.freq == 446_000_000 and st.extra["tx"] == 1
+
+
+@pytest.mark.parametrize("method,data", [("cat", False), ("rts", True)])
+def test_manager_tells_the_driver_how_the_radio_is_keyed(station, method, data):
+    s = station(ptt=method)
+    assert wait(lambda: s.m.state.extra is not None and "tx" in s.m.state.extra)
+    assert wait(lambda: s.m._rig.data_keying is data)

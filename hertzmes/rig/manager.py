@@ -351,6 +351,9 @@ class RigManager(QObject):
             self._alive_until = 0.0
             self._drop("Pass watchdog: the satellite page stopped updating while the radio was transmitting. "
                        "The transmitter has been unkeyed.")
+        if hasattr(self._rig, "data_keying") and self.preset is not None:
+            # a two-band radio transmits on a different band when keyed through its DATA socket
+            self._rig.data_keying = (self._keyed_by or self.preset.ptt) in ("rts", "dtr")
         try:
             st = self._rig.poll()
         except RigError as e:

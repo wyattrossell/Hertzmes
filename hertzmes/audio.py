@@ -78,11 +78,35 @@ def _find_device(sd, name: str, want_input: bool):
     return idx
 
 
-def _extra(sd, device: int):
+def _extra(sd, device: int, raw: bool = False):
+    """Host settings for a stream on `device`.
+
+    `raw` is for a RADIO's sound device. On a shared stream Windows runs its "audio
+    enhancements" on a microphone input, noise suppression above all, and that takes a
+    receiver's hiss, and the signals in it, for noise: measured on a Digirig on 2026-12-01,
+    open-squelch noise at -19 dBFS was faded to below -100 dBFS within three seconds. Asking
+    for the raw stream leaves the samples as the sound card gave them. It is never asked for
+    the computer's own microphone and speaker, where the processing is wanted.
+    """
     api = sd.query_hostapis(sd.query_devices(device)["hostapi"])["name"]
     if "WASAPI" in api:
-        return sd.WasapiSettings(auto_convert=True)     # let Windows match rate/channels
+        settings = sd.WasapiSettings(auto_convert=True)     # let Windows match rate/channels
+        if raw:
+            try:
+                settings._streaminfo.streamOption = sd._lib.eStreamOptionRaw
+            except Exception:
+                pass                                   # an older sounddevice: as before
+        return settings
     return None
+
+
+def radio_stream(sd, cls, device: int, **kw):
+    """Open `cls` (sd.InputStream or sd.OutputStream) on a radio's sound device, raw (see
+    `_extra`). A device that will not open that way is opened the ordinary way instead."""
+    try:
+        return cls(device=device, extra_settings=_extra(sd, device, raw=True), **kw)
+    except Exception:
+        return cls(device=device, extra_settings=_extra(sd, device), **kw)
 
 
 class Spectrum:
@@ -163,9 +187,9 @@ class AudioEngine(QObject):
             try:
                 sd = _sd()
                 dev = _find_device(sd, in_name, True)
-                self._stream = sd.InputStream(
-                    device=dev, samplerate=DEVICE_FS, channels=1, dtype="float32",
-                    blocksize=4096, callback=self._callback, extra_settings=_extra(sd, dev))
+                self._stream = radio_stream(
+                    sd, sd.InputStream, dev, samplerate=DEVICE_FS, channels=1, dtype="float32",
+                    blocksize=4096, callback=self._callback)
                 self._stream.start()
                 desc = sd.query_devices(dev)["name"]
             except Exception as e:
@@ -308,8 +332,8 @@ class AudioEngine(QObject):
             dev = _find_device(sd, self._out_name, False)
             raw = np.asarray(samples, np.float32) if fast else upsample(samples, RATIO, _RESAMPLE_TAPS)
             out = np.clip(raw, -1.0, 1.0).reshape(-1, 1)
-            with sd.OutputStream(device=dev, samplerate=DEVICE_FS, channels=1, dtype="float32",
-                                 extra_settings=_extra(sd, dev)) as stream:
+            with radio_stream(sd, sd.OutputStream, dev, samplerate=DEVICE_FS, channels=1,
+                              dtype="float32") as stream:
                 for i in range(0, len(out), 4800):
                     if self._abort.is_set():
                         stream.abort()

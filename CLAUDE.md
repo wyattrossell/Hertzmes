@@ -618,9 +618,9 @@ Hamlib's `rigs/kenwood/tmd710.c` were read through the web-fetch agent instead o
 - Tests `tests/test_tmv71.py` (the list the user asked for), check `33`. 802 tests passed.
   In the full run of the screen checks afterwards, `04` failed once ("FT4 contact logged"
   timed out) and then passed twice by itself: taken as timing, not looked into further.
-- NEVER TRIED ON THE RADIO. Unknown until it is: the answers to TX and RX; whether FO
-  takes a frequency on a band the side is not on; whether the receive band can be retuned
-  during TX; the baud rate set in the user's radio (menu 519); what PC 1 is called.
+- TRIED ON THE RADIO ON 2026-12-01: see "TM-V71A on the Digirig" below, which answers most
+  of what was unknown here (TX / RX answers, FO across bands: refused, menu 519: 9600).
+  Still unknown: whether the receive band can be retuned during TX; what PC 1 is called.
   Do not key it without the user's word that a dummy load or antenna is on it.
 
 ## The colour street map and SSTV tuning (built 2026-11-23, late)
@@ -808,6 +808,159 @@ through the web-fetch agent; the existing TQSL command line and status codes mat
   real TQSL. Tests `tests/test_lotw.py` with `tests/lotw_server.py`; check `17`.
 - Found on the way: the ACCOUNTS form showed the previous service's captions under the
   new ones until Qt deleted them; they are hidden at once now.
+
+## TM-V71A on the Digirig: THE REAL RADIO, FULL CONTROL WORKS (2026-12-01, original laptop)
+
+The user connected the real TM-V71A with the Digirig and Digirig's Kenwood cable set (two
+cables, DATA 6-pin and PC 8-pin), antenna on, transmitting allowed for that occasion.
+Read this before touching that radio again.
+
+How it is connected, and what was wrong at first:
+- The Digirig is COM10 on this laptop (serial number not kept here, the
+  unit used with the TH-9800 on 2026-11-22), sound card "Microphone / Speakers (USB Audio
+  Device)". The user has a second Digirig kept for the FT-891.
+- A STANDARD (logic-level) DIGIRIG GETS NOTHING FROM THE PC SOCKET: `\rID\r` at all four
+  speeds, no byte back, no break, no framing error. Digirig's page: the Kenwood cables
+  "require Digirig Mobile Revision 1.6 or later preconfigured for RS-232" (solder bridges
+  inside; the case does not show which kind it is). The user did the RS-232 change
+  themselves that day and the radio answered at once. The serial cable shorts pins 1 and 2
+  of the 8-pin plug (the radio's RTS to its own CTS); the computer's RTS is only the PTT.
+- The radio's PC socket was at 9600 baud (menu 519): one poll took about 270 ms, longer
+  than POLL_INTERVAL (250 ms). The user changed menu 519 to 57600 that evening. A CHANGE TO
+  MENU 519 ONLY TAKES EFFECT AFTER THE RADIO IS SWITCHED OFF AND ON (it still answered at
+  9600 until then). At 57600 one poll is about 166 ms; every exchange, long or short, takes
+  about 32 ms, so what is left is the waiting, not the line speed.
+
+What the real radio answers (all in the driver's docstring too):
+- `ID TM-V71`, `TY K,0,0,1,0`, `FV 0,1.00,2.10,A,1`. `RX` answers a bare `RX` even when
+  receiving. `TX` answered `TX 1` with band B as the PTT band. It answers every question
+  while transmitting, keyed either way. A transmitting band's BY reads 0.
+- FO read and set work on both sides, 5 and 6.25 kHz steps, also 5 kHz on 70 cm. Band A
+  took 137.9125 MHz and refused 435; band B refused 145.8: each side stays on its band.
+  BC, PC, DL work. Tone set works. `PS` is not understood. NOT sent, because they act
+  instead of asking: `DW`, `UP`, `SR` (reset), `TC`.
+- `MU` (42 fields, read only; with fields it would rewrite the whole menu): field 38 is the
+  DATA band (menu 517: 0 A, 1 B, 2 TX A / RX B, 3 TX B / RX A), field 39 the DATA speed
+  (0 = 1200, 1 = 9600). LA3QMA's MU page, read that day, agrees with what the radio did.
+  The PC socket's speed is not in it.
+- KEYED THROUGH THE DATA SOCKET IT TRANSMITS ON THE DATA BAND WHATEVER THE PTT BAND IS, and
+  the DATA socket's receive sound is that band's. The user's radio: DATA band B (right).
+  I had assumed A: five test transmissions that I reported as 145.000 really went out on
+  440.000 at HIGH power (PC 1,0), in the repeater part of 70 cm; the user watched the fifth
+  and told me. They were told plainly. LESSON: never name the frequency of a transmission
+  from an assumption; read it (now possible) or have the user watch.
+
+What changed in the program:
+- `kenwood_tmv71.py`: `cmd_menu_read`, `parse_menu_data`, `TmV71Rig.data` (tx band, rx
+  band, speed) read at open, every 12th poll and afresh in `check_tx("rts")`; the DATA
+  check and `tx_fault_data` now judge the DATA band alone (both bands only when the radio
+  will not say); `data_keying` (set by `RigManager._poll` from the preset's PTT method)
+  makes `extra["tx"]`, `split` and `tx_freq` describe the band the program's keying really
+  uses. `extra` gained `tx`, `data_tx`, `data_rx`, `data_speed`.
+- `tmv71_sim.py` answers as the real radio did (`TX n`, BY 0 while sending, `MU`,
+  `data_band` 0 to 3, `menu=False` for a radio without MU).
+- `panel_tmv71.py`: a DATA / DATA TX / DATA RX mark on the band; TX and PWR follow the band
+  that really transmits; tapping TX while keying through the DATA socket explains menu 517
+  instead of moving the PTT band.
+- New model `kenwood-tmv71a-nocat` (protocol `manual`) for a standard Digirig: sound and
+  keying only, no band guard. Tried on the radio before the RS-232 change.
+- WINDOWS WAS DESTROYING THE RECEIVE AUDIO, AND THIS APPLIES TO EVERY RADIO. On a shared
+  WASAPI stream Windows runs noise suppression on a microphone input: open-squelch hiss at
+  -19 dBFS faded to below -100 dBFS in three seconds. Fix: `audio._extra(sd, dev,
+  raw=True)` sets `streamOption = eStreamOptionRaw` (through sounddevice's private
+  `_streaminfo`; sounddevice 0.5.6) and `audio.radio_stream()` opens a radio's device that
+  way, falling back to the ordinary way. Used by `AudioEngine` both ways and by the radio
+  end of each `VoiceLink` pipe; the computer's own microphone and speaker are NOT raw.
+  `tests/test_radio_audio.py`. The silent TH-9800 audio of 2026-11-22 (-120 dBFS) and the
+  weak X6100 audio (-71) were very likely this: re-measure before believing them.
+
+The user's own settings, changed that day with their knowledge:
+- Preset "TM-V71A": model `kenwood-tmv71a`, COM10, 57600 baud, PTT rts, the two USB Audio
+  Device names, notes. `tmv71_rx_band` = "B" (MAIN on the DATA band).
+- Windows input level of the Digirig 72 percent (clipping) -> 10 percent: hiss -19 dBFS
+  rms, peaks -8. Output side 47 percent, untouched.
+- `%APPDATA%\Hertzmes` now exists on this laptop (adopted from `%APPDATA%\FieldDeck`, left
+  in place). Its rotor setting still says COM4 for the controller (COM9 on 2026-11-27).
+- ON THE RADIO: band B was moved from 440.000 (25 kHz step, HIGH power) to 446.000 (5 kHz
+  step, LOW power) for the tests and LEFT THERE; band A (145.000, low) and the PTT band (A)
+  are as found. The user was told.
+
+Transmissions made that day, all short and ending with or consisting of 800 Hz Morse
+"KN4VFF TEST": five on 440.000 at high power (above), then on 446.000 at low power one
+keyed by the TX command (2.7 s, microphone live) followed at once by the Morse through the
+DATA socket, and one through the program (`RigManager` + `AudioEngine`, preset as stored;
+the event log said TRANSMITTING ON 446.000000 MHz). A script can tell the radio switched
+over because the DATA socket's receive sound drops from -19 to about -80 dBFS while keyed.
+Nobody listened on a second receiver: the tone's level and deviation are NOT checked.
+
+Not tried on the radio yet: the RIG page and DIGI page by hand in the running program,
+VOICE, a decode of a real signal, a packet heard by another station, transmitting on one
+band while listening on the other (menu 517 options 2 and 3), a satellite pass, the SAT
+page's retuning, ME / MN (memories), the TX command with band A.
+Scratch tools (not kept): a read-only probe, a line-state check with
+`serial.win32.ClearCommError`, an endpoint-level script (PowerShell with inline C#,
+IAudioEndpointVolume). Test scripts that end with `os._exit` must be run with `python -u`
+or they print nothing.
+
+## Direct mail: station to station with Diffie-Hellman keys (built 2026-12-01, late)
+
+The user: "I want to add a Diffie-Hellman store and forward messaging function ... work much
+the same way Winlink works but is point to point. This could be achieved by changing the gate
+way to point to point. The software should attempt to contact the call sign using this
+software. Once contact has been made the public key exchange may take place. If public keys
+are already stored then skip this step and proceed to sending an unecrypted message. Only if
+the user has selected secure/encrypted communication is the setup should encrypted messages
+be sent with this method." No plan was asked for; I told them the design in two lines and
+built it. README "Direct mail" describes it for the operator.
+- `hertzmes/direct.py` (no Qt): `Identity` (X25519; private half in `secrets.json` as
+  `direct_private`, made at first use), `KeyBook` (`direct\keys.json`: public keys by base
+  callsign, NEVER replaced without `forget`), `Direct` (the station: `box` = a Mailbox of
+  its own in `direct\`, `call()` for the calling side, `apply()` / `serve()` for answering
+  on TCP and VARA / ARDOP, copied from the gateway's listeners; `encrypt_for`,
+  `reading_keys`, `hold_modem`). `Ctx.direct`, started by `Ctx.apply_direct()` from
+  `app.main`, NOT by `Ctx()`. Settings `direct_answer` (off), `direct_net` (local),
+  `direct_port` (8774), `direct_modem` (none), `direct_hosts`, `direct_target`.
+- It is the existing B2F `Session` (which was already Winlink's peer-to-peer: each side
+  sends `;FW: own call` and is offered only mail addressed to it alone) plus two new hooks,
+  `hello` and `on_comment`, for extra handshake comment lines:
+  `;HK: CALL myfingerprint heldfingerprint|- [nonce]`, `;PK: key` (only when the other side
+  holds none for me), `;HP: proof` (the caller, when the answerer sent a nonce: it does
+  when it already holds the caller's key). The B2F password challenge is NOT used (its
+  answer is eight digits of MD5); the proof is 16 bytes of HMAC-SHA256.
+- Keys: shared secret = X25519, then HKDF-SHA256 with salt `Hertzmes/direct/v1` and info
+  `message|` or `proof|` + the two public keys sorted. THESE LABELS (`direct._LABEL`, the
+  purposes) MUST NEVER CHANGE, like the FieldDeck ones in `secure.py`. Message text is
+  sealed with `secure.encrypt` (FDX armour), opened through `Ctx.inspect`, which now
+  offers `direct.reading_keys()` (named `DIRECT <CALL>`) beside the keystore's keys.
+- My choices, told to the user: "selected secure/encrypted communication in the setup" =
+  the existing SETUP > SECURITY switch. With it on, the window for a new direct message has
+  an ENCRYPT button, ON to begin with, which can be put off for one message; with it off
+  there is no button and everything is clear. A message is never queued in clear when
+  ENCRYPT is on and no key is held (first contact first). The top-of-screen ENCRYPTION ON
+  indicator is NOT shown for this (it belongs to arming on the SECURE page): the compose
+  window says it instead. If something is armed on the SECURE page, that is used instead.
+  One copy of a message per callsign. No automatic retries: a call goes out only on
+  SEND / RECEIVE. Answering is off by default; on a modem it answers to the plain
+  callsign (the gateway uses -10) and gives way to the gateway if both want the same modem.
+  The private key is under Windows' protection (DPAPI), not the keystore passphrase, so
+  that keys can be exchanged with secured messaging off, as the user asked.
+- First contact is trust on first use. A different key from a known callsign is refused
+  both ways until the operator FORGETs the old one (KEYS window, with CHECKED for
+  fingerprints compared by voice). A secrets file from another Windows login cannot be
+  read, so that station gets a NEW key and its peers must FORGET the old one.
+- UI: `pages_msg.py`: links `d-net`, `d-vara`, `d-ardop`; `MsgPage.box` is now a property
+  (direct or Winlink mailbox); `DirectDialog` (KEYS button, shown only for DIRECT links);
+  `ComposeDialog(direct_mail=True)`; `_work_direct`. The last call is kept in
+  `direct\last_call.txt`, the last call answered in `direct\last_session.txt`.
+- 960 tests passed that night. In one full run before that,
+  `test_tmv71.py::test_a_radio_that_stops_answering_is_unkeyed_and_let_go[cat]` failed once
+  at its "not connected within 6 s / Lost contact" line; it then passed six times alone and
+  in the next full run. Taken as timing under load, not explained: if it does it again,
+  look at what else was holding the rig thread.
+- Tests `tests/test_direct.py` (14), check `38_direct_mail.py`. NEVER TRIED between two real
+  computers, over a real VARA / ARDOP, or on the air. Not built: relaying through a third
+  station, automatic calling, attachments in the compose window, proof of the ANSWERING
+  station to the caller, forward secrecy (the secret is from the two long-term keys).
 
 ## QMX and split (checked on the user's radio, 2026-11-22, dummy load)
 

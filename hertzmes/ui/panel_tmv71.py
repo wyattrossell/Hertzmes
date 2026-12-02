@@ -82,16 +82,20 @@ class TwoBandPanel(QWidget):
         if not x:
             return
         self.extra = x
+        tx = x.get("tx", x["ptt"])                # the band the program's keying transmits on
         for b, info in enumerate(x["bands"]):
-            if x["ptt"] == x["rx"]:
+            if tx == x["rx"]:
                 role = "MAIN + TRANSMIT" if b == x["rx"] else "SECOND RECEIVER"
             else:
                 role = "RECEIVE" if b == x["rx"] else "TRANSMIT"
             bits = [role]
-            if st.ptt and b == x["ptt"]:
+            if st.ptt and b == tx:
                 bits.append("ON AIR")
             elif info["busy"] is not None:
                 bits.append("BUSY" if info["busy"] else "quiet")
+            data = [w for w, key in (("TX", "data_tx"), ("RX", "data_rx")) if x.get(key) == b]
+            if data:                             # the side the sound interface (DATA socket) works on
+                bits.append("DATA" if len(data) == 2 else "DATA " + data[0])
             if info["shift"]:
                 bits.append(f"{info['shift']}{info['offset'] / 1e6:g}")
             if info["ctcss"]:
@@ -102,8 +106,8 @@ class TwoBandPanel(QWidget):
                 bits.append("NO TX HERE")
             self.band_btns[b].setText(f"{NAMES[b]}   {info['freq'] / 1e6:.4f} {info['mode']}\n" + "  ·  ".join(bits))
         self.main_btn.setText(f"MAIN: {NAMES[x['rx']]}")
-        self.tx_btn.setText(f"TX: {NAMES[x['ptt']]}")
-        level = x["bands"][x["ptt"]]["power"]
+        self.tx_btn.setText(f"TX: {NAMES[tx]}")
+        level = x["bands"][tx]["power"]
         self.power_btn.setText(f"PWR: {POWER[level] if level in (0, 1, 2) else '--'}")
         p = self.ctx.rig.preset
         self.ptt_btn.setText(f"PTT: {PTT_TEXT.get(p.ptt, p.ptt) if p else '--'}")
@@ -139,15 +143,27 @@ class TwoBandPanel(QWidget):
                       f"band {NAMES[1 - other]} is the uplink.")
 
     def _swap_tx(self) -> None:
-        if self.extra:
-            self.ctx.rig.do("set_ptt_band", 1 - self.extra["ptt"])
+        x = self.extra
+        if not x:
+            return
+        if x.get("tx", x["ptt"]) != x["ptt"] or (self._data_keyed() and x.get("data_tx") is not None):
+            self.ctx.info(f"With PTT: DATA the radio transmits on its DATA band, now band {NAMES[x['tx']]}. "
+                          "That is the radio's own menu 517: change it there, or choose PTT: MIC to "
+                          "transmit the microphone on either band.")
+            return
+        self.ctx.rig.do("set_ptt_band", 1 - x["ptt"])
+
+    def _data_keyed(self) -> bool:
+        p = self.ctx.rig.preset
+        return p is not None and p.ptt in ("rts", "dtr")
 
     def _power(self) -> None:
         x = self.extra
         if not x:
             return
-        level = x["bands"][x["ptt"]]["power"]
-        self.ctx.rig.do("set_power", ((level if level in (0, 1, 2) else 2) + 1) % 3, x["ptt"])
+        tx = x.get("tx", x["ptt"])
+        level = x["bands"][tx]["power"]
+        self.ctx.rig.do("set_power", ((level if level in (0, 1, 2) else 2) + 1) % 3, tx)
 
     def _ptt_method(self) -> None:
         rig = self.ctx.rig

@@ -58,6 +58,13 @@ data folder, never your real Hertzmes settings.
   pair of stand-ins in `tests/mail_server.py` on 127.0.0.1 (never a real provider), and
   the gateway listens on a spare port; about fifteen seconds.
 
+- `38_direct_mail.py` drives direct mail on the MSG page against a second station (the
+  program's own direct-mail code in a folder of its own) on 127.0.0.1: the DIRECT links
+  and their separate mailbox, a first contact that exchanges the keys, mail both ways, the
+  KEYS window (fingerprints, CHECKED, ANSWERING), the other station calling in and proving
+  its key, a message sealed with ENCRYPT once secured messaging is on, and a sealed message
+  shown as it came when that is off; a few seconds.
+
 - `20_satellite_radio.py` drives satellite radio work on the SAT page: the transponder
   window, Doppler to the simulated radio (receive and transmit), dial prompts and the pass
   plan for a radio tuned by hand, LISTEN / TALK and the RIG page's VOICE, and the SETUP

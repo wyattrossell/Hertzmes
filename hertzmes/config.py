@@ -163,6 +163,13 @@ DEFAULTS: dict[str, Any] = {
     "gateway_modem_call": "",     # the callsign the modem answers to ("" = own callsign with -10)
     "gateway_js8": True,          # take "MSG EMAIL address text" on JS8
     "js8_gateway": "",            # in the field: the gateway last used for e-mail by JS8
+    # direct mail (MSG page, the DIRECT links): station to station, no gateway
+    "direct_answer": False,       # answer other stations' direct-mail calls
+    "direct_net": "local",        # answer internet links: off | local (this computer) | lan (its network too)
+    "direct_port": 8774,
+    "direct_modem": "none",       # also answer calls through a modem: none | vara | ardop
+    "direct_hosts": {},           # callsign -> the internet address last used for it
+    "direct_target": "",          # the station last called
     "rotor": {"type": "none", "port": "", "baud": 9600, "host": "127.0.0.1:4533"},
 }
 

@@ -92,6 +92,15 @@ each band's FM calling frequency when its button is tapped, and offers only the 
 A Digirig needs Silicon Labs' CP210x driver before Windows gives it a COM port; without it
 the sound works but nothing can key the radio.
 
+**Windows and a radio's sound.** Windows runs its own "audio enhancements" on a microphone
+input, noise suppression among them, and to that a receiver's hiss, a packet burst or an
+SSTV picture is all noise: on a Digirig it faded open-squelch hiss to nothing within three
+seconds. Hertzmes therefore opens a radio's sound device "raw" (unprocessed), both ways; the
+computer's own microphone and speaker, used for VOICE, are opened the ordinary way. Set the
+Windows input level of the interface so that open-squelch hiss peaks around -10 dB on the
+DIGI page's level reading: a Digirig on a TM-V71A's DATA socket clipped at Windows'
+72 percent and was right at 10 percent.
+
 **Voice through the computer.** A sound interface takes the radio's speaker and microphone
 sockets, so VOICE on the RIG page (LISTEN on the SAT page) plays the radio on the
 computer's speaker, and while that page's PTT or TALK button is held the computer's
@@ -136,17 +145,32 @@ not been compared with the radio's own meter.
 
 The two-band FM mobile, which receives on one band while it transmits on the other. Its PC
 socket goes to a Digirig's serial side and its DATA socket to the Digirig's sound card.
-SETUP > RADIOS, maker Kenwood, model TM-V71A: the Digirig's COM port, 57600 baud (it has to
-match the radio's menu 519; AUTO-DETECT tries 57600, 38400, 19200 and 9600 with a question
-that only reads), the Digirig's two sound devices, and the PTT method.
+SETUP > RADIOS, maker Kenwood, model TM-V71A: the Digirig's COM port, the baud rate (it has
+to match the radio's menu 519, which takes effect when the radio is next switched on; AUTO-DETECT tries
+57600, 38400, 19200 and 9600 with a question that only reads), the Digirig's two sound
+devices, and the PTT method. On the radio this was tried with, one look at it took about
+270 ms at 9600 baud and 170 ms at 57600: use 57600.
 
-**Not yet tried on the radio.** The driver is written from LA3QMA's command reference
-(github.com/LA3QMA/TM-V71_TM-D710-Kenwood, revision 11) and from Hamlib's driver for the
-same radios, and is tested against a pretend TM-V71A (`hertzmes/rig/tmv71_sim.py`). Every
-command sent to the radio is written out in the first section of
-`hertzmes/rig/kenwood_tmv71.py` and nowhere else, so the wording can be checked and put
-right in one place. Neither source says what the radio answers to TX and RX, so any answer
-beginning with those letters is accepted.
+**The Digirig has to be the RS-232 kind for this.** The radio's PC socket speaks RS-232
+levels. Digirig's cables for this radio need a Digirig Mobile "preconfigured for RS-232"
+(or with its solder bridges changed); a standard one gets no answer at all from the PC
+socket, and nothing on the case tells the two apart. With a standard Digirig choose the
+model "TM-V71A / TM-D710 (no CAT: DATA socket only)" instead: sound and keying through the
+DATA socket, tuned by hand at the radio like any radio with no CAT. That way was tried on
+a real TM-V71A (receive sound, keying and a tone sent, 2026-12-01). The program then
+cannot read where the radio is, so it cannot refuse to key outside the amateur bands.
+
+**Tried on a real TM-V71A (2026-12-01)**, through a Digirig changed to RS-232, at 9600 baud and then 57600:
+reading and setting both sides, the PTT band, power, tones, the transmit check, and short
+identified transmissions keyed both ways, from the driver and through the program's own
+radio manager and sound engine. The radio went on answering while it transmitted. Not yet
+tried on it: a satellite pass on both bands, transmitting on one band while listening on
+the other, writing memory channels, the TM-D710. The driver is written from LA3QMA's command
+reference (github.com/LA3QMA/TM-V71_TM-D710-Kenwood, revision 11) and from Hamlib's driver
+for the same radios, and is also tested against a pretend TM-V71A
+(`hertzmes/rig/tmv71_sim.py`), which now answers as the real one did. Every command sent to
+the radio is written out in the first section of `hertzmes/rig/kenwood_tmv71.py` and nowhere
+else, so the wording can be checked and put right in one place.
 
 **The radio has no command that reads its S-meter.** All it will say is whether each band's
 squelch is open, so the panel shows BUSY or quiet for each band, not a meter.
@@ -156,19 +180,25 @@ and modes: both bands (frequency, mode, BUSY or quiet, tone, repeater shift, and
 transmits); tap a band to type its frequency. Below them: MAIN (which band is the main
 receiver, and so the satellite downlink; the other is the uplink), TX (which band
 transmits), PWR (HIGH, MEDIUM, LOW for the band that transmits), PTT (MIC or DATA, below),
-DUAL / ONE BAND, EVENTS and STOP TX.
+DUAL / ONE BAND, EVENTS and STOP TX. A band marked DATA is the one the sound interface
+works on (DATA TX and DATA RX when the radio's menu splits them).
 
 **Two ways to key it.** PTT: MIC sends the radio the TX command, and it transmits its own
 microphone. PTT: DATA keys the DATA socket with the Digirig's RTS line, and the radio
 transmits the computer's sound (digital modes, or TALK through the computer). The radio
-then transmits on its DATA BAND (menu 517), which no command reads: set that on the radio.
+then transmits on its DATA BAND (menu 517) whatever its PTT band is, and the sound the
+computer hears is that band's too. The program reads that menu setting from the radio (it
+never writes the menu), shows it on the panel, and counts that band as the one that
+transmits. Set MAIN to the same band, so that the frequency the program shows and logs is
+the one the computer is working on. To use the two bands separately through the computer,
+choose "A TX, B RX" or "A RX, B TX" in the radio's menu 517.
 
 **Where it will transmit.** A radio opened up for MARS / CAP transmits well outside the
 amateur bands, so the program refuses: it will not key the radio, and will not set a
 transmit frequency, unless the frequency is inside 144-148 or 430-450 MHz (the band edges
 themselves are refused too). The radio is asked afresh where it is each time, a repeater
-shift is taken into account, and when keying through the DATA socket both bands have to be
-inside, because the program cannot tell which of them will transmit. If the radio's knob
+shift is taken into account, and when keying through the DATA socket it is the DATA band
+that has to be inside (both bands, if the radio will not say which that is). If the radio's knob
 is turned out of band during a transmission, the transmission is stopped. Receiving is
 allowed wherever the radio tunes; the panel marks such a band NO TX HERE.
 
@@ -695,8 +725,15 @@ that must be confirmed, an ENCRYPTION ON indicator then stays at the top of ever
 and the program always starts in CLEAR. SIGNED leaves the text readable and adds a tag
 proving origin and integrity. Station-identification macros are always sent in clear.
 
-The encryption is standard AES-256-GCM. It has not been independently reviewed or
-certified for any government or military use.
+Direct mail (the DIRECT links of the MSG page) has an encryption of its own, which needs no
+key agreed beforehand: see "Direct mail" below. It too exists only while secured messaging
+is switched on here, and it is chosen message by message with the ENCRYPT button of the
+window the message is written in, not armed on the SECURE page. If something is armed on
+the SECURE page, that is used for a direct message as for anything else.
+
+The encryption is standard AES-256-GCM; direct mail's keys are agreed with X25519 and
+HKDF-SHA256. None of it has been independently reviewed or certified for any government or
+military use.
 
 ## Digital modes: what has been verified
 
@@ -1097,6 +1134,62 @@ messages for third parties have their own rules (97.115); VHF and UHF are simple
 Mail waiting, sent and held is kept in `gateway\` in the data folder, with the last
 session in `gateway\last_session.txt`. Tested against stand-in mail servers and a
 stand-in modem; **no real mail account, VARA, ARDOP or radio has been used with it yet.**
+
+## Direct mail: station to station, with exchanged keys
+
+Mail that goes straight from one Hertzmes station to another, stored until the other station
+is reached. It works the way Winlink does between a station and a gateway, without the
+gateway and without anybody else's network. Not yet tried between two real computers or over
+a real modem: everything below was tested with two copies of the program's own code talking
+over 127.0.0.1 or a pretend modem (`tests/test_direct.py`, screen check `38`).
+
+**Using it.** On the MSG page choose one of the DIRECT links: DIRECT: INTERNET, DIRECT: VARA or
+DIRECT: ARDOP. The page then shows the direct mailbox, which is separate from the Winlink one.
+NEW writes a message to a callsign (several callsigns: one copy each). It waits in the outbox.
+Put the station's callsign in the box beside the link (for the internet link its address too,
+as in `W1AW@192.168.1.20:8774`) and tap SEND / RECEIVE: this station calls that one, and in
+the one contact both hand over what they hold for each other. Nothing is retried by itself: a
+call goes out when you tap the button.
+
+**Being called.** KEYS > ANSWERING: ON makes this station answer other stations' direct-mail
+calls: on the internet link (this computer only, or your network, port 8774) and, if chosen,
+through a VARA or ARDOP modem, where it answers to the station's own callsign and keys the
+radio through the program like every other transmission. It is off until you switch it on.
+If the mail gateway has the same modem, the gateway keeps it. A station only takes mail
+written by the station that is calling and addressed to itself.
+
+**The keys.** Every station has one Diffie-Hellman key pair (X25519), made the first time
+direct mail is used. The private half stays on this computer, in the secrets file that
+Windows encrypts for your login. At the FIRST contact between two stations each sends the
+other its public half, and both keep them. At later contacts only a short fingerprint is
+named and the keys are not sent again. From its own private half and the other's public
+half, each station works out the same secret, which nobody listening can. It is used for two
+things:
+
+- *Proof.* A station whose key is already kept has to show, at every contact, that it still
+  holds the private half before any mail is handed to it. So somebody else using its
+  callsign gets nothing. This hides nothing: it is authentication.
+- *Encryption*, only when secured messaging is switched on in SETUP > SECURITY. The window
+  for a new direct message then has an ENCRYPT button, on to begin with, and says so; the
+  text is sealed with the key shared with that station (the same FDX form the SECURE page
+  uses; addresses and subject stay in clear), and ENCRYPT can be put off for one message.
+  A message cannot be sealed for a station not met yet: make a first contact, which
+  exchanges the keys, and write it then. With secured messaging off there is no ENCRYPT
+  button and everything goes in clear, keys or no keys. See "Encryption and the rules".
+
+**What the first contact cannot know** is whether the station that answered is the one you
+meant: whoever is first under a callsign has its key kept. So every key has a fingerprint
+(sixteen characters, shown under KEYS and in the session log at a first contact). Read it
+to the other operator by voice, then mark the station CHECKED. A kept key is never replaced:
+a station that turns up with a different one is turned away, and one that answers with a
+different one is not given anything, until you FORGET the old key under KEYS. After a
+reinstall, or with a secrets file made under another Windows login, a station has a new key
+and the stations that knew it have to FORGET the old one.
+
+Limits worth knowing: the shared secret comes from the two long-term keys, so if a private
+key is ever taken, mail sealed with it earlier can be read; the proof is one way (the
+caller proves itself to the station it calls); and a message addressed to two callsigns at
+once is not offered to either, which is why NEW makes one copy for each.
 
 ## Time
 

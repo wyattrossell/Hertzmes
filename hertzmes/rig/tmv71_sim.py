@@ -24,7 +24,9 @@ class TmV71Sim:
                    [1, 446_000_000, 0, 0, 0, 0, 0, 0, 8, 8, 0, 5_000_000, 0]]
         self.vm = [0, 0]                # 0 VFO, 1 memory, 2 call
         self.ctrl, self.ptt = A, A
-        self.data_band = A              # menu 517: the band the DATA socket transmits on
+        self.data_band = A              # menu 517 as MU gives it: 0 A, 1 B, 2 TX A / RX B, 3 TX B / RX A
+        self.data_speed = 0             # menu 518: 0 = 1200, 1 = 9600
+        self.menu = True                # False: a radio that does not understand MU
         self.power = [0, 0]
         self.single = 0                 # DL
         self.busy = [0, 0]
@@ -46,8 +48,12 @@ class TmV71Sim:
 
     def data_ptt(self, on: bool) -> None:
         if on and not self.data_tx:
-            self.sent.append(("data", self.tx_freq(self.data_band)))
+            self.sent.append(("data", self.tx_freq(self.data_tx_band)))
         self.data_tx = on
+
+    @property
+    def data_tx_band(self) -> int:
+        return (A, B, A, B)[self.data_band]
 
     # ---- the serial side -----------------------------------------------------------------
     def feed(self, data: bytes) -> bytes:
@@ -64,7 +70,7 @@ class TmV71Sim:
         head, _, rest = line.partition(" ")
         args = [a.strip() for a in rest.split(",")] if rest else []
         try:
-            known = head in ("ID", "TY", "FO", "VM", "BC", "TX", "RX", "BY", "PC", "DL", "ME", "MN")
+            known = head in ("ID", "TY", "FO", "VM", "BC", "TX", "RX", "BY", "PC", "DL", "ME", "MN", "MU")
             return getattr(self, "_" + head.lower())(args) if known else "?"
         except (ValueError, IndexError):
             return "?"
@@ -150,7 +156,13 @@ class TmV71Sim:
         if not self.tx:
             self.sent.append(("cat", self.tx_freq(self.ptt)))
         self.tx = True
-        return "TX"
+        return f"TX {self.ptt}"                  # as the real radio answered (band B: "TX 1")
+
+    def _mu(self, a):
+        if a or not self.menu:
+            return "?"                           # (the pretend radio's menu cannot be written)
+        f = "1,4,0,1,0,4,1,0,10,0,0,0,0,0,0,2,0,0,0,0,2,0,1,0,0,8,0,0,00,02,14,0D,0C,0E,0,0,0".split(",")
+        return "MU " + ",".join(f + [str(self.data_band), str(self.data_speed), "4", "1", "1"])
 
     def _rx(self, a):
         if a:
@@ -162,7 +174,8 @@ class TmV71Sim:
         if len(a) != 1:
             return "?"
         b = self._band(a[0])
-        return f"BY {b},{self.busy[b]}"
+        sending = (self.tx and b == self.ptt) or (self.data_tx and b == self.data_tx_band)
+        return f"BY {b},{0 if sending else self.busy[b]}"     # a band that is transmitting reads 0
 
     def _pc(self, a):
         b = self._band(a[0])
