@@ -62,6 +62,16 @@ def list_devices() -> tuple[list[str], list[str]]:
         return [], []
 
 
+def default_output() -> str:
+    """The name of the device Windows plays its own sounds on ("" when that cannot be told)."""
+    try:
+        sd = _sd()
+        idx = sd.query_hostapis(_hostapi_index(sd))["default_output_device"]
+        return sd.query_devices(idx)["name"] if idx >= 0 else ""
+    except Exception:
+        return ""
+
+
 def _find_device(sd, name: str, want_input: bool):
     """Device index for name, or the system default when name is blank."""
     api = _hostapi_index(sd)

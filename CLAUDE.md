@@ -962,6 +962,292 @@ built it. README "Direct mail" describes it for the operator.
   station, automatic calling, attachments in the compose window, proof of the ANSWERING
   station to the caller, forward secrecy (the secret is from the two long-term keys).
 
+## Digirig Lite: keying by the sound chip's own pin (built 2026-12-02, original laptop)
+
+The user: "I have now connected a digirig lite. let program this into the software as well. This
+primary used for handheld radio that use a kenwood two prong system." Later that day: "I have
+attached a tyt md-uv390 plus with dummy load. I have enable VOX now and you can test keying the
+radio". That permission was for that occasion: in a new session do not key it until the user
+says a dummy load or antenna is on it.
+
+WHAT IS TRUE, IN THE USER'S WORDS (they had a second radio listening): with the TYT's VOX OFF,
+"It did not transmit to the second radio." With VOX ON, "tested the ptt button in the software
+and now the second radio receive the tyt transmission". SO ON THIS RADIO THE HANDHELD PRESET
+ONLY TRANSMITS WITH THE RADIO'S OWN VOX SWITCHED ON. Why is not known (see the end of the list).
+AND MY OWN TEST WAS WRONG: I took the interface's receive sound going quiet while the pin was
+high as "the radio is transmitting", and wrote that the pin keys the radio. The receive sound
+goes quiet in exactly the same way with VOX off, when nothing is transmitted. The same mistake
+as the rotator's step count: a sign that the radio reacted is not a sign that it transmitted.
+Only a second receiver (or the user's eyes) says that. The measurements below are kept as
+measurements; read every "keyed" in them as "the pin was high and the radio reacted".
+- What it is: one CM108B sound chip (VID 0D8C PID 0012, the same chip and numbers as the sound
+  half of a Digirig Mobile), a HID interface (MI_03), NO serial port. PTT is the chip's GPIO 3,
+  high to transmit (Digirig's setup manual: "PTT via GPIO3 (also known as PTT by RA Board,
+  C-Media PTT or PTT by HID)", the preferred way; read 2026-12-02 through the web-fetch agent).
+  Its tone-operated keying (VOX, "experimental") is not used. The manual does not give the
+  polarity or the plug's pinout; "high = transmit" is taken from the programs it names (FLdigi's
+  C-Media PTT, VARA FM, SoundModem), none of which has an invert setting.
+- `hertzmes/rig/cm108.py` (no Qt, no extra package: SetupAPI and hid.dll through ctypes):
+  `report(on, gpio=3)` = `00 00 <values> <outputs> 00`, five bytes, as Dire Wolf's `cm108.c`
+  writes (read that day); `is_family` (that file's list of chips); `devices()`, `find(*sounds)`,
+  `standalone()`; `Line` (low on opening, low on closing; `set_line("cm108", on)`); `backend`
+  (`_Windows`, or `_Nowhere`; tests put a stand-in there).
+- WHICH interface is keyed is settled by the preset's sound devices: Windows gives the chip's
+  HID part and its sound endpoints the same container id (DEVPKEY_Device_ContainerId), and the
+  endpoints' names are the ones sounddevice shows. Seen on the real Lite: one HID path, sounds
+  "Microphone (2- USB Audio Device)" / "Speakers (2- USB Audio Device)", output report 5 bytes,
+  handle opens for writing. With one interface connected it is used whatever the preset says.
+  A Digirig Mobile's sound chip shows up the same way, but its pin is not wired to PTT.
+- PTT method `cm108` (`presets.PTT_METHODS`; the form calls it "Digirig Lite pin").
+  `RigManager._connect` opens `cm108.Line(cm108.find(preset.audio_out, preset.audio_in))` as
+  `_ptt_line`; `_key`, `_force_unkey` and the TM-V71's `data_keying` know the method. A manual
+  radio with this method needs no port (`build_rig` already returned a bare `ManualRig`).
+- Model `handheld-k1` (Generic, "Handheld, Kenwood two-pin plug (no CAT)", 2 m / 70 cm).
+- SETUP > RADIOS: for a no-CAT model the PTT method defaults to the pin, and the two sound
+  devices are filled in, when `cm108.standalone()` finds exactly one interface (= connected with
+  NO CP210x port present; my way of telling a Lite from a Mobile, told to the user).
+  AUTO-DETECT offers a HANDHELD preset the same way when nothing answers CAT. The pin without
+  any sound device chosen is refused at SAVE. The status line under the form now wraps: the
+  no-CAT hint had been pushing the window wider than 853 px (nobody had checked the width there).
+- `tests/conftest.py` (new) puts `cm108._Nowhere()` in `cm108.backend` for every test, so a Lite
+  left plugged in is never seen, opened or keyed by a test. Screen checks are scripts and do not
+  get that: `20` and `39` set it themselves.
+- `devtools/cm108_check.py`: lists; `--open` (handle only, writes nothing); `--level 5` (receive
+  level, raw stream); `--key 2 --allow-tx [--tone]` keys (10 s at most). That last one is the
+  first real trial, with the user watching the radio.
+- ON THE REAL LITE with a TYT MD-UV390 Plus on a dummy load (2026-12-02; nobody said what the
+  radio's screen showed, and there was no second receiver, so all of this is judged from the
+  interface's own receive sound, which changes when the radio switches to transmit):
+  - Idle (squelch shut): -62.4 dBFS rms, almost all of it a steady 1 kHz whine and its
+    harmonics (USB frame noise); -77.4 with those cut out. Before the radio was plugged in the
+    open input had read -23 with peaks at -4.7: that was not a radio.
+  - PIN HIGH, no sound: a click, then -81 dBFS for as long as the pin is high, a click, back
+    to -62.4. So the pin keys the radio, high = transmit, as assumed.
+  - Through the program (the stored HANDHELD preset, `RigManager`, `AudioEngine`, Morse
+    "KN4VFF TEST", 800 Hz): PTT ON by cm108, 6.1 s, the same drop and return, PTT OFF.
+  - A tone on the RIGHT channel alone, pin never opened: the same switch-over (-77.4 to -81.7
+    with the tone cut out), back within half a second of the tone ending. That is the Lite's
+    own tone-operated keying, and it means ANY SOUND ON THAT DEVICE'S RIGHT CHANNEL KEYS THE
+    RADIO, with no TX watchdog (a Windows sound sent there would). Hertzmes plays its transmit
+    sound on both channels, so during a transmission both keyings are on; harmless. The Lite
+    has a solder pad (JP1 "VOX") to cut if it is not wanted. The user was told.
+  - A loud tone (0.9) on the LEFT channel alone, with the radio's own VOX switched on by the
+    user: no change at all. So the radio's VOX did not key from the interface's sound, at
+    least at that level. Left is the channel that goes to the radio's microphone input
+    (Digirig: the right one is "unused"); THAT THE TONE REALLY MODULATES THE TRANSMITTER HAS
+    NOT BEEN CHECKED: it needs a second receiver, or the user's ear on another radio.
+  - Transmissions made: the pin alone 2 s; right-channel tone 6 s and 3 s; the program's 6 s.
+    The frequency is not known to me (the radio is tuned by hand) and was never stated.
+- WINDOWS HAD MADE THE LITE ITS DEFAULT SPEAKER AND MICROPHONE when it was plugged in (seen
+  2026-12-02: default playback "Speakers (2- USB Audio Device)"). With the tone keying above,
+  every Windows sound, and this program's own `QApplication.beep()` (dial prompts, the callsign
+  reminder), would key the radio. I did NOT change the Windows setting: the user was told to.
+  `audio.default_output()` is new, and `Ctx._rig_setup` now raises an error banner when a
+  radio is connected whose AUDIO TO RADIO device is Windows' default speaker (any radio; it
+  adds that the interface keys by itself for PTT method `cm108`). Check 39 looks at it.
+- Found by that run and changed: for a radio with no CAT the event log wrote "TRANSMITTING ON
+  0.000000 MHz". It now writes "TRANSMITTING (tuned by hand: noted as ... MHz)" or
+  "(... frequency not noted)" (`RigManager._poll`).
+  - Packet test, later that day (the user: "I have a second radio listening now", squelch
+    fully open): through the program's parts with the HANDHELD preset and the stored
+    `tx_level` 50 (amplitude 0.45), the APRS status packet
+    `KN4VFF>APZHMZ:>Hertzmes test, Digirig Lite, dummy load` (no path) three times two seconds
+    apart, then "KN4VFF TEST" in Morse. Each one keyed and unkeyed (open-squelch hiss -45 dBFS
+    fell to -62 for exactly each transmission). WHAT THE SECOND RADIO HEARD WAS ASKED OF THE
+    USER AND IS NOT KNOWN YET: read their answer in the transcript before saying the sound
+    path to the transmitter works. That radio was not connected to the computer, so nothing
+    was decoded.
+  - THE USER HEARD NOTHING on the second radio from that run (both radios were on dummy loads).
+    They then put antennas on both, lowest power, TYT squelch at 1, and asked for it again.
+    Sent: one 9 s transmission keyed by the pin (3 s nothing, 3 s 500 Hz on the LEFT channel
+    only, 3 s 1500 Hz on the RIGHT only), then the three packets and the Morse as before. The
+    radio switched over each time. What they heard is in their next message: carrier but no
+    tone = the sound is not reaching the microphone input (channel, cable, level); nothing at
+    all = frequency, CTCSS, or the TYT channel being DMR and not analog FM.
+  - Their answer: nothing transmitted to the second radio (VOX was off for that run and for
+    the one before). They turned VOX back on, pressed PTT in the program themselves (it was
+    received), and asked for the test again; the same sequence was sent a third time with VOX
+    on. What they heard of the tones, the packets and the Morse is in their next message.
+  - Their answer to the third run: "part 1 came through. the morse was very faint and hard to
+    hear." (Which of part 1's three pieces, and the packets, they did not say.) Windows had the
+    Lite's playback level at 47 percent = -10 dB, and the program's level was 0.45.
+  - Then a loudness ladder, each step its number in Morse and 2 s of 1000 Hz on both channels:
+    1 = Windows 47 percent, amplitude 0.45 (as before); 2 = 47 percent, 0.9 (+6 dB);
+    3 = 100 percent, 0.45 (+10 dB); 4 = 100 percent, 0.9 (+16 dB). The Windows level was put
+    back to 47 percent afterwards (`endpoint_level.ps1` in the scratch folder, by endpoint id).
+    Which step sounded right is in their next message: set the Windows playback level and
+    `tx_level` from it, and write the Windows level into the preset's notes.
+  - Their answer to the ladder: "the loudness was better but still hard to hear. keep turning
+    it up." THERE IS NOTHING LEFT TO TURN UP: step 4 was the Windows level at 100 percent (0 dB)
+    with amplitude 0.9, within 1 dB of the most the sound chip can put out. Stored settings were
+    left as they were (Windows 47 percent, `tx_level` 50). My reading, told to the user and NOT
+    confirmed: faint sound at full output AND no transmission without the radio's VOX both
+    point at the connection between the Lite and the radio (the two-pin plug not fully home
+    in the MD-UV390's socket, or a cable whose wiring does not suit it), not at levels. Also
+    seen: with the pin high the Lite's receive sound falls to -81 dBFS, BELOW the -62 it shows
+    with the squelch shut, which looks more like the pin pulling the receive line down than
+    like a radio muting its speaker. From memory, not checked: the MD-390 family's waterproof
+    socket is deeper than a Baofeng's and ordinary two-pin plugs often do not seat in it.
+    Asked of the user: push the plug fully home (or try the cable on a Baofeng), then with VOX
+    OFF press PTT in the program and see whether the TYT's light goes red.
+  - Their answer: plug pushed fully home, VOX off, "When connected in Hertzmes the PTT does not
+    key the radio." Looked up that day (Digirig's forum threads 1302, 2592, 2708, 3016 and the
+    Baofeng cable page, through the web-fetch agent): Digirig lists the TYT MD-UV390 as working
+    with the K1 data cable; PTT is ring 2 of the Digirig-side plug, pulled to the sleeve
+    (ground), which on the radio pulls the PTT line (3.3 V through 10k on a Baofeng) to ground;
+    the usual causes of "no PTT" there are the K1 plug not seating (moulding in the way) and a
+    cable with a broken or intermittent GROUND; Digirig's own test is to short ring 2 to the
+    sleeve on the free plug with the cable in the radio. Nothing there is about the Lite itself.
+    My reading, NOT confirmed: every symptom fits a missing ground between cable and radio
+    (weak receive sound with a 1 kHz whine, receive collapsing when PTT is pulled, faint
+    transmit sound, no keying, and VOX being set off by the disturbance). The user was asked
+    to do the ring-2-to-sleeve test and to try bridging the plug's sleeve to the radio's
+    antenna socket shell. Nothing in the program is known to be wrong.
+  - THE CAUSE, in the user's next message: "I do not have the correct cable ... I have a
+    BTECH-APRS-v01 that I connected to the digirig lite." EVERY RADIO RESULT ABOVE WAS MADE
+    WITH THAT CABLE, NOT WITH DIGIRIG'S. A BTECH APRS-K1 (marked APRS-V01) is a cable for a
+    phone's headset socket: no PTT wire, made to be used with the radio's own VOX (BTECH's
+    page and listings say so), and Digirig's forum says its wiring differs from Digirig's K1
+    cable. A phone plug has its ground on ring 2 and the radio's speaker on the sleeve; a
+    Digirig has PTT on ring 2 and ground on the sleeve. That accounts for all of it: no ground
+    until the pin pulls ring 2 down, the receive line shorted when it does, faint sound, no
+    keying, VOX tripping. Its exact wiring was not measured. So: the Lite's pin has still NOT
+    been tried with the right cable, and nothing above says the Lite or the program is at
+    fault. The user has no Digirig K1 cable to hand ("tonight").
+  - They asked whether that cable or the TYT programming cable can be used with the program.
+    Told them: the BTECH cable goes in the LAPTOP'S headset socket, not the Lite, with the
+    radio's VOX on and a preset whose PTT METHOD is "None (VOX)" and whose sound devices are
+    the laptop's own (then every laptop sound keys the radio, and the TX watchdog cannot
+    help); not set up yet, waiting for them to plug it in. The programming cable is USB data
+    to the radio's processor (the MD-380 family shows up as 0483:DF11; dmrconfig and qdmr
+    read and write its channel memory over it; FROM MEMORY and two search results, the cable
+    was not connected): no sound, no keying, no tuning with the maker's firmware, so it cannot
+    be the station link. What it could do is let Hertzmes program channels. OFFERED, NOT
+    BUILT, not asked for yet: it means either driving qdmr's `dmrconf` (GPLv3, a program to
+    install: ask first) or writing the codeplug protocol and a Windows USB driver path.
+  - Built for VOX cables that day: `dsp.vox_lead()` and setting `vox_lead_ms` (600). In
+    `DigiPage.transmit`, a preset with PTT "none" on a `manual` radio gets that much 1000 Hz
+    tone, as loud as the message, in front of every sound-card transmission, so the radio's
+    VOX has keyed before the message starts. Only for hand-tuned radios (my choice: on an HF
+    radio it would put a tone on the air and start FT8 late). Test in `test_radio_audio.py`.
+    NOT TRIED on a radio; whether 600 ms suits the TYT's VOX is not known.
+  - Screen check 39 ended with `os._exit(0)` and crashed (segmentation fault) on the way out
+    every time, after printing OK; `| tail` had hidden the exit code. It now ends like the
+    other checks. When running a check, look at its exit code as well as its last line.
+  - They also changed the HANDHELD preset's model to "TYT MD-390 / MD-380 in analog FM".
+  - NOT EXPLAINED: why the radio needs its VOX on. Either the pin does reach the radio's PTT
+    but this radio only honours an accessory PTT with VOX on, or the pin does not key it at
+    all and what keys it is its VOX hearing the interface (a loud left-channel tone alone did
+    not, on the dummy load, but the PTT button with no sound at all did, by their account).
+    The interface's own receive sound cannot tell these apart. The cable (Digirig's for
+    Baofeng / Kenwood two-pin) was not examined.
+  - Open-squelch hiss from the MD-UV390 reads -45 dBFS rms, peaks -34: low for decoding. The
+    handheld's volume knob sets it; the user was asked to turn it up (aim: about -20 rms).
+    Windows still had the Lite as its default speaker at that time.
+- Not tried on it yet: the RIG and DIGI pages by hand in the running program, VOICE, a decode
+  of a real signal (packet from another radio would do), the transmit level and deviation,
+  PTT METHOD "None (VOX)" using the right-channel keying on purpose.
+- In the user's own presets (program closed): "HANDHELD" = `handheld-k1`, PTT `cm108`, the two
+  "2- USB Audio Device" names, a note. The user was told.
+- Tests `tests/test_cm108.py` (15), check `39_digirig_lite.py`. 975 tests passed.
+  Check `20` failed once (an AssertionError, not captured) on its first run after these changes
+  and then passed three times running: not explained.
+  In the last full run of the day `test_gateway.py::test_js8_message_becomes_an_email_and_the_
+  answer_is_held_the_js8_way` failed once with PermissionError on `home.json.tmp` in
+  `config.save_json` (Windows had the scratch file open for a moment; nothing of the Lite
+  work is on that path); the gateway tests then passed three times running.
+- Not done: a GPIO number or inverted polarity per preset (every product uses pin 3, high);
+  the Lite's VOX keying; anything but Windows; telling a Lite from a Mobile by the USB tree.
+
+## Yaesu FT-891: THE REAL RADIO, CAT AND TRANSMIT WORK (2026-12-02, original laptop)
+
+The user: "I have connected my FT-891 to you now. I am using a digirig with all the proper
+cables ... I have a dummy load attached and the radio power turned down to 5w." Transmit
+permission was for that occasion.
+- What Windows shows: one USB hub (0424:2412) with a Silicon Labs CP2105 (VID 10C4 PID EA70,
+  serial not kept here: "Standard COM Port" COM11 and "Enhanced COM Port" COM12) and a C-Media
+  sound chip (0D8C:0012, "Microphone / Speakers (USB Audio Device)"). No CP2102N: this is not
+  the Digirig Mobile used with the TM-V71A. Which Digirig product it is was not asked.
+- CAT is COM12 (Enhanced), 38400 baud, answers with RTS low: `ID0650;`. COM11 was not opened
+  beyond an ID question it did not need to answer. pyserial gives the Standard port a location
+  (interface 1) and the Enhanced one none: `detect._interface()` now names them 1 and 0 from
+  the description, `build_rig` refuses the Standard port for a Yaesu, and the preset stores
+  `port_iface` "0" so it follows the right port. `tests/test_ft891.py` (3).
+- Read from the radio (questions only): `IF001014225000+000000200000;`, `MD02;` (USB),
+  `PC020;`, `SM0015;`, `KS020;`, `BI0;`, `ST0;`; `FT;` and `VS;` are not understood (`?;`).
+  Menus by `EXnnnn;`: 05-06 = 3 (38400), 05-07 = 2, 05-08 = 0, 07-12 = 0, 08-01 = 1,
+  08-03 = +1500, 08-04 = +1500, 08-09 = 1, 08-10 = 0, 08-11 = 050, 08-12 = 0, 11-08 = 0.
+  What each value means is FROM MEMORY of the manual (08-09 = REAR, 08-10 = DAKY): not checked.
+- THE RADIO SAID 20 W, NOT 5 (`PC020;`, in USB and in DATA-USB). I set `PC005;` before
+  transmitting, because 5 W is what the user said it was, and told them.
+- `cat_check.py COM12 yaesu-ft891 --mode`: frequency +1 kHz and back, mode CW and back: OK.
+  FA reads 14.225000 in USB and 14.224300 in DATA-USB on the same VFO (the radio moves the
+  display between the two modes). Whether a digital mode therefore lands 700 Hz from where
+  the program thinks (menus 08-03 / 08-04, both +1500) is NOT WORKED OUT: check against a
+  second receiver or a decode before trusting FT8 frequencies on this radio.
+- ONE TRANSMISSION, through `RigManager` and `AudioEngine` with the preset (PTT by CAT `TX1;`,
+  DATA-USB, 14.2243 MHz as the radio read, 6.3 s, 1500 Hz in four steps): the radio itself
+  reported transmitting throughout (`TX;`), and its meters over CAT (0 to 255) read:
+  audio 0.05 -> ALC 2, power 15; 0.10 -> ALC 27, power 33; 0.20 -> ALC 129, power 35;
+  0.40 -> ALC 212, power 35. So RM4 and RM5 are live, the ALC starts working at about 0.1
+  (Windows playback level 47 percent), and the stored `tx_level` 50 (0.45) is far too hot for
+  this radio: let the auto level bring it down, or start at 10.
+- RM6 (SWR) READ 255, FULL SCALE, AT EVERY STEP, with the power meter still showing output.
+  Either the load is not connected as the user thinks, or RM6 is not what the driver takes
+  it for on this radio. NO FURTHER TRANSMISSION was made; the user was asked to read the SWR
+  on the radio's own screen. Until that is answered do not trust `extra["swr"]` or the
+  "SWR is reading high" warning for this radio, and do not transmit again without asking.
+- The user checked the load ("it is connected correctly") and asked for it again. Second
+  transmission, 10 s steady 1500 Hz at 0.1, 5 W, DATA-USB, every meter read raw once a
+  second on the rig thread: `TX;` = 2 throughout; RM1 000 (015 on receive: the S-meter),
+  RM2 255, RM3 000, RM4 022 to 024 (ALC), RM5 033 (power), RM6 255, RM7 067 to 072 (drain
+  current, by its behaviour), RM8 not answered. So RM2 and RM6 both sit at exactly 255 while
+  transmitting and 000 on receive: that looks like "no reading" as much as like a real SWR.
+  What the radio's own screen showed was asked of the user (SWR bar, any HI-SWR warning,
+  power): read their answer before deciding what `extra["swr"]` means on this radio.
+- THEIR ANSWER: "SWR was high. display showed HI-SWR." SO RM6 IS THE SWR METER AND 255 WAS
+  TRUE: the radio was looking into a bad load both times, whatever the dummy load looks like
+  (the load itself, its coax or a plug). The driver's reading and the "SWR is reading high"
+  warning are right for this radio; what RM2 is remains unknown. DO NOT TRANSMIT WITH THIS
+  RADIO AGAIN until the user says the SWR problem is found. Two transmissions were made into
+  it at 5 W (6 s and 10 s); the radio's own protection was showing HI-SWR.
+  My scripts keyed through `RigManager` and `AudioEngine` directly, not through the DIGI
+  page, so the program's own SWR warning (it lives in `DigiPage._meters`) was never in play.
+- BUILT AT THE USER'S WORD ("I do want to protect the radio from HI-SWR"): `RigManager.
+  _swr_watch`. When a radio reports `extra["swr"]` (0 to 255) at `SWR_STOP` (200) or more on
+  `SWR_POLLS` (2) looks running during a transmission THIS PROGRAM started (PTT, or Morse from
+  the radio's keyer), it is stopped with a banner and an event-log line, and `_key` refuses
+  to key again for `SWR_HOLD_S` (15 s), so the gateway or a beacon does not go on hammering.
+  The operator's own microphone transmissions are not touched. Setting `swr_protect` (on; no
+  button). My choices, told to the user: 200 and not the warning's 77, so that a poor but
+  usable antenna is never cut off (Yaesu's scale is not checked; only 255 = HI-SWR is known);
+  15 s. `tests/test_swr_protect.py` (8), against a stand-in radio. NOT SEEN ON THE RADIO: no
+  transmission was made after it was built.
+- The user said to assume the dummy load is bad and to try again with an antenna "next
+  time". Then, while I was working: "when I key the radio with the handmic I do not receive
+  the HI-SWR warning. in fact the SWR is below 1." Told them: in SSB with nobody speaking the
+  radio puts out no power, so its SWR meter has nothing to read; that test does not clear the
+  load. Asked them to key by hand in FM or AM (a carrier) at 5 W and look again. THE CAUSE OF
+  THE HI-SWR IS THEREFORE STILL OPEN: a bad load or cable, or something that only happens on
+  a transmission through the DATA socket and CAT (RF getting into the interface's cables has
+  not been ruled out). Their answer decides which.
+- 987 tests passed at the end of that day (about 3 min 45 s), and checks 01, 15, 20, 26, 33
+  (TM-V71) and 39. Committed and pushed at the user's word ("once complete push and commit").
+- AUTO-DETECT on the real radio (`detect.scan`, questions only): COM11 passed over, "COM12:
+  Yaesu FT-891" at 38400 in 1.3 s, interface "0", and the preset it offers reads the radio.
+  The user had moved the radio to 14.19996 MHz by then: they are using it; leave it alone.
+- Receive sound: -56.7 dBFS rms on the dummy load (Windows input level 10 percent, left from
+  the TM-V71A on the same USB socket; menu 08-11 DATA OUT LEVEL 50). Not judged yet.
+- Windows had made this interface its default speaker and microphone too.
+- `cm108.standalone()` now takes ANY Silicon Labs serial port as "not a Lite" (it had looked
+  for the CP2102N only and called this interface a Digirig Lite).
+- In the user's presets: "FT-891" (yaesu-ft891, COM12, 38400, PTT cat, the two "USB Audio
+  Device" names, a note). Hertzmes was running while it was added: it has to be restarted to
+  see it, and saving a preset in the old window first would lose it. The user was told.
+- NOT TRIED: the keyer (`KS`, `BI1`, `KM1`, `KY6`: still from memory), the RIG and DIGI pages
+  by hand, a decode, the S-meter scale, split (the driver offers none for Yaesu; the radio
+  uses `ST`), AUTO-DETECT on these two ports, RTS keying on the Standard port.
+
 ## QMX and split (checked on the user's radio, 2026-11-22, dummy load)
 
 The QMX (firmware `VN1_04_010QMX`, USB VID 0483 PID A34C, COM12 that night) was found in

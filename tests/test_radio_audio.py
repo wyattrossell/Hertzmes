@@ -113,3 +113,21 @@ def test_tm_v71_without_cat_is_a_hand_tuned_two_band_radio():
     assert isinstance(build_rig(Preset("V71", model.id, ptt="rts", ptt_port="COM99")), ManualRig)
     with pytest.raises(Exception):
         build_rig(Preset("V71", model.id, ptt="rts"))               # a keying line needs a port
+
+
+# ---- a radio keyed by its own VOX --------------------------------------------------------------------------
+def test_a_vox_lead_is_a_tone_as_loud_as_the_message_in_front_of_it():
+    import numpy as np
+
+    from hertzmes import dsp
+
+    msg = (0.4 * np.sin(2 * np.pi * 1700 * np.arange(6000) / dsp.FS)).astype(np.float32)
+    out = dsp.vox_lead(msg, 500)
+    lead = out[:len(out) - len(msg)]
+    assert len(lead) == dsp.FS // 2 and np.array_equal(out[len(lead):], msg)     # the message itself untouched
+    assert abs(float(np.max(np.abs(lead))) - 0.4) < 0.01 and out.dtype == np.float32
+    spectrum = np.abs(np.fft.rfft(lead))
+    assert abs(np.fft.rfftfreq(len(lead), 1 / dsp.FS)[int(np.argmax(spectrum))] - 1000) < 5
+    assert abs(lead[0]) < 0.01 and abs(lead[-1]) < 0.01                             # no click at either end
+    assert len(dsp.vox_lead(msg, 0)) == len(msg) and len(dsp.vox_lead(msg, 100, rate=48_000)) == len(msg) + 4800
+    assert len(dsp.vox_lead(np.zeros(0, dtype=np.float32), 500)) == 0

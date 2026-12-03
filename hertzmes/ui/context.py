@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from .. import (decoders, direct, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
                 tracks, wsjtx)
+from .. import audio as sound_devices
 from ..audio import AudioEngine
 from ..config import Settings
 from ..geo import grid_to_latlon
@@ -52,6 +53,7 @@ class Ctx(QObject):
         self.settings = Settings()
         self.presets = PresetStore()
         self.rig = RigManager(self.settings.get("tx_timeout_s"))
+        self.rig.swr_protect = bool(self.settings.get("swr_protect"))
         # every tuning and PTT event, with the time, in radio_events.log
         self.events = eventlog.EventLog()
         self.rig.on_event = self.events.write
@@ -159,6 +161,14 @@ class Ctx(QObject):
         if connected and p is not None and p.model.protocol == "tmv71":
             # which side of a two-band radio is the receiver (the downlink); the other is the uplink
             self.rig.do("set_rx_band", 1 if self.settings.get("tmv71_rx_band") == "B" else 0)
+        if connected and p is not None and p.audio_out and p.audio_out == sound_devices.default_output():
+            # Windows' own sounds (and this program's beeps) would go out through the radio; an
+            # interface that keys on sound by itself (a Digirig Lite) would transmit them unasked
+            self.error(f"Windows is using this radio's sound interface ({p.audio_out}) as its default speaker: "
+                       "every Windows sound goes to the radio"
+                       + (", and this interface keys the radio by itself when it hears sound"
+                          if p.ptt == "cm108" else "")
+                       + ". Make the computer's own speaker the default in Windows' sound settings.")
 
     def speech_ptt(self, on: bool) -> None:
         """Said by the buttons that key the radio for speech (RIG page PTT, SAT page TALK)."""
@@ -181,6 +191,8 @@ class Ctx(QObject):
             self.colors = theme.colors(value)
         elif key == "tx_timeout_s":
             self.rig.tx_timeout_s = value
+        elif key == "swr_protect":
+            self.rig.swr_protect = bool(value)
         elif key == "rotor_north":
             self.rotor.correction = float(value or 0.0)
         elif key == "id_reminder_min":

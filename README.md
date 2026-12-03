@@ -92,6 +92,55 @@ each band's FM calling frequency when its button is tapped, and offers only the 
 A Digirig needs Silicon Labs' CP210x driver before Windows gives it a COM port; without it
 the sound works but nothing can key the radio.
 
+**A Digirig Lite (and other interfaces that key by the sound chip).** A Digirig Lite is a
+sound chip and nothing else: no serial port, so no RTS line and no driver to install. It keys
+the radio with a pin of the chip itself (GPIO 3 of the CM108B: what other programs call
+"C-Media PTT", "PTT by GPIO" or "CM108 PTT"). In SETUP > RADIOS choose PTT METHOD "Digirig
+Lite pin" and the interface's two sound devices; CAT PORT stays empty. The sound devices are
+also how Hertzmes knows WHICH interface to key when two are plugged in (a Digirig Mobile has
+the same sound chip), so they must be the interface's own, not "system default". For the
+usual handheld, the one with the Kenwood two-pin speaker-microphone plug (Baofeng, TYT,
+Kenwood, Wouxun, Quansheng), there is the model "Handheld, Kenwood two-pin plug" under
+Generic: 2 m and 70 cm, FM, tuned by hand. Quickest: plug the Lite in and tap AUTO-DETECT.
+When no radio answers CAT and such an interface is connected with no Digirig Mobile beside
+it, the form is filled in for that handheld; check it and SAVE. Everything a keying line
+does applies to the pin: the TX watchdog, STOP TX, and it is put low when the radio is
+connected, disconnected or the program closes. `devtools\cm108_check.py` lists the
+interfaces, measures the receive level, and (only with `--allow-tx`) keys for a few seconds.
+Tried on a real Digirig Lite (2026-12-02): the interface was found, matched to its sound
+devices, and its pin and sound driven by the program. It has NOT yet keyed a radio through
+the right cable: that evening's trials with a TYT MD-UV390 Plus were made, as it turned out,
+with a phone-style cable (below) in place of Digirig's, and with that cable the radio only
+transmitted with its own VOX on, faintly. Use Digirig's own cable for the radio (for these
+handhelds the Kenwood / Baofeng two-pin "K1" data cable), and do not go by the interface's
+receive sound going quiet to tell whether the radio is transmitting: only a second receiver
+shows that.
+
+**Phone-style cables (BTECH APRS-K1 and the like).** These are made for a phone's or a
+laptop's headset socket, not for a Digirig: they have no PTT wire, they rely on the radio's
+own VOX, and their plug is wired differently (a phone plug has ground where a Digirig has
+PTT), so in a Digirig or Digirig Lite they do not work. Plug such a cable into the computer's
+headset socket instead, switch the radio's VOX on, and make a preset with PTT METHOD "None
+(VOX)" and the computer's own headset sound devices. Hertzmes then plays a short tone before
+each sound-card transmission (setting `vox_lead_ms`, 600) so that the VOX has keyed before
+the message begins. Two things to know: every sound the computer makes goes to the radio and
+keys it, and the TX watchdog cannot unkey a radio that keys itself. Not yet tried on a radio.
+
+**A handheld's programming cable** (the USB cable that comes with a TYT and similar radios)
+carries data to the radio's processor for reading and writing its channel memory. It carries
+no sound and cannot key or tune the radio, so it cannot connect the radio to Hertzmes for
+operating. Hertzmes does not program channels through it (not built).
+
+One thing to know about a Digirig Lite: it also keys the radio by itself whenever there is
+sound on the RIGHT channel of its playback device (its "PTT by tone"; seen on the real one,
+it lets go within half a second of the sound ending). Hertzmes does not rely on that, but its
+transmit sound is on both channels, so the two agree. Anything else that plays sound to that
+device, a Windows notification for one, would key the radio too, and the TX watchdog knows
+nothing of it: do not let the Lite be Windows' default playback device (Windows tends to make
+it so when it is plugged in; Hertzmes says so when you connect a radio whose sound interface
+is the default speaker). The Lite has a solder pad for switching that keying off. A radio's own VOX is a third thing: with the MD-UV390's
+VOX on, a loud tone from the interface did not key it.
+
 **Windows and a radio's sound.** Windows runs its own "audio enhancements" on a microphone
 input, noise suppression among them, and to that a receiver's hiss, a packet burst or an
 SSTV picture is all noise: on a Digirig it faded open-squelch hiss to nothing within three
@@ -109,6 +158,17 @@ for a transmission keyed by a digital mode or the mail gateway, and keying goes 
 the same TX watchdog as everything else. It needs the preset to name the radio's own
 sound devices, and Windows' default microphone and speaker to be the computer's own.
 Tested against stand-in sound devices only.
+
+**A transmission into no antenna is stopped.** Some radios report their SWR meter over CAT
+while they transmit (Yaesu's FT-891 and its relatives do). When that meter sits at the top
+of its scale, which is what a missing antenna, a broken cable or a failed load looks like,
+Hertzmes stops the transmission it started after about half a second, says why, and does not
+key the radio again for 15 seconds, so that the mail gateway, a beacon or a contact in
+progress does not go on sending into nothing. A transmission you key yourself at the radio is
+not touched, and an antenna that is merely poor is only warned about (on the DIGI page), not
+cut off. Setting `swr_protect` (on). Seen to be needed on a real FT-891, whose meter read
+full scale with HI-SWR on its screen while the program carried on; the stop itself has only
+been tried against a stand-in radio.
 
 ### Xiegu X6100
 
@@ -140,6 +200,24 @@ and a half and the radio still says it is receiving, a red message says nothing 
 out and to look at the radio. Receive audio arrives (very quiet on a
 dummy load; nothing was there to decode). The S-meter is shown on Icom's scale, which has
 not been compared with the radio's own meter.
+
+### Yaesu FT-891
+
+Tried on a real FT-891 (2026-12-02) on a dummy load. The radio's own USB socket gives two
+serial ports: choose the one Windows calls "Enhanced COM Port" as CAT PORT (the "Standard"
+one only carries keying lines, and Hertzmes refuses it as a CAT port), at the speed of the
+radio's menu 05-06 (38400 here). PTT METHOD "CAT command"; the sound devices are the sound
+interface's on the DATA socket. For sound-card modes put the radio in a DATA mode with menu
+08-09 DATA IN SELECT on REAR.
+
+What was seen: frequency and mode read and set, and one transmission keyed by CAT with the
+program's own sound, during which the radio reported that it was transmitting and its ALC
+and power meters followed the audio. The ALC began to work at about a tenth of full audio:
+start with a low TX level and leave the automatic level on. The SWR reading over CAT is the
+radio's real SWR meter: it read full scale while the radio's own screen showed HI-SWR (why
+it did, on what was meant to be a dummy load, was still being looked into). Not settled: the radio shows a frequency 700 Hz
+lower in DATA-USB than in USB, which has not been checked against where a digital signal
+really lands. Not tried: Morse from the radio's keyer, split.
 
 ### Kenwood TM-V71A (and TM-D710)
 
@@ -964,9 +1042,9 @@ down for the next transmission; if it never moved, the level is stepped up until
 does, and then held under that. A high SWR reading raises a warning. Setting
 `tx_auto_level` (on). The meters' scale has not been checked against the radio's own.
 
-**TYT MD-390 / MD-380 as an FM radio.** In analog FM, on a Digirig with the two-pin cable
-(the same plug as a Baofeng), it works like any radio with no CAT: maker TYT, model
-"MD-390 / MD-380 in analog FM". Its DMR speech cannot be decoded (the voice coder is
+**TYT MD-390 / MD-380 as an FM radio.** In analog FM, on a Digirig or Digirig Lite with the
+two-pin cable (the same plug as a Baofeng), it works like any radio with no CAT: maker TYT, model
+"MD-390 / MD-380 in analog FM" (on a Lite with PTT METHOD "Digirig Lite pin"). Its DMR speech cannot be decoded (the voice coder is
 proprietary).
 
 ## HamQTH: who is that, and a copy of the log

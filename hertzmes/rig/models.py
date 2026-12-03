@@ -146,6 +146,10 @@ MODELS: list[RadioModel] = [
     # keying line, tuned by hand
     RadioModel("manual", "Generic", "No CAT: audio + PTT line (handheld)", "manual", 0,
                data_mode=False, cat_ptt=False, coverage="any"),
+    # the usual handheld: speaker-microphone socket with the Kenwood two-pin plug (Baofeng, TYT,
+    # Kenwood, Wouxun, Quansheng...), on a Digirig Lite or the like
+    RadioModel("handheld-k1", "Generic", "Handheld, Kenwood two-pin plug (no CAT)", "manual", 0,
+               data_mode=False, cat_ptt=False, coverage="2m/70cm"),
     RadioModel("sim", "Generic", "Simulator (no radio)", "sim", 0, coverage="any"),
 ]
 

@@ -65,6 +65,11 @@ data folder, never your real Hertzmes settings.
   its key, a message sealed with ENCRYPT once secured messaging is on, and a sealed message
   shown as it came when that is off; a few seconds.
 
+- `39_digirig_lite.py` drives a handheld on a sound interface that keys by its own chip (a
+  Digirig Lite): what SETUP > RADIOS offers for it, AUTO-DETECT finding it, the RIG page's
+  PTT moving the interface's pin, never left keyed on disconnect. The interface, sound
+  devices and serial ports are stand-ins; a few seconds.
+
 - `20_satellite_radio.py` drives satellite radio work on the SAT page: the transponder
   window, Doppler to the simulated radio (receive and transmit), dial prompts and the pass
   plan for a radio tuned by hand, LISTEN / TALK and the RIG page's VOICE, and the SETUP
@@ -156,6 +161,10 @@ stop only that check's own process.
 
 A check that fills in an account must have the stand-in's address stored in the settings
 before it presses any button: `16` once sent a made-up login to the real hamqth.com.
+
+A check that looks at the SETUP form for a radio with no CAT must put a stand-in in
+`cm108.backend` first (`20` and `39` do): otherwise a Digirig Lite left plugged in changes
+what the form offers. pytest does this for every test (`tests/conftest.py`).
 
 No screen check touches a real radio. Checks of a connected radio are done by hand with
 `devtools/cat_check.py` (never keys).

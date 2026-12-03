@@ -8,6 +8,25 @@ from numpy.lib.stride_tricks import sliding_window_view
 FS = 12000            # internal audio sample rate for every modem, Hz
 
 
+def vox_lead(samples, ms: float, rate: int = FS, tone_hz: float = 1000.0):
+    """`samples` with `ms` of steady tone in front, as loud as the samples' own peak. For a
+    radio that is keyed by its own VOX: the VOX needs a moment of sound before it transmits,
+    and without this the beginning of the message is what it spends that moment on."""
+    import numpy as np
+
+    samples = np.asarray(samples, dtype=np.float32)
+    n = int(rate * max(0.0, ms) / 1000)
+    if n <= 0 or not len(samples):
+        return samples
+    peak = float(np.max(np.abs(samples)))
+    tone = peak * np.sin(2 * np.pi * tone_hz * np.arange(n) / rate)
+    ramp = min(n // 2, int(rate * 0.005))
+    if ramp:
+        tone[:ramp] *= np.linspace(0, 1, ramp)
+        tone[-ramp:] *= np.linspace(1, 0, ramp)
+    return np.concatenate([tone.astype(np.float32), samples])
+
+
 def lowpass_taps(ntaps: int, cutoff_hz: float, fs: float) -> np.ndarray:
     """Hamming-windowed sinc low-pass with unity DC gain."""
     n = np.arange(ntaps) - (ntaps - 1) / 2

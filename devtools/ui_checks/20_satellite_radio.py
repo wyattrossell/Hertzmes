@@ -27,6 +27,7 @@ sys.excepthook = _hook
 
 from hertzmes import audio, sat
 from hertzmes.rig import Mode
+from hertzmes.rig import cm108
 from hertzmes.rig import manager as mgr_mod
 from hertzmes.rig.other import ManualRig
 from hertzmes.rig.presets import Preset
@@ -36,6 +37,7 @@ from hertzmes.ui.pages_track import SatRadio
 from tests.test_sat import ISS_TLE, FakeSd, Line
 
 sat.tle_cache_path().write_text(ISS_TLE)
+cm108.backend = cm108._Nowhere()       # a Digirig Lite left plugged in must not change what the form offers
 
 app = QApplication([])
 app.setStyle("Fusion")

@@ -16,7 +16,9 @@ from .other import HamlibRig, ManualRig, SdrRig, SimRig
 from .transport import SerialTransport, TcpTransport, parse_hostport
 from .yaesu_legacy import YaesuLegacyRig
 
-PTT_METHODS = ["cat", "rts", "dtr", "none"]   # "none" = VOX / radio-side keying
+# "cm108" = a pin of the sound interface's own chip (a Digirig Lite: see cm108.py);
+# "none" = VOX / radio-side keying
+PTT_METHODS = ["cat", "rts", "dtr", "cm108", "none"]
 
 
 @dataclass
@@ -152,6 +154,12 @@ def build_rig(preset: Preset) -> Rig:
         cls = XieguRig if model.maker == "Xiegu" else IcomRig
         return cls(lambda: SerialTransport(port, baud), model, preset.civ or model.civ)
     if proto == "yaesu":
+        from .detect import CP2105, list_ports
+
+        info = next((p for p in list_ports() if p.device == port), None)
+        if info and (info.vid, info.pid) == CP2105 and info.interface == "1":
+            raise RigError(f"{port} is the radio's keying port (\"Standard COM Port\"), not CAT: choose the "
+                           "other USB serial port the radio provides, the \"Enhanced COM Port\"")
         return YaesuRig(lambda: SerialTransport(port, baud), model)
     if proto in ("kenwood", "elecraft", "qrplabs"):
         return KenwoodRig(lambda: SerialTransport(port, baud), model)

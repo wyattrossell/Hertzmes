@@ -53,6 +53,21 @@ class Detection:
 # (interface 2) is CAT; the first (interface 0) is the radio's own system console, which
 # takes whatever is sent to it as typing at a log-in prompt.
 CH342 = (0x1A86, 0x55D2)
+# A Yaesu's own USB socket (FT-891, FT-991A...) is a Silicon Labs CP2105: two serial ports with
+# one serial number. The "Enhanced" one (interface 0) is CAT; the "Standard" one (interface 1)
+# carries only the RTS / DTR lines the radio can be keyed by. Seen on an FT-891, 2026-12-02:
+# the system gives interface 1 a location and interface 0 none, so the name is gone by too.
+CP2105 = (0x10C4, 0xEA70)
+
+
+def _interface(p) -> str:
+    m = re.search(r":\w+\.(\d+)$", getattr(p, "location", None) or "")       # "1-2.4:x.2" -> "2"
+    if m:
+        return m.group(1)
+    if (p.vid, p.pid) == CP2105:
+        text = (p.description or "").lower()
+        return "0" if "enhanced" in text else "1" if "standard" in text else ""
+    return ""
 
 
 def list_ports() -> list[PortInfo]:
@@ -60,9 +75,8 @@ def list_ports() -> list[PortInfo]:
 
     out = []
     for p in sorted(lp.comports(), key=lambda p: p.device):
-        m = re.search(r":\w+\.(\d+)$", getattr(p, "location", None) or "")       # "1-2.4:x.2" -> "2"
         out.append(PortInfo(p.device, p.description or "", p.serial_number or "",
-                            p.vid or 0, p.pid or 0, m.group(1) if m else ""))
+                            p.vid or 0, p.pid or 0, _interface(p)))
     return out
 
 

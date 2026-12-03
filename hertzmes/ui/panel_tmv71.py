@@ -11,13 +11,14 @@ from ..rig.kenwood_tmv71 import HAM_TEXT, POWER
 from .widgets import FormDialog, button, label, touch_scroll
 
 NAMES = ("A", "B")
-PTT_TEXT = {"cat": "MIC", "rts": "DATA", "dtr": "DTR", "none": "VOX"}
+PTT_TEXT = {"cat": "MIC", "rts": "DATA", "dtr": "DTR", "cm108": "DATA", "none": "VOX"}
 PTT_HELP = {
     "cat": "PTT by CAT: the radio transmits its own microphone. For speech with the radio's microphone.",
     "rts": "PTT through the DATA socket (the sound interface's RTS line): the radio transmits the computer's "
            "sound and mutes its microphone. For digital modes, and for TALK through the computer. It "
            "transmits on the radio's DATA BAND (menu 517).",
 }
+PTT_HELP["cm108"] = PTT_HELP["rts"].replace("the sound interface's RTS line", "the sound interface's own keying pin")
 
 
 class EventsDialog(QDialog):
@@ -155,7 +156,7 @@ class TwoBandPanel(QWidget):
 
     def _data_keyed(self) -> bool:
         p = self.ctx.rig.preset
-        return p is not None and p.ptt in ("rts", "dtr")
+        return p is not None and p.ptt in ("rts", "dtr", "cm108")
 
     def _power(self) -> None:
         x = self.extra
@@ -172,14 +173,16 @@ class TwoBandPanel(QWidget):
         if rig.state.ptt:
             self.ctx.error("Stop transmitting before changing how the radio is keyed.")
             return
-        method = "rts" if rig.preset.ptt == "cat" else "cat"
+        if rig.preset.ptt != "cat":
+            self._line_method = rig.preset.ptt       # how the DATA socket is keyed on this interface
+        method = getattr(self, "_line_method", "rts") if rig.preset.ptt == "cat" else "cat"
         stored = self.ctx.presets.get(rig.preset.name)
         for p in {id(rig.preset): rig.preset, id(stored): stored}.values():
             if p is not None:
                 p.ptt = method
         self.ctx.presets.save()
-        self.ptt_btn.setText(f"PTT: {PTT_TEXT[method]}")
-        self.ctx.info(PTT_HELP[method])
+        self.ptt_btn.setText(f"PTT: {PTT_TEXT.get(method, method)}")
+        self.ctx.info(PTT_HELP.get(method, PTT_HELP["rts"]))
 
     def _dual(self) -> None:
         if self.extra:

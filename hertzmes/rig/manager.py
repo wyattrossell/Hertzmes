@@ -12,6 +12,7 @@ import time
 
 from PySide6.QtCore import QObject, Signal
 
+from . import cm108
 from .base import Mode, Rig, RigError, RigState
 from .presets import Preset, build_rig
 from .transport import SerialTransport
@@ -20,6 +21,16 @@ POLL_INTERVAL = 0.25
 MAX_POLL_FAILS = 4
 PTT_CONFIRM_S = 1.5          # how long a radio is given to report that it has started transmitting
 PASS_STALL_S = 3.0           # a satellite pass being worked must say it is still running this often
+# A radio that reports its SWR meter while transmitting (0 to 255; a Yaesu does): at or above
+# SWR_STOP on SWR_POLLS looks running, a transmission this program started is stopped, and for
+# SWR_HOLD_S nothing keys the radio again, so that something sending by itself (the mail gateway,
+# a beacon, a contact in progress) does not go on hammering a transmitter that has no antenna.
+# 255 is what an FT-891 read while its own screen showed HI-SWR (2026-12-02). 200 is my choice:
+# far above what a usable antenna reads on Yaesu's scale (about 3:1 is said to be near 77 to 126;
+# NOT checked), so that a poor but workable antenna is never cut off.
+SWR_STOP = 200
+SWR_POLLS = 2
+SWR_HOLD_S = 15.0
 NOT_TRANSMITTING = ("PTT is on but the radio reports that it is receiving: nothing is going out. "
                     "Check the radio: a menu or tool screen left open (SWR scan, for one), a "
                     "transmit lock, or a protection warning.")
@@ -34,6 +45,10 @@ class RigManager(QObject):
     def __init__(self, tx_timeout_s: float = 180, parent=None):
         super().__init__(parent)
         self.tx_timeout_s = tx_timeout_s
+        self.swr_protect = True              # stop transmitting into an antenna the radio says is not there
+        self.swr_hold_s = SWR_HOLD_S
+        self._swr_bad = 0                    # looks running with the SWR meter at the top
+        self._swr_until = 0.0                # no keying before then: the last transmission was stopped for SWR
         self.state = RigState()
         self.preset: Preset | None = None
         self.connected = False
@@ -213,12 +228,16 @@ class RigManager(QObject):
         try:
             rig = build_rig(preset)
             rig.open()
-            if preset.ptt in ("rts", "dtr") and preset.ptt_port:
-                try:
+            try:
+                if preset.ptt in ("rts", "dtr") and preset.ptt_port:
                     self._ptt_line = SerialTransport(preset.ptt_port, 9600)
-                except RigError:
-                    rig.close()
-                    raise
+                elif preset.ptt == "cm108":
+                    # a pin of the sound interface's own chip (a Digirig Lite): the interface
+                    # is the one this preset's sound devices belong to
+                    self._ptt_line = cm108.Line(cm108.find(preset.audio_out, preset.audio_in))
+            except RigError:
+                rig.close()
+                raise
         finally:
             self.busyChanged.emit(False)
         self._rig, self.preset, self._fails = rig, preset, 0
@@ -244,6 +263,7 @@ class RigManager(QObject):
         was = self.connected
         self._rig, self._ptt_on, self.connected = None, False, False
         self._keyed_by, self._alive_until, self._cw_until = "", 0.0, 0.0
+        self._swr_bad, self._swr_until = 0, 0.0
         self._want_freq = self._want_tx = None
         if was:
             self._event(f"DISCONNECTED{': ' + reason if reason else ''}")
@@ -266,6 +286,10 @@ class RigManager(QObject):
     def _key(self, on: bool) -> None:
         if on and getattr(self._rig, "receive_only", False):
             raise RigError("This is a receiver: it cannot transmit.")
+        if on and time.monotonic() < self._swr_until:
+            raise RigError(f"Not transmitting: the last transmission was stopped {self._swr_ago():.0f} s ago because "
+                           "the radio's SWR meter was at the top of its scale. Check the antenna, its cable and "
+                           f"plugs. It can be tried again in {self._swr_until - time.monotonic():.0f} s.")
         method = self.preset.ptt if self.preset else "cat"
         if not on and self._keyed_by:
             method = self._keyed_by              # unkey the way it was keyed, whatever the preset says now
@@ -280,9 +304,46 @@ class RigManager(QObject):
                 self._ptt_line.set_line(method, on)
             else:
                 self._rig.set_line(method, on)
+        elif method == "cm108":
+            if self._ptt_line:
+                self._ptt_line.set_line(method, on)
+            elif on:
+                raise RigError("the sound interface's keying pin is not open")
         elif on:
             raise RigError("PTT is set to NONE (VOX) for this preset")
         self._keyed_by = method if on else ""
+
+    def _swr_ago(self) -> float:
+        return self.swr_hold_s - (self._swr_until - time.monotonic())
+
+    def _swr_watch(self, st) -> bool:
+        """Stop a transmission of ours that the radio's own SWR meter says is going nowhere.
+        True when it has just been stopped."""
+        ours = self._ptt_on or time.monotonic() < self._cw_until
+        swr = (st.extra or {}).get("swr") if st.ptt and ours else None
+        if swr is None or swr < SWR_STOP:
+            self._swr_bad = 0
+            return False
+        self._swr_bad += 1
+        if self._swr_bad < SWR_POLLS or not self.swr_protect:
+            return False
+        self._swr_bad = 0
+        self._swr_until = time.monotonic() + self.swr_hold_s
+        why = (f"TRANSMISSION STOPPED: the radio's SWR meter is at the top of its scale ({swr} of 255). The "
+               "antenna, its cable or a plug is not connected or has failed. Nothing is sent for "
+               f"{self.swr_hold_s:.0f} s; check the antenna before trying again.")
+        if self._cw_until:
+            self._cw_until = 0.0
+            try:
+                self._rig.stop_cw()              # the radio was keying Morse by itself
+            except RigError:
+                pass
+        if self._ptt_on:
+            self._drop(why)
+        else:
+            self._event(why)
+            self.error.emit(why)
+        return True
 
     def _set_ptt(self, on: bool) -> None:
         self._need_rig()
@@ -315,7 +376,7 @@ class RigManager(QObject):
                 rig.set_ptt(False)               # and by CAT as well, however it was keyed
             except RigError as e:
                 failed = failed or e
-        for line in ("rts", "dtr"):
+        for line in ("rts", "dtr", "cm108"):
             try:
                 (self._ptt_line or rig).set_line(line, False)
             except RigError:
@@ -353,7 +414,7 @@ class RigManager(QObject):
                        "The transmitter has been unkeyed.")
         if hasattr(self._rig, "data_keying") and self.preset is not None:
             # a two-band radio transmits on a different band when keyed through its DATA socket
-            self._rig.data_keying = (self._keyed_by or self.preset.ptt) in ("rts", "dtr")
+            self._rig.data_keying = (self._keyed_by or self.preset.ptt) in ("rts", "dtr", "cm108")
         try:
             st = self._rig.poll()
         except RigError as e:
@@ -382,10 +443,17 @@ class RigManager(QObject):
                   and (self._tx_seen or getattr(self._rig, "ptt_readback", False))):
                 self._tx_warned = True
                 self.error.emit(NOT_TRANSMITTING)
+        if self._swr_watch(st):
+            st.ptt = False                       # this look was taken while it was still sending
         st.ptt = st.ptt or self._ptt_on or time.monotonic() < self._cw_until
         if self._ptt_on and not self._tx_logged:
             self._tx_logged = True               # read from the radio itself, just after it was keyed
             hz = st.tx_freq if st.split and st.tx_freq else st.freq
-            self._event(f"TRANSMITTING ON {hz / 1e6:.6f} MHz")
+            if self.cat:
+                self._event(f"TRANSMITTING ON {hz / 1e6:.6f} MHz")
+            else:
+                # tuned by hand: the program cannot know where it is, only what was noted here
+                self._event("TRANSMITTING (tuned by hand: "
+                            + (f"noted as {hz / 1e6:.6f} MHz)" if hz else "frequency not noted)"))
         self.state = st
         self.stateChanged.emit(st)

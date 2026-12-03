@@ -69,6 +69,7 @@ DEFAULTS: dict[str, Any] = {
     "edge_margin": 16,       # px of dead border kept free of touch targets
     "fullscreen": False,
     "tx_timeout_s": 180,     # PTT watchdog
+    "swr_protect": True,     # stop a transmission when the radio's SWR meter is at the top of its scale
     "id_reminder_min": 10,   # remind the operator to give the callsign this often during speech (0 = never)
     "tmv71_rx_band": "A",    # TM-V71A: the band that receives (the satellite downlink); the other transmits
     "sat_rate_hz": 2,        # SAT page: how often the pass is worked out and the radio's Doppler corrected
@@ -104,6 +105,7 @@ DEFAULTS: dict[str, Any] = {
     "osk": False,            # built-in on-screen keyboard
     "tx_auto_level": True,   # set the digital transmit audio from the radio's ALC meter, where it reports one
     "tx_level": 50,          # digital transmit audio level, percent
+    "vox_lead_ms": 600,      # tone played first so a hand-tuned radio's own VOX has keyed before the message starts
     "digi_freq": 1000,       # audio frequency for keyboard modes, Hz
     "slot_freq": 1500,       # lowest transmit tone for FT8/FT4, Hz
     "digi_mode": "FT8",

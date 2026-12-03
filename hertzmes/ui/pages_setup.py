@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QLi
 
 from .. import audio, bandplan, calib, openrotator, sdr
 from ..geo import grid_to_latlon
-from ..rig import detect, models
+from ..rig import cm108, detect, models
 from ..rig.presets import PTT_METHODS, Preset, from_detection
 from ..rotor import ROTOR_TYPES
 from .theme import THEMES
@@ -18,9 +18,12 @@ from .time_ui import TimeTab
 from .widgets import FormDialog, TouchCombo, button, confirm, field, label, restyle, touch_scroll
 
 BAUDS = [4800, 9600, 19200, 38400, 57600, 115200]
-PTT_LABELS = {"cat": "CAT command", "rts": "RTS line", "dtr": "DTR line", "none": "None (VOX)"}
+PTT_LABELS = {"cat": "CAT command", "rts": "RTS line", "dtr": "DTR line",
+              "cm108": "Digirig Lite pin", "none": "None (VOX)"}
 MANUAL_HINT = ("No CAT: CAT PORT is the sound interface's serial port, whose RTS line keys the radio "
                "(a Digirig does). Choose its two sound devices too. You tune the radio by hand.")
+LITE_HINT = ("No CAT. The sound interface keys the radio by itself (a Digirig Lite: no serial port): "
+             "choose its two sound devices, nothing else. You tune the radio by hand.")
 ROTOR_LABELS = {"none": "None", "sim": "Simulator", "gs232": "Yaesu GS-232 / compatible",
                 "rotctld": "Hamlib rotctld", "openrotator": "Open Rotator"}
 
@@ -152,6 +155,7 @@ class RadiosTab(QWidget):
         self.ptt = TouchCombo()
         for m in PTT_METHODS:
             self.ptt.addItem(PTT_LABELS[m], m)
+        self.ptt.activated.connect(lambda _: self._ptt_changed())
         self.ptt_port = TouchCombo()
         self.host = QLineEdit()
         self.audio_in = TouchCombo()
@@ -185,6 +189,7 @@ class RadiosTab(QWidget):
             g.setColumnStretch(col, 1)
 
         self.status = label("", "note")
+        self.status.setWordWrap(True)        # a long hint must not push the window wider than a 7-inch screen
         self.scan_btn = button("AUTO-DETECT", "primary", on_click=self._scan)
         btns = QHBoxLayout()
         btns.addWidget(self.scan_btn)
@@ -299,19 +304,51 @@ class RadiosTab(QWidget):
             self.civ.setText(f"{m.civ:02X}" if m.protocol == "icom" else "")
             self.ptt.select_data("none" if m.protocol == "sdr" else "cat" if m.cat_ptt else "rts")
             if m.protocol == "manual":
-                self.status.setText(MANUAL_HINT)
+                lite = self._lite()
+                if lite is not None:
+                    # an interface with no serial port is connected: it can only be keyed by its own pin
+                    self.ptt.select_data("cm108")
+                    self._use_sounds(lite)
+                self.status.setText(MANUAL_HINT if lite is None else LITE_HINT)
             elif m.protocol == "sdr":
                 self.audio_in.select_data(sdr.IN)
                 self.status.setText("A receiver by itself: nothing to fill in here. The device is chosen in "
                                     "SETUP > SDR. It cannot transmit.")
-        for w in (self.port, self.ptt_port):
-            w.setEnabled(serial)
+        self._ptt_changed()
         self.baud.setEnabled(serial and m.protocol != "manual")
         self.ptt.setEnabled(m.protocol != "sdr")
         for w in (self.audio_in, self.audio_out):
             w.setEnabled(m.protocol not in ("sim", "sdr"))
         self.civ.setEnabled(m.protocol == "icom")
         self.host.setEnabled(m.protocol == "hamlib")
+
+    def _ptt_changed(self):
+        """A keying pin on the sound interface needs no serial port: the port boxes are for
+        CAT and for RTS / DTR keying."""
+        mid = self.model.currentData()
+        if not mid:
+            return
+        m = models.get(mid)
+        serial = m.protocol not in ("hamlib", "sim", "sdr")
+        pin = self.ptt.currentData() == "cm108"
+        self.port.setEnabled(serial and not (pin and m.protocol == "manual"))
+        self.ptt_port.setEnabled(serial and not pin)
+
+    @staticmethod
+    def _lite():
+        """A connected sound interface that keys by its own pin and has no serial port, or None."""
+        try:
+            found = cm108.standalone()
+        except Exception:
+            return None
+        return found[0] if len(found) == 1 else None
+
+    def _use_sounds(self, dev) -> None:
+        ins, outs = audio.list_devices()
+        for combo, names in ((self.audio_in, ins), (self.audio_out, outs)):
+            name = dev.sound(names)
+            if name and not combo.currentData():
+                combo.select_data(name)
 
     def _refresh_ports(self):
         self._ports = fill_ports(self.port, self.port.currentData() or "", blank="(select port)")
@@ -340,13 +377,18 @@ class RadiosTab(QWidget):
             if self.ptt.currentData() == "cat":
                 self.ctx.error("This radio has no CAT: choose RTS, DTR or NONE (VOX) as the PTT method.")
                 return None
-            if self.ptt.currentData() != "none" and not port and not self.ptt_port.currentData():
+            if (self.ptt.currentData() in ("rts", "dtr") and not port
+                    and not self.ptt_port.currentData()):
                 self.ctx.error("Select the serial port of the sound interface that keys the radio.")
                 return None
         elif m.protocol == "sdr":
             return Preset(name, mid, ptt="none", audio_in=sdr.IN, notes=self.notes.toPlainText().strip())
         elif m.protocol not in ("hamlib", "sim") and not port:
             self.ctx.error("Select the CAT serial port.")
+            return None
+        if self.ptt.currentData() == "cm108" and not (self.audio_in.currentData() or self.audio_out.currentData()):
+            self.ctx.error("Choose the sound interface's two sound devices: they tell the program which "
+                           "interface keys this radio.")
             return None
         info = next((p for p in self._ports if p.device == port), None)
         return Preset(name, mid, port=port, baud=self.baud.currentData() or 0, civ=civ,
@@ -400,6 +442,21 @@ class RadiosTab(QWidget):
             self.status.setText(f"Scan failed: {found}")
             return
         if not found:
+            lite = self._lite()
+            if lite is not None:
+                # nothing with CAT, but an interface that keys by its own pin: offer the handheld
+                self._editing = None
+                self.list.setCurrentRow(-1)
+                name, taken, n = "HANDHELD", self.ctx.presets.names(), 2
+                while name in taken:
+                    name, n = f"HANDHELD {n}", n + 1
+                ins, outs = audio.list_devices()
+                self._show(Preset(name, "handheld-k1", ptt="cm108", audio_in=lite.sound(ins),
+                                  audio_out=lite.sound(outs)))
+                self.status.setText(f"No radio answered CAT. A sound interface that keys by itself is connected "
+                                    f"({lite.label}): a handheld is offered. Check its two sound devices, "
+                                    "then SAVE.")
+                return
             self.status.setText("No radio answered. Check power, cable and that CAT is "
                                 "enabled in the radio menu, or set the preset manually.")
             return

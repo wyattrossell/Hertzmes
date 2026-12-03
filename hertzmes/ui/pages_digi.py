@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QListWidget
                                QVBoxLayout, QWidget)
 
 from .. import secure, simband, timesync, txlevel
-from ..dsp import FS
+from ..dsp import FS, vox_lead
 from ..ft8 import codec, decoder
 from ..logbook import Qso
 from ..ft8.qso import STATE_NAMES, Sequencer, base_call, parse
@@ -802,6 +802,11 @@ class DigiPage(QWidget):
         if audio.tx_active or self.tx_pending:
             self.ctx.error("Already transmitting.")
             return False
+        if rig.preset.ptt == "none" and rig.preset.model.protocol == "manual":
+            # a handheld keyed by its own VOX (a phone-style cable): sound first, so that the VOX
+            # has keyed before the message begins. Not for other radios: an HF set on VOX would
+            # put the tone on the air and start a timed mode late.
+            samples = vox_lead(samples, float(self.ctx.settings.get("vox_lead_ms") or 0), 48_000 if fast else FS)
         seconds = len(samples) / (48_000 if fast else FS)
         if seconds > float(self.ctx.settings.get("tx_timeout_s")) - 2:
             self.ctx.error(f"Message needs {seconds:.0f} s on air, longer than the TX "
