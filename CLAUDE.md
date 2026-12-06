@@ -2038,10 +2038,64 @@ arduino-cli is still at `%LOCALAPPDATA%\Hertzmes-tools\arduino`.
 - The user: "No longer worry about battery level I have made an external battery meter".
   Leave `batt_min` at 0 and do not raise the battery again.
 - NEXT, the user's words: once elevation is wired, "connect via bluetooth and test
-  everything including elevation". The build on the board is USB only, so that needs
-  `USE_BLUETOOTH 1`, a rebuild (new prebuilt image and manifest, or the image test fails)
-  and a load with BOOT held. Remember the all-links build went silent on the old wired
-  board: add Bluetooth alone first. Then set `az_spd`, measure `el_spd` the same way.
+  everything including elevation". The board still runs the USB-only 1.1.1: firmware 1.2.0
+  (next section) has to be loaded first. Then set `az_spd`, measure `el_spd` the same way.
+
+### Firmware 1.2.0: Bluetooth, WiFi, update over any link (built 2026-12-05, NOT ON A BOARD)
+
+The user, the same evening: "rebuild the firmware with bluetooth on. along with any other
+updates that we have identified", then "enable wifi as well. I want to also be able to
+perform firmware updates over bluetooth or wifi, which ever one is better or if we can do
+both", then "a way through the software to either connect to the rotator directly or give
+it a router SSID and password ... so that computer can still access internet".
+- `USE_BLUETOOTH 1`, `USE_WIFI 1`, `USE_ETHERNET 0`. The notes above said to add Bluetooth
+  ALONE first because the all-three build went silent on the old wired board; the user
+  asked for WiFi too and was told. If the board misbehaves: `$WIFI OFF` or `$BT OFF`, then
+  `$REBOOT` (NETWORK tab), before suspecting anything else.
+- `$FW size md5` (`firmwareUpdate` in the .ino): my choice of ONE update method for every
+  link instead of a web page for WiFi and something else for Bluetooth. Motors released,
+  1024-byte pieces each answered `OK <count>`, MD5 checked by `Update`, restart only then.
+  It blocks the main loop while it runs. `fwloader.update_over_link(rotor, image)` is the
+  sender; `RotorManager.tool("fw_update")`, signal `fwProgress`, `fw_cancel`.
+- That needs two program slots, so the build is now `PartitionScheme=min_spiffs` (was
+  `huge_app`): 1,751,109 bytes, 89% of a 1,966,080-byte slot. NOT MUCH ROOM IS LEFT: a
+  build with Ethernet as well may not fit. The settings area is where it was (0x9000,
+  0x5000), so settings survive. THE FIRST LOAD OF 1.2.0 MUST BE OVER USB (FIRMWARE LOADER,
+  BOOT held on these boards): a 1.1.1 board has one slot and answers `$FW` with
+  "ERR unknown". The bench computer's `.venv` still has no `esptool` for that: ask, then
+  `pip install -r requirements.txt`.
+- `devtools/make_prebuilt.py BUILD "links" "built with"` installs a build into
+  `firmware/prebuilt/` and writes the manifest (now with `app_size`, `app_md5`,
+  `update_over_link`). Image: `OpenRotator-1.2.0-usb-bt-wifi-esp32.bin`.
+- `enc_check` 2 = azimuth encoder only, 3 = elevation only (`encOn(i)`), because the missing
+  elevation sensor blocked the azimuth test. Any value but 1 clears the calibration at boot
+  and on every `$SET`. Not given a button: SETTINGS tab; the ENCODERS button shows it.
+- WiFi: `$NET` gained `joined=` and `ssid=` (last, it may hold spaces); `$WIFI STA "name
+  with spaces" password`; the command buffer is 128 characters; mDNS name
+  `rotator-xxxx.local`. `openrotator.parse_net` / `describe_net` / `net_address`,
+  `_Extras.network` / `wifi_own` / `wifi_join` / `wifi_off` / `bluetooth`, tools "net",
+  "wifi_join" and so on, signal `netChanged`. ROTATOR TOOLS has a NETWORK tab (fifth tab;
+  it fits 853x533). The router password is sent to the controller and kept nowhere in
+  Hertzmes. `RotorTab.set_wifi_host`.
+- NOT changed, and why: the `az_spd` default stays 26.6667 (124.44 is this build's measured
+  value and whether it is gearing or microstepping is not known; it is a `$SET`), and the
+  `batt_min` default stays 10 (the simulator and many tests are built on it; one `$SET`
+  per board, already stored on this one).
+- My note to the user: anyone who can reach port 4533 can update the firmware (as they can
+  already turn the antenna), so the own-network password should not stay 12345678.
+- Simulator: `_FwLink` (binary mode during `$FW`, for SimSerial and SimTcpServer), `$NET`,
+  `$WIFI`, `$BT`, `router`, `has_fw`, `fw_room`, `next_version`, `updates`, `restarts`.
+- Tests `tests/test_rotator_links.py` (21); check `33` now covers NETWORK and an update.
+- Full runs on the bench computer (Python 3.11.9, 1,174 tests, about 5 min 40 s): two runs,
+  each with ONE failure in code this work did not touch, and a different one each time:
+  `test_forms.py::test_a_form_made_here_is_a_winlink_form` (the posted form had not arrived
+  when it was read) and `test_tmv71.py::test_a_radio_that_stops_answering_is_unkeyed_and_let_go[rts]`
+  ("Lost contact" not yet said). Both files pass run alone: taken as timing on this slower
+  computer, not looked into. Checks `13` and `33` pass; the other checks were not run.
+- NOTHING OF 1.2.0 HAS MET THE BOARD. Unknown until it does: whether Bluetooth and WiFi
+  run together on this board's 3V3 supply, SPP throughput and whether Windows' Bluetooth
+  COM port passes the binary pieces untouched, how long `Update.begin` takes, mDNS on the
+  user's router. Watch the first load and the first update over a link.
 
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no

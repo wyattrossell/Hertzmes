@@ -125,10 +125,10 @@ assert not tab.host.isEnabled() and not tab.port.isEnabled()
 QTest.mouseClick(tab.btn, Qt.LeftButton)
 until(lambda: ctx.rotor.connected, 5, "connect to the simulated controller")
 pump(0.3)
-assert tab.btn.text() == "DISCONNECT" and "Open Rotator connected, firmware 1.1.1" in tab.status.text()
+assert tab.btn.text() == "DISCONNECT" and "Open Rotator connected, firmware 1.2.0" in tab.status.text()
 bundled = openrotator.bundled_version()
 print("bundled firmware:", bundled, "|", tab.status.text(), flush=True)
-assert bundled == "1.1.1"                                 # read from firmware/OpenRotator/OpenRotator.ino
+assert bundled == "1.2.0"                                 # read from firmware/OpenRotator/OpenRotator.ino
 assert "No firmware file" not in tab.status.text() and not ctx.rotor.firmware_note     # same version: no notice
 assert Settings().get("rotor")["or_link"] == "sim" and Settings().get("rotor")["type"] == "openrotator"
 win.grab().save(os.path.join(out, "openrot_setup_connected.png"))
@@ -139,7 +139,7 @@ rp = win.stack.currentWidget()
 until(lambda: "State IDLE" in rp.ext.text(), 3, "status line")
 assert rp.ext.isVisible() and rp.tools_btn.isVisible() and inside(rp.tools_btn)
 assert "Fault NONE" in rp.ext.text() and "Battery 12.2 V" in rp.ext.text() and "Cable azimuth" in rp.ext.text()
-assert "Firmware 1.1.1" in rp.ext.text()
+assert "Firmware 1.2.0" in rp.ext.text()
 sim = ctx.rotor._rotor.sim
 rp._goto(45, None)
 until(lambda: abs(ctx.rotor.az - 45) < 1, 8, "turned to 45")

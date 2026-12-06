@@ -13,6 +13,7 @@ network set-up commands.
 
 from __future__ import annotations
 
+import hashlib
 import socket
 import threading
 import time
@@ -21,7 +22,8 @@ from .rig.transport import Transport
 
 STATES = ("IDLE", "MOVING", "TIMEOUT", "NOPOWER", "MOTORSOFF", "FAULT")
 FAULTS = ("NONE", "STALL_AZ", "STALL_EL", "ENC_AZ", "ENC_EL")
-DEFAULT_VERSION = "1.1.1"
+DEFAULT_VERSION = "1.2.0"
+FW_CHUNK = 1024
 BOOT_JUNK = (b"ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\n"
              b"\xff\x00\xfeload:0x3fff0030,len:1184\r\nentry 0x400805e4\r\n")
 
@@ -54,6 +56,17 @@ class SimController:
                   "enc_check": 1.0}
         self.magnets = True              # False: encoders fitted but no magnets, so they read noise
         self.old_rules = False           # True: behave like firmware 1.1.0 (no small travel, no enc_check)
+        # the radio links ($NET, $WIFI, $BT) and updates over a link ($FW), new in 1.2.0
+        self.name = "Rotator-51A0"
+        self.has_wifi = True             # False: a build with WiFi left out ($NET has no WIFI line)
+        self.wifi_mode, self.ssid, self.wifi_pass, self.bt = 1, "", "", True
+        self.router = None               # (ssid, password) of a router in range; joined after a restart
+        self.joined, self.sta_ip = False, "0.0.0.0"
+        self.restarts = 0
+        self.has_fw = True               # False: firmware older than 1.2.0, which has no $FW
+        self.fw_room = True              # False: the old memory layout with one program slot
+        self.updates: list[bytes] = []   # programs that arrived whole and were accepted
+        self.next_version = ""           # what $VER says after an accepted update ("" = unchanged)
         # how this particular rotator was really built: the values the settings SHOULD have
         self.mech = {"az_spd": 26.6667, "el_spd": 22.2222, "az_mdir": 1.0, "el_mdir": 1.0,
                      "az_edir": 1.0, "el_edir": 1.0}
@@ -104,12 +117,12 @@ class SimController:
 
     def _check_encoder(self, axis: str, h: float, moving: bool) -> None:
         """encoderTask in the firmware: a stall while moving, a quiet correction while stopped."""
-        if not self.p["enc_check"]:              # bench: the encoders are ignored
+        if not self._enc_on(axis):               # this axis's encoder is ignored
             self._bad_since[axis] = None
             return
         if not self.magnets:                     # a second of failed reads latches the fault
             if self.fault == "NONE":
-                self.fault = "ENC_AZ"
+                self.fault = "ENC_AZ" if axis == "az" else "ENC_EL"
                 self._stop()
             return
         err = self.enc_off[axis]
@@ -126,8 +139,13 @@ class SimController:
         elif not moving and waited > 0.5:
             self._believe_encoder(axis)
 
+    def _enc_on(self, axis: str) -> bool:
+        """encOn in the firmware: enc_check 1 = both, 2 = azimuth only, 3 = elevation only."""
+        mode = int(self.p["enc_check"])
+        return mode == 1 or mode == (2 if axis == "az" else 3)
+
     def _believe_encoder(self, axis: str) -> None:
-        if not self.p["enc_check"]:              # bench: the step count is all there is
+        if not self._enc_on(axis):               # the step count is all there is
             return
         if axis == "az":
             self.azu += self.enc_off["az"]
@@ -264,8 +282,12 @@ class SimController:
             self.EL_MIN, self.EL_MAX = 0.0, 90.0
         if self.p["accel"] < 1.0:
             self.p["accel"] = self._DEFAULT["accel"]
-        self.p["enc_check"] = 1.0 if self.p["enc_check"] else 0.0
-        if name == "enc_check" or not self.p["enc_check"]:
+        mode = int(round(self.p["enc_check"]))
+        if self.old_rules or self.version == "1.1.1":
+            self.p["enc_check"] = 1.0 if mode else 0.0           # before 1.2.0: on or off
+        else:
+            self.p["enc_check"] = float(mode) if 0 <= mode <= 3 else 1.0
+        if name == "enc_check" or self.p["enc_check"] != 1.0:
             self.cal = 0                         # with or without encoders, the old calibration means nothing
         # a changed scale or direction makes the step count meaningless: start again from the encoders
         self._stop()
@@ -309,7 +331,42 @@ class SimController:
             return "OK rebooting"
         if cmd == "$REBOOT":
             self._stop()
+            self._restart()
             return "OK rebooting"
+        if cmd == "$NET":
+            lines = []
+            if self.has_wifi:
+                lines.append(f"WIFI mode={self.wifi_mode} ap={self.name} ip=192.168.4.1 sta_ip={self.sta_ip} "
+                             f"joined={int(self.joined)} ssid={self.ssid}")
+            lines.append(f"BT {'on' if self.bt else 'off'} name={self.name}  rotctld port 4533")
+            return "\r\n".join(lines)
+        if cmd == "$WIFI" and arg:
+            usage = "ERR usage: $WIFI OFF | AP [password] | STA ssid password"
+            what, _, rest = arg.partition(" ")
+            rest = rest.strip()
+            if what.upper() == "OFF":
+                self.wifi_mode = 0
+            elif what.upper() == "AP":
+                if rest and len(rest) < 8:
+                    return "ERR password needs 8+ characters"
+                self.wifi_mode = 1
+                if rest:
+                    self.wifi_pass = rest
+            elif what.upper() == "STA" and rest:
+                if rest.startswith('"'):
+                    ssid, quote, password = rest[1:].partition('"')
+                    if not quote:
+                        return usage
+                    password = password.strip()
+                else:
+                    ssid, _, password = rest.partition(" ")
+                self.wifi_mode, self.ssid, self.wifi_pass = 2, ssid[:32], password[:64]
+            else:
+                return usage
+            return "OK - $REBOOT to apply"
+        if cmd == "$BT" and arg:
+            self.bt = arg.upper() == "ON"
+            return "OK - $REBOOT to apply"
         if cmd == "$MOTORS" and arg:
             if arg.upper() not in ("ON", "OFF"):
                 return "ERR usage: $MOTORS ON|OFF"
@@ -334,6 +391,16 @@ class SimController:
             self.cal |= 2
             return f"OK EL={here:.1f}"
         return "ERR unknown - try $HELP"
+
+    def _restart(self) -> None:
+        """What a restart changes: the radios come up as stored, the drivers are on again."""
+        self.restarts += 1
+        self.motors_on = True
+        self.joined = (self.has_wifi and self.wifi_mode == 2 and self.router is not None
+                       and self.router == (self.ssid, self.wifi_pass))
+        self.sta_ip = "192.168.1.57" if self.joined else "0.0.0.0"
+        if self.p["enc_check"] != 1.0:
+            self.cal = 0
 
     # -- the two protocols ----------------------------------------------------------------------
     def gs232(self, line: str) -> bytes:
@@ -412,6 +479,69 @@ class SimController:
                 self.cal = 0
 
 
+class _FwLink:
+    """One link's bytes on their way to the controller: lines, except while a "$FW" update is
+    arriving, when they are the program (firmwareUpdate in the firmware)."""
+
+    def __init__(self, controller: SimController, eol: bytes, on_line):
+        self.c, self.eol, self.on_line = controller, eol, on_line
+        self.buf = b""
+        self.size, self.md5, self.got = 0, "", None      # got is a bytearray while an update is arriving
+
+    def feed(self, data: bytes) -> bytes:
+        out = b""
+        self.buf += data
+        while True:
+            if self.got is not None:
+                if not self.got and self.buf[:1] == b"\n":
+                    self.buf = self.buf[1:]              # the line feed after the command's CR
+                want = min(FW_CHUNK, self.size - len(self.got))
+                if len(self.buf) < want:
+                    break
+                piece, self.buf = self.buf[:want], self.buf[want:]
+                if not self.got and piece[:1] != b"\xe9":
+                    self.got = None
+                    out += b"ERR not a program image - update abandoned\r\n"
+                    continue
+                self.got += piece
+                out += b"OK %d\r\n" % len(self.got)
+                if len(self.got) == self.size:
+                    blob, self.got = bytes(self.got), None
+                    if hashlib.md5(blob).hexdigest() != self.md5:
+                        out += b"ERR MD5 Check Failed - update abandoned\r\n"
+                        continue
+                    with self.c._lock:
+                        self.c.updates.append(blob)
+                        self.c.version = self.c.next_version or self.c.version
+                        self.c._restart()
+                    out += b"OK FW done - rebooting\r\n"
+                continue
+            if self.eol not in self.buf:
+                break
+            raw, self.buf = self.buf.split(self.eol, 1)
+            text = raw.decode("ascii", "replace")
+            word, _, arg = text.strip().partition(" ")
+            if word.upper() == "$FW" and self.c.has_fw:
+                out += self._begin(arg)
+            else:
+                out += self.on_line(text)
+        return out
+
+    def _begin(self, arg: str) -> bytes:
+        size, _, md5 = arg.strip().partition(" ")
+        md5 = md5.strip()
+        if not size.isdigit() or int(size) < 100000 or len(md5) != 32:
+            return b"ERR usage: $FW size md5\r\n"
+        with self.c._lock:
+            self.c._touch("$FW")
+            self.c._stop()
+            self.c.motors_on = False
+        if not self.c.fw_room:
+            return b"ERR cannot start: Partition Could Not be Found\r\n"
+        self.size, self.md5, self.got = int(size), md5.lower(), bytearray()
+        return b"OK FW chunk=%d\r\n" % FW_CHUNK
+
+
 class SimSerial(Transport):
     """The controller's USB or Bluetooth serial port, as a Hertzmes transport."""
 
@@ -425,21 +555,21 @@ class SimSerial(Transport):
         self.flushed_before_first_write = None
         self.writes: list[bytes] = []
         self.closed = False
+        self._link = _FwLink(controller, b"\r", self._line)
+
+    def _line(self, text: str) -> bytes:
+        if time.monotonic() < self._ready_at:
+            return b""
+        if self._first_garbled:
+            self._first_garbled = False
+            return b"?>\r\n"
+        return self.c.gs232(text)
 
     def write(self, data: bytes) -> None:
         if self.flushed_before_first_write is None:
             self.flushed_before_first_write = self.flushes > 0 and not self._rx
         self.writes.append(data)
-        self._tx += data
-        while b"\r" in self._tx:
-            line, self._tx = self._tx.split(b"\r", 1)
-            if time.monotonic() < self._ready_at:
-                continue
-            if self._first_garbled:
-                self._first_garbled = False
-                self._rx += b"?>\r\n"
-                continue
-            self._rx += self.c.gs232(line.decode("ascii", "replace"))
+        self._rx += self._link.feed(data)
 
     def read_some(self, timeout: float) -> bytes:
         if not self._rx:
@@ -478,22 +608,21 @@ class SimTcpServer:
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn) -> None:
-        buf = b""
+        link = _FwLink(self.c, b"\n", self.c.rotctl)
         with conn:
             while not self._stop:
                 try:
-                    data = conn.recv(1024)
+                    data = conn.recv(4096)
                 except OSError:
                     return
                 if not data:
                     return
-                buf += data
-                while b"\n" in buf:
-                    line, buf = buf.split(b"\n", 1)
-                    try:
-                        conn.sendall(self.c.rotctl(line.decode("ascii", "replace")))
-                    except OSError:
-                        return
+                try:
+                    reply = link.feed(data)
+                    if reply:
+                        conn.sendall(reply)
+                except OSError:
+                    return
 
     def close(self) -> None:
         self._stop = True

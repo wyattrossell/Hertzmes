@@ -687,6 +687,12 @@ class RotorTab(QWidget):
         if not self.ctx.rotor.connected:
             self.status.setText(f"Not connected: {text}")
 
+    def set_wifi_host(self, address: str) -> None:
+        """ROTATOR TOOLS > NETWORK found the controller's address: show it here too."""
+        self._hosts["wifi"] = address
+        if self._slot[1] == "wifi":
+            self.host.setText(address)
+
     def _loader(self) -> None:
         from .rotator_tools import FirmwareLoader
 

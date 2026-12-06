@@ -110,7 +110,8 @@ seen = {}
 def tools_script():
     dlg = next(w for w in app.topLevelWidgets() if isinstance(w, RotatorTools) and w.isVisible())
     until(lambda: "az_spd" in dlg.params, 3, "settings read on opening")
-    assert [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == ["OPERATE", "SET UP", "SETTINGS", "FIRMWARE"]
+    assert [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == [
+        "OPERATE", "SET UP", "SETTINGS", "NETWORK", "FIRMWARE"]
     until(lambda: "Encoders:" in dlg.state.text() and "not calibrated" in dlg.state.text(), 3, "live readout")
     fits(dlg, "operate")
 
@@ -229,19 +230,87 @@ def tools_script():
     click(dlg, "FACTORY DEFAULTS")
     until(lambda: sim.p["jog_v"] == 6 and sim.p["az_spd"] == 26.6667, 6, "factory defaults")
 
-    # ---- FIRMWARE --------------------------------------------------------------------------------------------
+    # ---- NETWORK ---------------------------------------------------------------------------------------------
     dlg.tabs.setCurrentIndex(3)
+    until(lambda: 'its own network "Rotator-51A0"' in dlg.net_info.text(), 3, "network settings read")
+    pump(0.2)
+    fits(dlg, "network")
+    assert "192.168.4.1:4533" in dlg.net_info.text() and dlg.bt_btn.text() == "BLUETOOTH: ON"
+    assert dlg.use_addr.isEnabled() and "192.168.4.1:4533" in dlg.use_addr.text()
+    click(dlg, "JOIN ROUTER")
+    assert "network name first" in dlg.result.text()
+    sim.router = ("Shack Net", "correct horse 9")
+    dlg.ssid.setText("Shack Net")
+    dlg.wifi_pass.setText("short")
+    click(dlg, "JOIN ROUTER")
+    assert "8 to 63 characters" in dlg.result.text() and sim.wifi_mode == 1
+    dlg.wifi_pass.setText("correct horse 9")
+    answer(dlg, "CANCEL", ["Shack Net", "keep its internet", "does not keep it", "15 seconds"])
+    click(dlg, "JOIN ROUTER")
+    assert sim.wifi_mode == 1
+    answer(dlg, "JOIN")
+    click(dlg, "JOIN ROUTER")
+    until(lambda: sim.wifi_mode == 2 and "RESTART TO APPLY" in dlg.result.text(), 3, "router stored")
+    assert sim.commands.count('$WIFI STA "Shack Net" correct horse 9') == 1
+    assert dlg.wifi_pass.text() == ""                        # the password is not kept on the screen
+    until(lambda: "NOT joined" in dlg.net_info.text(), 3, "stored but not yet in effect")
+    assert not dlg.use_addr.isEnabled()
+    click(dlg, "RESTART TO APPLY")
+    until(lambda: 'joined "Shack Net"' in dlg.net_info.text(), 5, "joined after the restart")
+    assert "192.168.1.57:4533" in dlg.net_info.text() and "rotator-51a0.local:4533" in dlg.net_info.text()
+    fits(dlg, "network, joined")
+    dlg.grab().save(os.path.join(out, "tools_network.png"))
+    click(dlg, "USE 192.168.1.57:4533")
+    until(lambda: ctx.settings.get("rotor")["or_host_wifi"] == "192.168.1.57:4533", 2, "address stored")
+    assert tab._hosts["wifi"] == "192.168.1.57:4533" and "SETUP > ROTATOR" in dlg.result.text()
+    assert "correct horse" not in str(ctx.settings.get("rotor"))            # the password went nowhere but the controller
+    click(dlg, "BLUETOOTH")
+    until(lambda: dlg.bt_btn.text() == "BLUETOOTH: OFF" and sim.bt is False, 3, "bluetooth off")
+    click(dlg, "BLUETOOTH")
+    until(lambda: dlg.bt_btn.text() == "BLUETOOTH: ON", 3, "bluetooth on")
+    click(dlg, "OWN NETWORK")
+    until(lambda: sim.wifi_mode == 1, 3, "own network again")
+    click(dlg, "WIFI OFF")
+    until(lambda: "WiFi: OFF." in dlg.net_info.text(), 3, "wifi off")
+    click(dlg, "OWN NETWORK")
+    until(lambda: sim.wifi_mode == 1, 3, "own network again")
+
+    # ---- FIRMWARE --------------------------------------------------------------------------------------------
+    dlg.tabs.setCurrentIndex(4)
     pump(0.2)
     fits(dlg, "firmware")
     info = dlg.fw_info.text()
-    assert "running OpenRotator 1.1.1" in info and "ready-built OpenRotator 1.1.1" in info and "OLDER" not in info
-    assert dlg.loader_btn.isEnabled()
+    assert "running OpenRotator 1.2.0" in info and "ready-built OpenRotator 1.2.0" in info and "OLDER" not in info
+    assert dlg.loader_btn.isEnabled() and dlg.update_btn.isEnabled() and "no BOOT button" in info
     dlg.grab().save(os.path.join(out, "tools_firmware.png"))
+    # update over the link the rotator is connected by: confirm, watch it go, the controller restarts
+    answer(dlg, "CANCEL", ["1.2.0", "motors", "keeps the firmware it has", "settings are kept"])
+    click(dlg, "UPDATE OVER THIS LINK")
+    assert not sim.updates and not dlg._updating
+    sim.next_version = "1.2.1"
+    answer(dlg, "SEND FIRMWARE")
+    click(dlg, "UPDATE OVER THIS LINK")
+    until(lambda: dlg._updating, 2, "update started")
+    assert not dlg.update_btn.isEnabled() and not dlg.clear_btn.isEnabled() and not dlg.join_btn.isEnabled()
+    until(lambda: not dlg._updating, 60, "update finished")
+    assert len(sim.updates) == 1 and sim.updates[0][0] == 0xE9 and dlg.fw_bar.value() == 1000
+    assert "restarted and is running OpenRotator 1.2.1" in dlg.result.text(), dlg.result.text()
+    until(lambda: "running OpenRotator 1.2.1" in dlg.fw_info.text(), 3, "the tab shows the new version")
+    assert ctx.rotor.connected and dlg.update_btn.isEnabled()
+    fits(dlg, "firmware, updated")
+    dlg.grab().save(os.path.join(out, "tools_firmware_updated.png"))
+    # a controller with older firmware: the button explains instead of trying
+    ctx.rotor.version = "OpenRotator 1.1.1"
+    dlg._show_firmware()
+    assert not dlg.update_btn.isEnabled() and "needs 1.2.0 or later" in dlg.fw_info.text()
+    ctx.rotor.version = "OpenRotator 1.2.1"
+    dlg._show_firmware()
 
     # a pass begins: every tool that changes something switches off, STOP stays
     ctx.rotor.set_pass_active(True)
     pump(0.1)
-    assert not any(b.isEnabled() for b in (*dlg.tools, *dlg.setup_tools, *dlg.settings_tools, *dlg.jog_only))
+    assert not any(b.isEnabled() for b in (*dlg.tools, *dlg.setup_tools, *dlg.settings_tools, *dlg.jog_only,
+                                           *dlg.net_tools, dlg.update_btn))
     assert dlg.stop_btn.isEnabled()
     ctx.rotor.set_pass_active(False)
     pump(0.1)
@@ -327,7 +396,7 @@ def loader_ok(dlg):
     fits(dlg, "loader")
     assert dlg.port.currentData() == "COM99" and dlg.keep.isChecked()
     assert dlg.keep.text() == "KEEP CONTROLLER SETTINGS" and dlg.load_btn.isEnabled()
-    assert any("Nothing is downloaded" in lb.text() and "1.1.1" in lb.text() for lb in dlg.findChildren(QLabel))
+    assert any("Nothing is downloaded" in lb.text() and "1.2.0" in lb.text() for lb in dlg.findChildren(QLabel))
     dlg.grab().save(os.path.join(out, "loader_idle.png"))
     click(dlg, "LOAD FIRMWARE")
     until(lambda: dlg.status.text().startswith("HOLD THE BOOT BUTTON"), 6, "asked for BOOT")

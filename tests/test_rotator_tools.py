@@ -293,7 +293,7 @@ def test_manager_measures_an_axis(session):
 # ---- the firmware loader ----------------------------------------------------------------------------------
 def test_ready_built_image_matches_the_source_in_this_folder():
     image = fwloader.load_image()
-    assert image.version == orot.bundled_version() == "1.1.1" and image.chip == "ESP32"
+    assert image.version == orot.bundled_version() == "1.2.0" and image.chip == "ESP32"
     source = orot.firmware_path().read_bytes()
     assert image.source_sha256 == hashlib.sha256(source).hexdigest(), \
         "firmware/OpenRotator/OpenRotator.ino has changed since firmware/prebuilt was built: rebuild it"
@@ -302,10 +302,13 @@ def test_ready_built_image_matches_the_source_in_this_folder():
     boot, rest = regions[0][1], regions[1][1]
     assert boot[0] == 0xE9 and rest[0x2000] == 0xE9              # bootloader, and the program at 0x10000
     assert 0x1000 + len(boot) <= fwloader.NVS[0]                 # nothing is written over the settings area
-    assert b"OpenRotator" in rest and b"1.1.1" in rest and len(rest) > 400_000
-    assert "USB only" in image.links                             # the source has the radio links switched off
+    assert b"OpenRotator" in rest and b"1.2.0" in rest and len(rest) > 400_000
+    assert image.links.startswith("USB, Bluetooth and WiFi")     # what the source has switched on
     flags = dict(line.split()[1:3] for line in source.decode("utf-8").splitlines() if line.startswith("#define USE_"))
-    assert flags == {"USE_BLUETOOTH": "0", "USE_WIFI": "0", "USE_ETHERNET": "0"}
+    assert flags == {"USE_BLUETOOTH": "1", "USE_WIFI": "1", "USE_ETHERNET": "0"}
+    app = image.app()                                            # the program alone, for an update over a link
+    assert image.over_link and app[0] == 0xE9 and len(app) == image.app_size <= 0x1E0000
+    assert rest[0x2000:0x2000 + len(app)] == app and hashlib.md5(app).hexdigest() == image.app_md5
 
 
 def test_damaged_or_missing_image_is_refused(tmp_path):

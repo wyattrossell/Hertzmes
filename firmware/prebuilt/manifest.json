@@ -1,13 +1,17 @@
 {
   "name": "OpenRotator",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "chip": "ESP32",
-  "file": "OpenRotator-1.1.1-usb-esp32.bin",
-  "size": 551328,
-  "sha256": "69ca0df3913e262ef60845915836ac4dc04d05c0eb89773e8a81528cc137e5f3",
-  "source_sha256": "30f9c60c29c49b4dbbe27b8e37cd22aa00efde78beb81df930356c51f618ca2f",
-  "links": "USB only (Bluetooth, WiFi and Ethernet are switched off in this build)",
-  "built_with": "arduino-cli 1.6.0, esp32:esp32 3.3.13, esp32:esp32:esp32:PartitionScheme=huge_app",
-  "built": "2026-11-27",
-  "layout": "bootloader 0x1000, partition table 0x8000, settings (not written) 0x9000-0xdfff, otadata 0xe000, program 0x10000"
+  "file": "OpenRotator-1.2.0-usb-bt-wifi-esp32.bin",
+  "size": 1816800,
+  "sha256": "522c9d63c95c6d67497d1d924f326dfee7e16eaceb324f0c2b06ef5c5c6a021f",
+  "source_sha256": "dfaec3183ff8ee8f72dc2c78bbf31c3dfa977239c81b919d8b52f6298308a4aa",
+  "app_offset": 65536,
+  "app_size": 1751264,
+  "app_md5": "71f614daf95f3a2d139813ff9a166ca2",
+  "update_over_link": true,
+  "links": "USB, Bluetooth and WiFi (Ethernet is switched off in this build)",
+  "built_with": "arduino-cli 1.6.0, esp32:esp32 3.3.13, esp32:esp32:esp32:PartitionScheme=min_spiffs",
+  "built": "2026-12-05",
+  "layout": "bootloader 0x1000, partition table 0x8000, settings (not written) 0x9000-0xdfff, otadata 0xe000, program 0x10000 (slot 0x1e0000), second program slot 0x1f0000"
 }

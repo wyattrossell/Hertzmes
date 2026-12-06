@@ -37,7 +37,7 @@ def run(r, clock, seconds):
 
 def test_firmware_source_has_the_1_1_1_changes():
     ino = orot.firmware_path().read_text(encoding="utf-8")
-    assert orot.bundled_version() == "1.1.1" == orot.SMALL_TRAVEL_FROM
+    assert orot.SMALL_TRAVEL_FROM == "1.1.1" and not orot.version_older(orot.bundled_version(), "1.1.1")
     for text in ('{"enc_check", 1, 0}', "P_ENC_CHECK", "static bool  encChecked()",
                  "if (!(P[P_AZ_MAX].val > P[P_AZ_MIN].val))",            # any travel with max above min
                  "(int32_t)(now - a.encBadMs) > 1000",                   # the fault timing fix

@@ -4,10 +4,15 @@ Writes the ready-built image in firmware/prebuilt/ to the board, so someone buil
 their own rotator needs no Arduino tools. Nothing is downloaded: the image ships with
 Hertzmes and the flashing is done by the `esptool` Python package over the serial port.
 
-Two ways to load:
+Two ways to load over USB:
   * update   - bootloader, partition table and program are replaced; the controller's
                stored settings (calibration, directions, steps per degree, WiFi) are kept.
   * erase    - the same, and the stored settings are wiped: a factory-fresh controller.
+
+And, for a controller already running firmware 1.2.0 or later, `update_over_link`: only
+the program is sent, over whatever link the rotator is connected by (Bluetooth, WiFi or
+USB), with the controller's own "$FW" command. No BOOT button, no esptool. The controller
+keeps running its old firmware unless the whole new one arrives and checks out.
 
 Getting an ESP32 into its flashing mode: most DevKits do it by themselves when the
 serial port's DTR/RTS lines are toggled. Some do not; on those the BOOT button has to be
@@ -29,6 +34,8 @@ MANIFEST = "manifest.json"
 NVS = (0x9000, 0x5000)               # where the controller keeps its settings
 PROGRAM_BAUD = 230400                # 460800 dropped data on a CH340 board
 BOOT_WAIT_S = 120.0
+APP_AT = 0x10000                     # where the program starts in the image
+LINK_CHUNK = 1024                    # the controller says its own size; this is only the upper limit
 
 
 class LoaderError(Exception):
@@ -44,6 +51,18 @@ class Image:
     built_with: str = ""
     source_sha256: str = ""
     links: str = ""              # which of the controller's links this build has, in words
+    app_size: int = 0            # the program alone (what an update over a link sends); 0 = not known
+    app_md5: str = ""
+    over_link: bool = False      # built with two program slots, so it can be updated over a link
+
+    def app(self) -> bytes:
+        """The program by itself, as the controller's $FW command wants it."""
+        if not self.app_size or not self.over_link:
+            raise LoaderError("the ready-built firmware in this copy of Hertzmes cannot be sent over a link")
+        blob = self.data[APP_AT:APP_AT + self.app_size]
+        if len(blob) != self.app_size or hashlib.md5(blob).hexdigest() != self.app_md5:
+            raise LoaderError("the ready-built firmware does not match its manifest")
+        return blob
 
     def regions(self) -> list[tuple[int, bytes]]:
         """What to write where. The settings area is never written (it is blank in the image);
@@ -76,7 +95,8 @@ def load_image(folder: Path | None = None) -> Image:
     if len(data) < 0x10020 or data[0x1000] != 0xE9 or data[0x10000] != 0xE9:
         raise LoaderError(f"{m['file']} is not an ESP32 flash image")
     return Image(str(m["version"]), str(m.get("chip", "ESP32")), folder / m["file"], data,
-                 str(m.get("built_with", "")), str(m.get("source_sha256", "")), str(m.get("links", "")))
+                 str(m.get("built_with", "")), str(m.get("source_sha256", "")), str(m.get("links", "")),
+                 int(m.get("app_size", 0) or 0), str(m.get("app_md5", "")), bool(m.get("update_over_link", False)))
 
 
 # ---- the board ---------------------------------------------------------------------------
@@ -292,6 +312,84 @@ def flash(port: str, image: Image, keep_settings: bool = True, reporter: Reporte
     rep.progress(1.0)
     rep.step(f"Done. The controller is running {version}.")
     return version
+
+
+def update_over_link(rotor, image: Image, reporter: Reporter | None = None, cancelled=lambda: False,
+                     ack_timeout: float = 20.0) -> None:
+    """Send the program in `image` to a connected Open Rotator over its own link ($FW).
+
+    `rotor` is the connected driver (its transport `t` and line ending `_eol` are used). The
+    controller releases its motors, takes the program piece by piece (each piece is
+    acknowledged before the next is sent), checks it, and restarts into it. Raises
+    LoaderError in the operator's words; on any failure the controller keeps the firmware
+    it was running."""
+    from .rig.base import RigError
+
+    rep = reporter or Reporter()
+    app = image.app()
+    t, eol = rotor.t, rotor._eol
+    kept = " The controller is still running the firmware it had."
+
+    def line(timeout: float) -> str:
+        end = time.monotonic() + timeout
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                return ""
+            raw = t.read_until(b"\n", left)
+            if not raw.endswith(b"\n"):
+                return ""
+            text = raw.decode("ascii", "replace").strip()
+            if text and text != "?>" and not text.startswith("RPRT"):
+                return text
+
+    rep.step("Asking the controller to take new firmware...")
+    rep.progress(0.0)
+    try:
+        t.flush_input()
+        t.write(f"$FW {len(app)} {image.app_md5}".encode("ascii") + eol)
+        reply = line(8.0)
+        if not reply.startswith("OK FW"):
+            if "unknown" in reply or not reply:
+                raise LoaderError("This controller's firmware cannot be updated over a link (that came with "
+                                  "1.2.0). Load it once with the FIRMWARE LOADER over the USB cable.")
+            if "cannot start" in reply:
+                raise LoaderError(f"The controller cannot take an update over a link ({reply}). Its memory is "
+                                  "laid out for an older firmware: load it once with the FIRMWARE LOADER over "
+                                  "the USB cable.")
+            raise LoaderError(f"The controller refused the update: {reply}")
+        try:
+            chunk = max(64, min(LINK_CHUNK, int(reply.rpartition("chunk=")[2])))
+        except ValueError:
+            chunk = LINK_CHUNK
+        sent = 0
+        while sent < len(app):
+            if cancelled():
+                raise LoaderError("Cancelled. The controller gives up waiting after ten seconds." + kept
+                                  + " Its motors are off: MOTORS ON when you are ready.")
+            piece = app[sent:sent + chunk]
+            t.write(piece)
+            sent += len(piece)
+            reply = line(ack_timeout)
+            if reply != f"OK {sent}":
+                if reply.startswith("ERR"):
+                    raise LoaderError(f"The controller stopped the update: {reply[4:]}." + kept)
+                raise LoaderError(f"The link went quiet at {sent * 100 // len(app)}%." + kept
+                                  + " Its motors are off: reconnect, then MOTORS ON, or try again.")
+            rep.progress(sent / len(app))
+            if sent % (chunk * 64) < chunk:
+                rep.step(f"Sending firmware {image.version}: {sent * 100 // len(app)}%")
+        rep.step("Sent. The controller is checking it...")
+        reply = line(30.0)
+        if not reply.startswith("OK FW done"):
+            if reply.startswith("ERR"):
+                raise LoaderError(f"The controller rejected what arrived: {reply[4:]}." + kept)
+            raise LoaderError("Everything was sent but the controller did not confirm it." + kept
+                              + " Reconnect and look at the version it reports.")
+    except RigError as e:
+        raise LoaderError(f"The link failed during the update: {e}." + kept) from None
+    rep.progress(1.0)
+    rep.step("The controller accepted the firmware and is restarting.")
 
 
 def serial_ports() -> list[tuple[str, str]]:

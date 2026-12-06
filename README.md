@@ -838,14 +838,15 @@ changed. What is different for this rotator:
   `firmware/OpenRotator/OpenRotator.ino`; if the controller is older you are told where
   that file is. Nothing is downloaded.
 
-The firmware (version 1.1.1) is in `firmware/OpenRotator/OpenRotator.ino`. It is for an
+The firmware (version 1.2.0) is in `firmware/OpenRotator/OpenRotator.ino`. It is for an
 ESP32 DevKit (ESP32-WROOM-32) with two NEMA 17 steppers on TMC2209 STEP/DIR drivers and two
 AS5600 encoders on the output axes; the pin list is at the top of the file,
 `rotator_wiring.svg` is the wiring diagram and `OpenRotator - Connection List.pdf` lists
-every connection. As it stands the source has Bluetooth, WiFi and Ethernet switched OFF
-(three `#define USE_...` lines): the simplified first build is USB only, with no W5500
-module and no battery sense divider. The other links in the table above need those lines
-set back to 1 and the firmware rebuilt.
+every connection. As it stands the source has Bluetooth and WiFi switched ON and Ethernet
+OFF (three `#define USE_...` lines): the simplified build has no W5500 module and no
+battery sense divider. The Ethernet link in the table above needs its line set to 1 and
+the firmware rebuilt. If the two radios together prove too much for a board, either can be
+switched off in the controller (ROTATOR TOOLS > NETWORK) without rebuilding.
 
 On a controller with no battery sense wire the battery reading is a floating pin (under a
 volt). Hertzmes shows it as "Battery not measured" and does not warn about it; the
@@ -860,6 +861,35 @@ the magnets are fitted: no encoder or stall faults, position is only the step co
 calibration just declares where the antenna is and has to be done again after every
 power-up or change of settings. It also fixed the encoder check, which latched a fault on
 a single failed read instead of after a second of them.
+
+Firmware 1.2.0 put Bluetooth and WiFi back in the build and added three things. The
+controller takes a new program over whatever link it is connected by (see "Updating over
+Bluetooth or WiFi" below). On WiFi it also answers to its name (`rotator-xxxx.local`), so
+it can be found on a router's network. And `enc_check` can name one axis: 2 uses only the
+azimuth encoder, 3 only the elevation one, for a rotator with one axis finished (set it on
+the SETTINGS tab; the ENCODERS button shows it and puts it back to both). Before this, a
+missing elevation sensor latched a fault that stopped azimuth as well.
+
+### The controller's network (ROTATOR TOOLS > NETWORK)
+
+Two ways to reach the controller over WiFi, chosen from Hertzmes over the USB or Bluetooth
+link (or over WiFi itself):
+
+- OWN NETWORK: the controller puts up its own network, `Rotator-XXXX` (default password
+  12345678; type a new one in the PASSWORD box before pressing the button to change it).
+  The computer joins that network and reaches the controller at 192.168.4.1:4533. That
+  network has no internet.
+- JOIN ROUTER: type your router's name and password and the controller joins it, so the
+  computer stays on its usual network and keeps its internet. The tab then shows the
+  address the router gave the controller, and USE ... FOR THE WIFI LINK puts it into
+  SETUP > ROTATOR. The password goes to the controller and is kept only there. If the
+  controller cannot join within 15 seconds of starting, it puts up its own network
+  instead, so a wrong password never leaves it out of reach.
+
+WIFI OFF and BLUETOOTH switch a radio off or on. Every change here takes effect when the
+controller restarts (RESTART TO APPLY). Router names and passwords are limited to plain
+ASCII without double quotes. Anyone who can reach the controller's network port can turn
+the antenna and update its firmware: on its own network, change the default password.
 
 ### Setting up a newly built rotator
 
@@ -895,17 +925,31 @@ SETTINGS is chosen, refuses any chip that is not a plain ESP32 before writing an
 and checks afterwards that the controller answers with the new version. Boards that do
 not enter loading mode by themselves are handled: the loader asks you to hold the BOOT
 button. The flashing itself is done by the `esptool` package (GPL, installed with the
-other requirements). The included image is the USB-only build described above.
+other requirements). The included image has USB, Bluetooth and WiFi.
+
+### Updating over Bluetooth or WiFi
+
+Once a controller runs 1.2.0 or later, ROTATOR TOOLS > FIRMWARE > UPDATE OVER THIS LINK
+sends the included firmware over the connection already in use: Bluetooth, WiFi or USB. No
+cable to fetch and no BOOT button. The controller releases its motors, takes the program
+in 1024-byte pieces (each one acknowledged before the next is sent), checks the whole of
+it against its MD5 and only then restarts into it; a failed, cancelled or interrupted
+update leaves the firmware it was running. Stored settings are kept. Roughly a minute over
+WiFi, several minutes over Bluetooth, half an hour at the USB link's 9600 baud (use the
+loader there). The first load of 1.2.0 has to be by the FIRMWARE LOADER over USB, because
+the controller's memory has to be laid out with two program slots (1.9 MB each) first.
 
 The image in `firmware/prebuilt/` must be rebuilt whenever `OpenRotator.ino` changes; a
 test fails if the two no longer match. Build with the esp32 core 3.x (3.3.13 was used),
 not 4.x: the sketch's step timer uses the 3.x timer calls.
 
-    arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=huge_app --output-dir firmware/build firmware/OpenRotator
-    python devtools/flash_openrotator.py COM9 firmware/build/OpenRotator.ino.merged.bin
+    arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir firmware/build firmware/OpenRotator
+    python devtools/make_prebuilt.py firmware/build "USB, Bluetooth and WiFi (Ethernet is switched off in this build)" "arduino-cli 1.6.0, esp32:esp32 3.3.13"
 
-Then copy `OpenRotator.ino.merged.bin` (without its blank tail) into `firmware/prebuilt/`
-and update `manifest.json` (version, sha256 of the image, sha256 of the source, links).
+`make_prebuilt.py` copies the merged image (without its blank tail) into
+`firmware/prebuilt/`, checks it, and writes `manifest.json`. The partition scheme matters:
+`min_spiffs` gives the two program slots that updating over a link needs, and keeps the
+settings area where it was.
 
 ### What has and has not been tried on real hardware
 
@@ -915,9 +959,12 @@ position, version, status, settings and unknown-command replies match the simula
 USB link survives repeated reconnects with the USB-only build (the build with all three
 radio links on went silent on the wired board); the firmware's step generator and enable
 logic run. Not yet achieved or tried: a motor actually turning under control, calibration,
-MEASURE, the firmware loader writing to a real board from inside Hertzmes, and the
-Bluetooth, WiFi and Ethernet links. Known open fault on the bench build: with the drivers
-energised the azimuth encoder stops reading.
+MEASURE, and the Ethernet link. Since then: both motors have turned, the loader has
+written a real board, and on 5 December 2026 the azimuth axis was driven 60 degrees each
+way with its encoder agreeing to a tenth of a degree (which showed the steps-per-degree
+setting to be about 124.44 for that build, not the default 26.67). FIRMWARE 1.2.0 HAS NOT
+BEEN ON A BOARD YET: Bluetooth, WiFi, joining a router, the name on the network and the
+update over a link are tested only against the simulated controller.
 
 ## Encryption and the rules
 

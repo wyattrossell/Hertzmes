@@ -177,6 +177,8 @@ class RotorManager(QObject):
     toolDone = Signal(str, bool, str)            # tool name, worked, the controller's reply
     paramsChanged = Signal(object)               # dict of the controller's settings
     measureDone = Signal(object)                 # dict from openrotator.measure_axis
+    netChanged = Signal(object)                  # dict from openrotator.parse_net (the controller's radio links)
+    fwProgress = Signal(float, str)              # an update over the link: fraction done, what is happening
     passChanged = Signal(bool)                   # a satellite pass is being tracked
 
     def __init__(self, parent=None):
@@ -201,6 +203,8 @@ class RotorManager(QObject):
         self._stat_every = 5.0
         self.can_jog = False
         self.params: dict = {}
+        self.net: dict = {}
+        self.fw_cancel = False           # set by the tools window to abandon an update over the link
         self._refusal = ("", 0.0)
         self._battery_warned = False
         self._q: queue.Queue = queue.Queue()
@@ -274,6 +278,13 @@ class RotorManager(QObject):
             self.toolDone.emit(name, not problems, "settings stored" if not problems else "; ".join(problems))
             self._read_status()
             return
+        if name == "net":
+            self.net = rotor.network()
+            self.netChanged.emit(dict(self.net))
+            return
+        if name == "fw_update":
+            self._fw_update(rotor)
+            return
         if name == "measure":
             try:
                 result = openrotator.measure_axis(rotor, arg, on_status=self._measure_status)
@@ -287,7 +298,9 @@ class RotorManager(QObject):
         call = {"clear_fault": rotor.clear_fault, "set_level": rotor.set_level,
                 "set_north": lambda: rotor.set_north(arg), "motors": lambda: rotor.motors(bool(arg)),
                 "set_param": lambda: rotor.set_param(*arg), "reboot": rotor.reboot,
-                "defaults": rotor.defaults}[name]
+                "defaults": rotor.defaults, "wifi_off": rotor.wifi_off,
+                "wifi_own": lambda: rotor.wifi_own(arg or ""), "wifi_join": lambda: rotor.wifi_join(*arg),
+                "bluetooth": lambda: rotor.bluetooth(bool(arg))}[name]
         try:
             reply = call()
         except RigError as e:
@@ -305,7 +318,57 @@ class RotorManager(QObject):
                 self.paramsChanged.emit(dict(self.params))
             except RigError:
                 pass
+        if name in ("wifi_off", "wifi_own", "wifi_join", "bluetooth", "reboot"):
+            try:
+                self.net = rotor.network()
+                self.netChanged.emit(dict(self.net))
+            except RigError:
+                pass
         self._read_status()
+
+    def _fw_update(self, rotor) -> None:
+        """Send the firmware that ships with Hertzmes over the link the rotator is connected by."""
+        from . import fwloader, openrotator
+
+        manager = self
+
+        class Rep(fwloader.Reporter):
+            last = ""
+
+            def step(self, text):
+                self.last = text
+                manager.fwProgress.emit(-1.0, text)
+
+            def progress(self, fraction):
+                manager.fwProgress.emit(float(fraction), self.last)
+
+        self.fw_cancel = False
+        try:
+            image = fwloader.load_image()
+            fwloader.update_over_link(rotor, image, Rep(), cancelled=lambda: self.fw_cancel)
+        except fwloader.LoaderError as e:
+            self.toolDone.emit("fw_update", False, str(e))
+            self.error.emit(str(e))
+            self._read_status()
+            return
+        # it is restarting: a USB link answers again in a few seconds, a radio link has dropped
+        version = ""
+        for _ in range(8):
+            time.sleep(1.0)
+            try:
+                version = rotor.version()
+                break
+            except RigError:
+                continue
+        if version:
+            self.version = version
+            self.firmware_note = openrotator.firmware_notice(version, openrotator.bundled_version())
+            self.toolDone.emit("fw_update", True, f"Updated. The controller restarted and is running {version}.")
+            self._read_status()
+            return
+        self.toolDone.emit("fw_update", True, f"Firmware {image.version} was sent and accepted. The link dropped "
+                           "when the controller restarted: press CONNECT again in SETUP > ROTATOR.")
+        self._disconnect()
 
     def _measure_status(self, st: dict) -> None:
         """Status read during a measurement: show it, and keep the position display alive."""

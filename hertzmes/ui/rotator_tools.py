@@ -19,7 +19,7 @@ def _version_text(text: str) -> str:
 
 class RotatorTools(QDialog):
     """Everyday commands (OPERATE), first-time setup of a newly built rotator (SET UP), every
-    stored setting (SETTINGS) and the firmware (FIRMWARE)."""
+    stored setting (SETTINGS), the controller's radio links (NETWORK) and the firmware (FIRMWARE)."""
 
     NORTH = ("Point the antenna at {bearing}° true before continuing, and make sure the coax is "
              "untwisted: this position becomes the middle of the cable's travel.\n\n"
@@ -47,12 +47,25 @@ class RotatorTools(QDialog):
                 "battery sense wire will then report NOPOWER and refuse to move until BATTERY CHECK is "
                 "switched off again on the SET UP tab.")
 
+    JOIN = ("The controller will join the network \"{ssid}\" after it restarts, so this computer can stay on "
+            "the same router (and keep its internet) and still reach the rotator.\n\n"
+            "The password is sent to the controller over this link and kept there; Hertzmes does not keep it. "
+            "If the controller cannot join within 15 seconds it puts up its own network instead, so it is "
+            "never out of reach.\n\nRESTART on this tab applies it.")
+    UPDATE = ("Sends OpenRotator {version} to the controller over the link it is connected by now. The motors "
+              "are released first. It takes about a minute over WiFi and several minutes over Bluetooth "
+              "(about half an hour over the USB cable, where the FIRMWARE LOADER is quicker).\n\n"
+              "The controller checks what arrived and only then restarts into it; if anything goes wrong it "
+              "keeps the firmware it has. Its stored settings are kept. Do not start this during a pass.")
+
     def __init__(self, parent, ctx):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
         self.setWindowModality(Qt.WindowModal)
         self.ctx = ctx
         rotor = self.rotor = ctx.rotor
         self.params: dict = dict(rotor.params)
+        self.net: dict = dict(rotor.net)
+        self._updating = False
         self._jogged = False
         self._measuring = False
         self._pending_scale: tuple[str, float] | None = None
@@ -68,6 +81,7 @@ class RotatorTools(QDialog):
         self.tabs.addTab(self._operate_tab(), "OPERATE")
         self.tabs.addTab(self._setup_tab(), "SET UP")
         self.tabs.addTab(self._settings_tab(), "SETTINGS")
+        self.tabs.addTab(self._network_tab(), "NETWORK")
         self.tabs.addTab(self._firmware_tab(), "FIRMWARE")
 
         lay = QVBoxLayout(self)
@@ -85,10 +99,13 @@ class RotatorTools(QDialog):
         rotor.passChanged.connect(self._pass)
         rotor.paramsChanged.connect(self._params)
         rotor.measureDone.connect(self._measured)
-        rotor.connectionChanged.connect(lambda on: on or self.reject())
+        rotor.netChanged.connect(self._net)
+        rotor.fwProgress.connect(self._fw_progress)
+        rotor.connectionChanged.connect(self._connection)
         self.finished.connect(self._closing)
         rotor.set_status_interval(1.0)           # a live readout while this window is open
         rotor.tool("params")
+        rotor.tool("net")
         self._status(rotor.status)
         self._pass(rotor.pass_active)
         self._show_params()
@@ -219,6 +236,49 @@ class RotatorTools(QDialog):
         self.settings_tools = [self.set_btn, self.defaults_btn, self.reboot_btn]
         return w
 
+    def _network_tab(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+        self.net_info = label("", "status")
+        self.net_info.setWordWrap(True)
+        self.ssid = QLineEdit()
+        self.ssid.setMaxLength(32)
+        self.ssid.setPlaceholderText("your router's network name")
+        self.wifi_pass = QLineEdit()
+        self.wifi_pass.setMaxLength(63)
+        self.wifi_pass.setEchoMode(QLineEdit.PasswordEchoOnEdit)
+        self.wifi_pass.setPlaceholderText("8 to 63 characters")
+        names = QHBoxLayout()
+        names.setSpacing(6)
+        names.addLayout(field("ROUTER NAME (SSID)", self.ssid), 1)
+        names.addLayout(field("PASSWORD", self.wifi_pass), 1)
+        self.join_btn = button("JOIN ROUTER", "primary", on_click=self._join)
+        self.own_btn = button("OWN NETWORK", on_click=self._own)
+        self.wifi_off_btn = button("WIFI OFF", on_click=lambda: self._run("wifi_off"))
+        self.bt_btn = button("BLUETOOTH", on_click=self._bluetooth)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        for b in (self.join_btn, self.own_btn, self.wifi_off_btn, self.bt_btn):
+            row.addWidget(b, 1)
+        self.net_restart = button("RESTART TO APPLY", on_click=lambda: self._run("reboot"))
+        self.net_refresh = button("REFRESH", on_click=lambda: self.rotor.tool("net"))
+        self.use_addr = button("USE THIS ADDRESS FOR THE WIFI LINK", on_click=self._use_address)
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+        row2.addWidget(self.net_restart, 1)
+        row2.addWidget(self.net_refresh, 1)
+        row2.addWidget(self.use_addr, 2)
+        lay.addWidget(self.net_info)
+        lay.addLayout(names)
+        lay.addLayout(row)
+        lay.addLayout(row2)
+        lay.addStretch(1)
+        self.net_tools = [self.join_btn, self.own_btn, self.wifi_off_btn, self.bt_btn, self.net_restart]
+        self._show_net()
+        return w
+
     def _firmware_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -226,9 +286,19 @@ class RotatorTools(QDialog):
         lay.setSpacing(8)
         self.fw_info = label("", "status")
         self.fw_info.setWordWrap(True)
-        self.loader_btn = button("FIRMWARE LOADER", on_click=self._loader)
+        self.loader_btn = button("FIRMWARE LOADER (USB CABLE)", on_click=self._loader)
+        self.update_btn = button("UPDATE OVER THIS LINK", "primary", on_click=self._update)
+        self.fw_bar = QProgressBar()
+        self.fw_bar.setRange(0, 1000)
+        self.fw_bar.setTextVisible(False)
+        self.fw_bar.setFixedHeight(14)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.update_btn, 1)
+        row.addWidget(self.loader_btn, 1)
         lay.addWidget(self.fw_info)
-        lay.addWidget(self.loader_btn)
+        lay.addLayout(row)
+        lay.addWidget(self.fw_bar)
         lay.addStretch(1)
         self._show_firmware()
         return w
@@ -252,18 +322,35 @@ class RotatorTools(QDialog):
         if active:
             self.result.setText("These are switched off while a satellite pass is being tracked.")
 
+    def _connection(self, on: bool) -> None:
+        if not on and not self._updating:        # an update ends with the link dropping: stay to say so
+            self.reject()
+
     def _enable(self) -> None:
-        free = not self.rotor.pass_active and not self._measuring
-        for b in (*self.tools, *self.setup_tools, *self.settings_tools):
+        free = not self.rotor.pass_active and not self._measuring and not self._updating
+        for b in (*self.tools, *self.setup_tools, *self.settings_tools, *self.net_tools):
             b.setEnabled(free)
+        self.loader_btn.setEnabled(free and self._image_ok)
+        self.update_btn.setEnabled(free and self._can_update)
         for b in self.jog_only:
             b.setEnabled(free and self.rotor.can_jog)
         self.apply_scale.setEnabled(free and self._pending_scale is not None)
 
     def _closing(self, _result) -> None:
-        if self._jogged:
+        if self._jogged and self.rotor.connected:
             self.rotor.tool("jog_stop", "")
         self.rotor.set_status_interval(5.0)
+
+    def reject(self) -> None:                    # Esc must not abandon an update that is being sent
+        if not self._updating:
+            super().reject()
+
+    def accept(self) -> None:
+        if self._updating:
+            self.rotor.fw_cancel = True          # CLOSE during an update asks for it to be abandoned
+            self.result.setText("Stopping the update...")
+            return
+        super().accept()
 
     # ---- OPERATE ------------------------------------------------------------------------------------
     def _run(self, name: str, arg=None) -> None:
@@ -289,6 +376,24 @@ class RotatorTools(QDialog):
         self.result.setText(f"Controller: {reply}")
         if ok and name == "set_param" and "enc_check=" in reply:
             self.result.setText(f"Controller: {reply}. Calibration was cleared: do SET NORTH and SET LEVEL.")
+        if ok and name in ("wifi_off", "wifi_own", "wifi_join", "bluetooth"):
+            self.wifi_pass.clear()
+            self.result.setText("Stored in the controller. It takes effect when the controller restarts: "
+                                "RESTART TO APPLY. If this link is the one being changed, it will drop.")
+        if name == "fw_update":
+            self._updating = False
+            self.fw_bar.setValue(1000 if ok else 0)
+            self.result.setText(reply)
+            if ok:
+                self.ctx.info(reply)
+            if not self.rotor.connected:
+                self.state.setText("Not connected.")
+                for b in (*self.tools, *self.setup_tools, *self.settings_tools, *self.net_tools,
+                          *self.jog_only, self.loader_btn, self.update_btn, self.apply_scale):
+                    b.setEnabled(False)
+                return
+            self._show_firmware()
+            self._enable()
         if ok and name == "set_param" and reply.split("=")[0].endswith(("_edir",)):
             self.result.setText(f"Controller: {reply}. An encoder now reads the other way: do SET NORTH "
                                 "(azimuth) or SET LEVEL (elevation) again.")
@@ -336,10 +441,10 @@ class RotatorTools(QDialog):
             self.result.setText("This controller's firmware has no encoder switch (it came with 1.1.1). "
                                 "Load the included firmware from the FIRMWARE tab.")
             return
-        if self.params["enc_check"]:
+        if self.params["enc_check"] == 1:
             if confirm(self, self.NO_ENCODERS, "IGNORE ENCODERS", title="IGNORE THE ENCODERS?", width=560):
                 self._run("set_param", ("enc_check", 0.0))
-        else:
+        else:                                    # ignored, or one axis only (set on the SETTINGS tab): back to both
             self._run("set_param", ("enc_check", 1.0))
 
     def _bench_limits(self) -> None:
@@ -376,9 +481,9 @@ class RotatorTools(QDialog):
             self.bench.setText("BATTERY CHECK: OFF" if p["batt_min"] <= 0 else f"BATTERY CHECK: {p['batt_min']:g} V")
         else:
             self.bench.setText("BATTERY CHECK")
-        ignored = "enc_check" in p and not p["enc_check"]
-        self.enc_btn.setText("ENCODERS: IGNORED" if ignored else "ENCODERS: USED")
-        kind = "danger" if ignored else ""
+        mode = int(p["enc_check"]) if "enc_check" in p else 1
+        self.enc_btn.setText("ENCODERS: " + openrotator.ENC_CHECK_WORDS.get(mode, "USED"))
+        kind = "danger" if mode != 1 else ""
         if self.enc_btn.property("kind") != kind:
             self.enc_btn.setProperty("kind", kind)
             restyle(self.enc_btn)
@@ -409,11 +514,69 @@ class RotatorTools(QDialog):
         if confirm(self, self.DEFAULTS, "RESET EVERYTHING", title="FACTORY DEFAULTS?", width=520):
             self._run("defaults")
 
+    # ---- NETWORK -----------------------------------------------------------------------------------------
+    def _net(self, net: dict) -> None:
+        self.net = dict(net)
+        self._show_net()
+
+    def _show_net(self) -> None:
+        net = self.net
+        self.net_info.setText(openrotator.describe_net(net))
+        self.bt_btn.setText("BLUETOOTH" if net.get("bt") is None
+                            else ("BLUETOOTH: ON" if net["bt"] else "BLUETOOTH: OFF"))
+        address = openrotator.net_address(net)
+        self.use_addr.setEnabled(bool(address))
+        self.use_addr.setText(f"USE {address} FOR THE WIFI LINK" if address else "USE THIS ADDRESS FOR THE WIFI LINK")
+
+    def _join(self) -> None:
+        ssid, password = self.ssid.text().strip(), self.wifi_pass.text()
+        if not ssid:
+            self.result.setText("Type the router's network name first.")
+            return
+        if password and len(password) < 8:
+            self.result.setText("A WiFi password has 8 to 63 characters. Leave it empty only for an open network.")
+            return
+        if confirm(self, self.JOIN.format(ssid=ssid), "JOIN", danger=False, title="JOIN THIS ROUTER?", width=560):
+            self._run("wifi_join", (ssid, password))
+
+    def _own(self) -> None:
+        password = self.wifi_pass.text()
+        if password and len(password) < 8:
+            self.result.setText("A password for the controller's own network has 8 to 63 characters. Leave it "
+                                "empty to keep the one it has.")
+            return
+        self._run("wifi_own", password)
+
+    def _bluetooth(self) -> None:
+        if self.net.get("bt") is None:
+            self.rotor.tool("net")
+            return
+        self._run("bluetooth", not self.net["bt"])
+
+    def _use_address(self) -> None:
+        address = openrotator.net_address(self.net)
+        if not address:
+            return
+        cfg = dict(self.ctx.settings.get("rotor"))
+        cfg["or_host_wifi"] = address
+        self.ctx.set("rotor", cfg)
+        from .pages_setup import RotorTab
+
+        win = self.parent().window() if self.parent() else None
+        for tab in (win.findChildren(RotorTab) if win else []):
+            tab.set_wifi_host(address)
+        self.result.setText(f"Stored: the WiFi link in SETUP > ROTATOR now uses {address}. Choose WiFi there and "
+                            "CONNECT once this computer and the controller are on the same network.")
+
     # ---- FIRMWARE ----------------------------------------------------------------------------------------
+    _image_ok = False
+    _can_update = False
+
     def _show_firmware(self) -> None:
         running = _version_text(self.rotor.version)
         bundled = openrotator.bundled_version()
         lines = [f"This controller is running OpenRotator {running}."]
+        self._can_update = False
         try:
             image = fwloader.load_image()
             lines.append(f"Hertzmes includes a ready-built OpenRotator {image.version} for the {image.chip} "
@@ -422,13 +585,48 @@ class RotatorTools(QDialog):
                 lines.append(f"Links in that build: {image.links}.")
             if openrotator.version_older(self.rotor.version, image.version):
                 lines.append("The controller's firmware is OLDER than the one included.")
-            self.loader_btn.setEnabled(True)
+            if not image.over_link:
+                lines.append("The included build cannot be sent over a link.")
+            elif openrotator.version_older(self.rotor.version, openrotator.LINK_UPDATE_FROM):
+                lines.append(f"UPDATE OVER THIS LINK needs {openrotator.LINK_UPDATE_FROM} or later in the "
+                             "controller: load it once over the USB cable.")
+            else:
+                lines.append("UPDATE OVER THIS LINK sends it over the present connection (Bluetooth, WiFi or "
+                             "USB): no cable to fetch, no BOOT button.")
+                self._can_update = True
+            self._image_ok = True
         except fwloader.LoaderError as e:
             lines.append(str(e))
-            self.loader_btn.setEnabled(False)
+            self._image_ok = False
+        self.loader_btn.setEnabled(self._image_ok)
+        self.update_btn.setEnabled(self._can_update and not self._updating)
         if bundled:
             lines.append(f"Source (version {bundled}): {openrotator.firmware_path()}")
         self.fw_info.setText("\n".join(lines))
+
+    def _update(self) -> None:
+        try:
+            image = fwloader.load_image()
+        except fwloader.LoaderError as e:
+            self.result.setText(str(e))
+            return
+        if self.rotor.pass_active:
+            self.result.setText("Not while a satellite pass is being tracked.")
+            return
+        if not confirm(self, self.UPDATE.format(version=image.version), "SEND FIRMWARE", title="UPDATE THE FIRMWARE?",
+                       width=560):
+            return
+        self._updating = True
+        self._enable()
+        self.fw_bar.setValue(0)
+        self.result.setText("Starting the update...")
+        self.rotor.tool("fw_update")
+
+    def _fw_progress(self, fraction: float, text: str) -> None:
+        if fraction >= 0:
+            self.fw_bar.setValue(int(fraction * 1000))
+        if text:
+            self.result.setText(text + "   (CLOSE stops it.)")
 
     def _loader(self) -> None:
         cfg = self.ctx.settings.get("rotor")

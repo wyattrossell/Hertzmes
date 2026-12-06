@@ -12,8 +12,32 @@
   Lines starting with '$' are setup/diagnostic commands on every link.
 
   Build: Arduino IDE 2.x, "esp32 by Espressif" core 3.x, board "ESP32 Dev
-  Module", Partition Scheme "Huge APP (3MB No OTA/1MB SPIFFS)".
+  Module", Partition Scheme "Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)"
+  (arduino-cli: esp32:esp32:esp32:PartitionScheme=min_spiffs).
   No third-party libraries.
+
+  1.2.0 (2026-12-05)
+   - Bluetooth and WiFi are back in the build. Ethernet stays out (no W5500
+     is fitted, and the build with all three went silent on the wired board).
+     If the two radios together are too much: $WIFI OFF or $BT OFF, then $REBOOT.
+   - On WiFi the controller also answers to its name, e.g. rotator-c4fc.local
+     (mDNS), so it can be found on a router's network without knowing the
+     address the router gave it. $NET shows whether it has joined and its address.
+     A router name with spaces goes in double quotes: $WIFI STA "my network" password.
+   - Firmware update over any link: "$FW size md5", then the program image in
+     1024-byte pieces, each answered with OK and the count so far. It works the
+     same on USB, Bluetooth and the TCP port. The motors are released first,
+     the image is checked against its MD5, and only then does the controller
+     restart into it; a failed or interrupted update leaves the running
+     firmware in place. It needs the partition scheme with two program slots
+     (see Build), so the first load of this version has to be over USB.
+     NOTE: anyone who can reach the TCP port can update the firmware, as they
+     can already turn the antenna: change the WiFi password from the default.
+   - enc_check can now name one axis: 0 = ignore both encoders, 1 = use both
+     (normal), 2 = azimuth only, 3 = elevation only. For a rotator with one
+     axis finished: the other axis has no encoder faults and runs on its
+     step count. As with 0, any value but 1 means the calibration is not
+     remembered over a power-up.
 
   1.1.1 (2026-11-27)
    - Azimuth travel (az_min / az_max) may now be less than a full turn, for
@@ -39,17 +63,20 @@
 #include <ETH.h>
 #include <Preferences.h>
 #include <BluetoothSerial.h>
+#include <Update.h>
+#include <ESPmDNS.h>
 
 #define FW_NAME    "OpenRotator"
-#define FW_VERSION "1.1.1"
+#define FW_VERSION "1.2.0"
 
 // ---------------------------------------------------------------- features
 // 2026-11-26: all three off for first light on the simplified build. Bringing up
 // Bluetooth Classic, a WiFi AP and the W5500 together is heavy on heap and on the
-// 3V3 rail, and ETH.begin() ran even with no W5500 fitted. Put Bluetooth back to 1
-// once the rotator turns reliably on the USB link.
-#define USE_BLUETOOTH 0   // set 0 to leave Bluetooth out of the build
-#define USE_WIFI      0   // set 0 to leave WiFi out of the build
+// 3V3 rail, and ETH.begin() ran even with no W5500 fitted.
+// 2026-12-05: Bluetooth and WiFi back on, at the user's word, now that the rotator
+// turns on the USB link. Ethernet stays off.
+#define USE_BLUETOOTH 1   // set 0 to leave Bluetooth out of the build
+#define USE_WIFI      1   // set 0 to leave WiFi out of the build
 #define USE_ETHERNET  0   // set 0 if no W5500 module will ever be fitted
 
 // -------------------------------------------------------------------- pins
@@ -76,6 +103,8 @@
 #define ROTCTLD_PORT  4533
 #define TICK_HZ       20000u      // step-generator interrupt rate
 #define MAX_TCP       3
+#define FW_CHUNK      1024u       // firmware update: bytes per piece
+#define FW_TIMEOUT_MS 10000u      // firmware update: give up after this long with nothing arriving
 
 // How azimuth targets are planned (see planAz)
 #define REPLAN_IDLE_MS    10000u  // no target for this long => next one is a new slew
@@ -103,7 +132,7 @@ enum {
   P_TIMEOUT_S,             // stop if no command arrives for this long
   P_BATT_MIN,              // volts; below this motion is inhibited (0 = no check)
   P_CAL,                   // bit0 azimuth calibrated, bit1 elevation calibrated
-  P_ENC_CHECK,             // 1 = use the encoders (normal); 0 = ignore them (bench, open loop)
+  P_ENC_CHECK,             // 1 = use both encoders (normal); 0 = ignore both; 2 = azimuth only; 3 = elevation only
   P_COUNT
 };
 struct Param { const char *name; float def; float val; };
@@ -172,7 +201,7 @@ static BluetoothSerial SerialBT;
 #endif
 
 enum Proto { PROTO_GS232, PROTO_ROTCTLD };
-struct Channel { Stream *io; Proto proto; char buf[80]; uint8_t len; bool closeReq; };
+struct Channel { Stream *io; Proto proto; char buf[128]; uint8_t len; bool closeReq; };   // $WIFI STA can be long
 static Channel chUsb, chBt, chTcp[MAX_TCP];
 
 // ----------------------------------------------------------------- helpers
@@ -184,7 +213,9 @@ static float tgtDeg(int i)    { return (float)ax[i].tgt / spd(i); }
 static bool  axisMoving(int i){ return ax[i].rate != 0 || ax[i].tgt != ax[i].pos; }
 static bool  anyMoving()      { return axisMoving(AZ) || axisMoving(EL); }
 static bool  calibrated()     { return ((int)P[P_CAL].val & 3) == 3; }
-static bool  encChecked()     { return P[P_ENC_CHECK].val != 0; }
+static bool  encChecked()     { return P[P_ENC_CHECK].val != 0; }   // at least one encoder is used
+static bool  encAll()         { return (int)P[P_ENC_CHECK].val == 1; }
+static bool  encOn(int i)     { int m = (int)P[P_ENC_CHECK].val; return m == 1 || m == 2 + i; }
 
 static void saveParam(int i) { prefs.putFloat(P[i].name, P[i].val); }
 static void loadParams() {
@@ -197,7 +228,10 @@ static void loadParams() {
   if (!(P[P_AZ_MAX].val > P[P_AZ_MIN].val)) { P[P_AZ_MIN].val = -180; P[P_AZ_MAX].val = 540; }
   if (!(P[P_EL_MAX].val > P[P_EL_MIN].val)) { P[P_EL_MIN].val = 0; P[P_EL_MAX].val = 90; }
   if (P[P_ACCEL].val < 1.0f) P[P_ACCEL].val = P[P_ACCEL].def;
-  P[P_ENC_CHECK].val = P[P_ENC_CHECK].val != 0 ? 1 : 0;
+  {
+    int m = (int)lroundf(P[P_ENC_CHECK].val);
+    P[P_ENC_CHECK].val = (float)((m >= 0 && m <= 3) ? m : 1);
+  }
 }
 
 // ---------------------------------------------------- step pulse generator
@@ -326,6 +360,7 @@ static void encoderTask(uint32_t now) {
   if (!encChecked()) { ax[AZ].errMs = 0; ax[EL].errMs = 0; return; }   // bench: encoders ignored
   for (int i = 0; i < 2; i++) {
     Axis &a = ax[i];
+    if (!encOn(i)) { a.errMs = 0; continue; }   // this axis runs on its step count
     if (!encRead(i)) {
       // encBadMs is taken after `now`, so the difference can be -1: compare signed.
       if ((int32_t)(now - a.encBadMs) > 1000) raiseFault(i == AZ ? F_ENC_AZ : F_ENC_EL);
@@ -368,6 +403,7 @@ static void checkpointTask() {
 static void syncFromEncoders() {
   if (!encChecked()) return;                 // bench: the step count is all there is
   for (int i = 0; i < 2; i++) {
+    if (!encOn(i)) continue;
     bool ok = false;
     for (int tries = 0; tries < 20 && !ok; tries++) { ok = encRead(i); if (!ok) delay(20); }
     if (!ok) { ax[i].encBadMs = millis(); continue; }   // encoderTask raises the fault
@@ -507,6 +543,10 @@ static void startRadios() {
   }
 #endif
   if (netUp) { server.begin(); server.setNoDelay(true); }
+#if USE_WIFI
+  // "rotator-xxxx.local": found by name on a router's network, whatever address it was given
+  if (netUp && MDNS.begin(devName)) MDNS.addService("rotctld", "tcp", ROTCTLD_PORT);
+#endif
 #if USE_BLUETOOTH
   if (cfgBt) SerialBT.begin(devName);
 #endif
@@ -515,8 +555,9 @@ static void startRadios() {
 static void printNet(Channel &ch) {
   char b[160];
 #if USE_WIFI
-  snprintf(b, sizeof b, "WIFI mode=%d ap=%s ip=%s sta_ip=%s\r\n", cfgWifi, devName,
-           WiFi.softAPIP().toString().c_str(), WiFi.localIP().toString().c_str());
+  snprintf(b, sizeof b, "WIFI mode=%d ap=%s ip=%s sta_ip=%s joined=%d ssid=%s\r\n", cfgWifi, devName,
+           WiFi.softAPIP().toString().c_str(), WiFi.localIP().toString().c_str(),
+           (int)(WiFi.status() == WL_CONNECTED), cfgSsid);
   out(ch, b);
 #endif
 #if USE_ETHERNET
@@ -526,6 +567,68 @@ static void printNet(Channel &ch) {
 #endif
   snprintf(b, sizeof b, "BT %s name=%s  rotctld port %d\r\n", cfgBt ? "on" : "off", devName, ROTCTLD_PORT);
   out(ch, b);
+}
+
+// --------------------------------------------------------- firmware update
+// "$FW size md5": take a new program image over the link the command came in on.
+// The sender waits for each OK before sending the next piece, so nothing depends
+// on the link's own buffering. Blocks until done; the motors are released first.
+static void firmwareUpdate(Channel &ch, char *arg) {
+  char b[96];
+  static uint8_t buf[FW_CHUNK];
+  char *md5 = arg ? strchr(arg, ' ') : nullptr;
+  if (md5) { *md5++ = 0; while (*md5 == ' ') md5++; }
+  uint32_t size = arg ? strtoul(arg, nullptr, 10) : 0;
+  if (!md5 || strlen(md5) != 32 || size < 100000u) { out(ch, "ERR usage: $FW size md5\r\n"); return; }
+  hardStop(AZ); hardStop(EL);
+  motorsOff = true;
+  digitalWrite(PIN_DRV_EN, HIGH);
+  if (!Update.begin(size)) {
+    snprintf(b, sizeof b, "ERR cannot start: %s\r\n", Update.errorString());
+    out(ch, b);
+    return;
+  }
+  Update.setMD5(md5);
+  snprintf(b, sizeof b, "OK FW chunk=%u\r\n", (unsigned)FW_CHUNK);
+  out(ch, b);
+  uint32_t got = 0;
+  while (got < size) {
+    uint32_t want = size - got < FW_CHUNK ? size - got : FW_CHUNK, have = 0, t0 = millis();
+    while (have < want) {
+      int n = ch.io->available();
+      if (n > 0) {
+        if ((uint32_t)n > want - have) n = (int)(want - have);
+        int r = (int)ch.io->readBytes(buf + have, n);
+        // a line feed left over from the command line is not part of the image (which starts 0xE9)
+        if (got == 0 && have == 0 && r > 0 && buf[0] == '\n') { r--; memmove(buf, buf + 1, r); }
+        if (r > 0) { have += (uint32_t)r; t0 = millis(); }
+      } else if (millis() - t0 > FW_TIMEOUT_MS) {
+        Update.abort();
+        out(ch, "ERR nothing arrived - update abandoned\r\n");
+        return;
+      } else delay(1);
+    }
+    bool image = got != 0 || buf[0] == 0xE9;
+    if (!image || Update.write(buf, want) != want) {
+      snprintf(b, sizeof b, "ERR %s - update abandoned\r\n", image ? Update.errorString() : "not a program image");
+      Update.abort();
+      out(ch, b);
+      return;
+    }
+    got += want;
+    digitalWrite(PIN_LED, (got / FW_CHUNK) & 1);
+    snprintf(b, sizeof b, "OK %u\r\n", (unsigned)got);
+    out(ch, b);
+  }
+  if (!Update.end(true)) {
+    snprintf(b, sizeof b, "ERR %s - update abandoned\r\n", Update.errorString());
+    out(ch, b);
+    return;
+  }
+  out(ch, "OK FW done - rebooting\r\n");
+  ch.io->flush();
+  delay(800);
+  ESP.restart();
 }
 
 // ---------------------------------------------------------- '$' commands
@@ -545,7 +648,7 @@ static void printStat(Channel &ch) {
 static bool calibrateAxis(int i, float here) {
   if (axisMoving(i)) return false;
   float raw = 0;
-  bool enc = encChecked();
+  bool enc = encOn(i);
   if (enc && !encRawDeg(i, raw)) return false;
   if (i == AZ) here = wrap360(here);
   if (enc) {                                 // bench (no encoders): only the step count is set
@@ -575,7 +678,7 @@ static void handleExt(Channel &ch, char *line) {
   if (!strcmp(line, "$HELP")) {
     out(ch, "$STAT $VER $NET $GET $SET name value $DEFAULTS $NORTH $AZ=deg $LEVEL $EL=deg\r\n"
             "$MOTORS ON|OFF $CLEAR $WIFI OFF|AP [pass]|STA ssid pass $BT ON|OFF\r\n"
-            "$ETH OFF|STATIC|DHCP $REBOOT   GS-232: C C2 B Waaa eee Maaa S A E R L U D\r\n");
+            "$ETH OFF|STATIC|DHCP $REBOOT $FW size md5   GS-232: C C2 B Waaa eee Maaa S A E R L U D\r\n");
     return;
   }
   if (!strcmp(line, "$GET")) {
@@ -599,7 +702,7 @@ static void handleExt(Channel &ch, char *line) {
           saveParam(P_CAL);
         }
         loadParams();                      // re-apply the sanity checks
-        if (!encChecked()) P[P_CAL].val = 0;
+        if (!encAll()) P[P_CAL].val = 0;
         // A changed scale or direction makes the step count meaningless.
         hardStop(AZ); hardStop(EL);
         ax[AZ].dirOut = 0; ax[EL].dirOut = 0;
@@ -614,6 +717,7 @@ static void handleExt(Channel &ch, char *line) {
   }
   if (!strcmp(line, "$DEFAULTS")) { prefs.clear(); out(ch, "OK rebooting\r\n"); delay(200); ESP.restart(); return; }
   if (!strcmp(line, "$REBOOT"))   { out(ch, "OK rebooting\r\n"); delay(200); ESP.restart(); return; }
+  if (!strcmp(line, "$FW")) { firmwareUpdate(ch, arg); return; }
   if (!strcmp(line, "$CLEAR")) {
     fault = F_NONE;
     ax[AZ].encBadMs = ax[EL].encBadMs = millis();
@@ -648,8 +752,18 @@ static void handleExt(Channel &ch, char *line) {
       cfgWifi = 1;
       if (a2) { strlcpy(cfgPass, a2, sizeof cfgPass); prefs.putString("pass", cfgPass); }
     } else if (!strcasecmp(arg, "STA") && a2) {
-      char *pw = strchr(a2, ' ');
-      if (pw) *pw++ = 0;
+      char *pw;
+      if (*a2 == '"') {                      // "name with spaces" password
+        a2++;
+        pw = strchr(a2, '"');
+        if (!pw) { out(ch, "ERR usage: $WIFI OFF | AP [password] | STA ssid password\r\n"); return; }
+        *pw++ = 0;
+        while (*pw == ' ') pw++;
+        if (!*pw) pw = nullptr;
+      } else {
+        pw = strchr(a2, ' ');
+        if (pw) *pw++ = 0;
+      }
       cfgWifi = 2;
       strlcpy(cfgSsid, a2, sizeof cfgSsid);
       strlcpy(cfgPass, pw ? pw : "", sizeof cfgPass);
@@ -828,7 +942,7 @@ void setup() {
 
   prefs.begin("rotator", false);
   loadParams();
-  if (!encChecked()) P[P_CAL].val = 0;       // bench: nothing remembers where the antenna is
+  if (!encAll()) P[P_CAL].val = 0;           // an axis without its encoder: nothing remembers where it is
   azCheckpoint = prefs.getFloat("az_chk", 0.0f);
   cfgWifi = prefs.getUChar("wifi", 1);
   cfgBt   = prefs.getUChar("bt", 1);

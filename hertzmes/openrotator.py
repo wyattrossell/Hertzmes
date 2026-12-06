@@ -30,14 +30,15 @@ LINK_HELP = {
     "usb": "USB: pick the controller's COM port (9600 baud). It restarts when the port opens, "
            "so connecting takes about 2 seconds.",
     "bt": "Bluetooth: pair the controller in Windows first, then pick its OUTGOING "
-          "\"Standard Serial over Bluetooth link\" COM port. Needs firmware built with Bluetooth on "
-          "(the included build is USB only).",
-    "wifi": "WiFi: join the controller's own network first. Its name is Rotator-XXXX and the "
-            "default password is 12345678. Needs firmware built with WiFi on (the included build "
-            "is USB only).",
+          "\"Standard Serial over Bluetooth link\" COM port. Needs firmware 1.2.0 or later "
+          "(the included build has Bluetooth).",
+    "wifi": "WiFi: either join the controller's own network (its name is Rotator-XXXX, the default "
+            "password is 12345678, the address 192.168.4.1:4533), or have the controller join your "
+            "router (ROTATOR TOOLS > NETWORK, over USB or Bluetooth) and put the address it shows "
+            "here. Needs firmware 1.2.0 or later.",
     "eth": "Ethernet: one cable straight from this computer to the controller, with the "
            "computer's adapter left on automatic addressing. Needs a W5500 module and firmware "
-           "built with Ethernet on (the included build is USB only).",
+           "built with Ethernet on (the included build has USB, Bluetooth and WiFi).",
     "sim": "A pretend controller inside Hertzmes, for trying the screens with no hardware.",
 }
 BAUD = 9600
@@ -71,14 +72,16 @@ PARAM_HELP = {
     "timeout_s": "stop if no command arrives for this many seconds",
     "batt_min": "volts below which the motors are held off (0 = no check, for bench work)",
     "cal": "calibration done: 1 azimuth, 2 elevation, 3 both",
-    "enc_check": "1 = use the encoders; 0 = ignore them (bench work with no magnets: open loop)",
+    "enc_check": "encoders used: 1 both, 0 neither (bench, open loop), 2 azimuth only, 3 elevation only",
 }
+ENC_CHECK_WORDS = {0: "IGNORED", 1: "USED", 2: "AZIMUTH ONLY", 3: "ELEVATION ONLY"}
 # Settings for seeing a half-built rotator turn: a little travel, slowly. And the normal ones.
 BENCH_LIMITS = {"az_min": -20.0, "az_max": 20.0, "el_min": 0.0, "el_max": 20.0,
                 "az_vmax": 6.0, "el_vmax": 6.0, "jog_v": 3.0}
 NORMAL_LIMITS = {"az_max": 540.0, "az_min": -180.0, "el_max": 90.0, "el_min": 0.0,
                  "az_vmax": 30.0, "el_vmax": 15.0, "jog_v": 6.0}
 SMALL_TRAVEL_FROM = "1.1.1"  # firmware that accepts azimuth travel under a full turn, and enc_check
+LINK_UPDATE_FROM = "1.2.0"   # firmware that takes a new program over any link ($FW), and one-axis enc_check
 MEASURE_STALL_DEG = 400.0    # stall detection out of the way while a measurement compares motor and encoder
 STALL_OFF_ABOVE = 45.0       # a stall_deg this large means detection is effectively off
 
@@ -131,6 +134,74 @@ def describe(stat: dict) -> str:
     if azu is not None:
         parts.append(f"Cable azimuth {azu:.1f}°")
     return "   ".join(parts)
+
+
+# ---- network settings -------------------------------------------------------------------
+def parse_net(lines: list[str]) -> dict:
+    """What $NET says, as a dict: name, bt (on/off as stored), and if the build has WiFi:
+    wifi_mode (0 off, 1 own network, 2 join a router), ap_ip, sta_ip, joined, ssid."""
+    out: dict = {"lines": list(lines), "has_wifi": False, "name": "", "bt": None}
+    for line in lines:
+        kind, _, rest = line.strip().partition(" ")
+        if kind == "WIFI":
+            head, sep, ssid = rest.partition(" ssid=")
+            pairs = dict(tok.split("=", 1) for tok in head.split() if "=" in tok)
+            try:
+                mode = int(pairs.get("mode", "0"))
+            except ValueError:
+                mode = 0
+            out.update(has_wifi=True, wifi_mode=mode, ap_ip=pairs.get("ip", ""), sta_ip=pairs.get("sta_ip", ""),
+                       joined=pairs.get("joined") == "1" if "joined" in pairs
+                       else pairs.get("sta_ip", "0.0.0.0") not in ("", "0.0.0.0"),
+                       ssid=ssid if sep else "", name=pairs.get("ap", out["name"]))
+        elif kind == "BT":
+            words = rest.split()
+            out["bt"] = bool(words) and words[0].lower() == "on"
+            for tok in words:
+                if tok.startswith("name="):
+                    out["name"] = tok[5:]
+    return out
+
+
+def describe_net(net: dict) -> str:
+    """Two or three lines for the NETWORK tab."""
+    if not net:
+        return "The controller's network settings have not been read yet."
+    name = net.get("name") or "Rotator-XXXX"
+    lines = []
+    if not net.get("has_wifi"):
+        lines.append("WiFi: not in this controller's firmware (it needs 1.2.0: FIRMWARE tab).")
+    elif net["wifi_mode"] == 0:
+        lines.append("WiFi: OFF.")
+    elif net["wifi_mode"] == 2 and net["joined"]:
+        lines.append(f"WiFi: joined \"{net['ssid']}\". Address {net['sta_ip']}:4533, or by name "
+                     f"{name.lower()}.local:4533. This computer stays on the same router.")
+    elif net["wifi_mode"] == 2:
+        lines.append(f"WiFi: set to join \"{net['ssid']}\" but NOT joined (wrong name or password, or out of "
+                     f"range). After 15 seconds it puts up its own network {name} instead.")
+    else:
+        lines.append(f"WiFi: its own network \"{name}\", address {net.get('ap_ip') or '192.168.4.1'}:4533. "
+                     "Join that network from this computer (it has no internet).")
+    if net.get("bt") is not None:
+        lines.append(f"Bluetooth: {'ON' if net['bt'] else 'OFF'}, pairs as {name}.")
+    return "\n".join(lines)
+
+
+def net_address(net: dict) -> str:
+    """host:port for the WiFi link box, from what $NET said ("" if WiFi is off or not joined)."""
+    if not net or not net.get("has_wifi") or net["wifi_mode"] == 0:
+        return ""
+    if net["wifi_mode"] == 2:
+        return f"{net['sta_ip']}:4533" if net["joined"] else ""
+    return f"{net.get('ap_ip') or '192.168.4.1'}:4533"
+
+
+def _wifi_text(what: str, text: str, lo: int, hi: int) -> str:
+    if not lo <= len(text) <= hi:
+        raise RigError(f"the {what} has to be {lo} to {hi} characters")
+    if any(not 32 <= ord(c) < 127 for c in text) or '"' in text:
+        raise RigError(f"the {what} may only have plain letters, digits and signs (no accents, no double quote)")
+    return text
 
 
 # ---- firmware version -------------------------------------------------------------------
@@ -238,6 +309,32 @@ class _Extras:
 
     def reboot(self) -> str:
         return self._dollar("$REBOOT")
+
+    # network settings: stored by the controller, in effect after its next restart
+    def network(self) -> dict:
+        return parse_net(self._dollar_lines("$NET"))
+
+    def wifi_off(self) -> str:
+        return self._dollar("$WIFI OFF")
+
+    def wifi_own(self, password: str = "") -> str:
+        """Its own network (access point). An empty password keeps the one it has."""
+        if not password:
+            return self._dollar("$WIFI AP")
+        if password != password.strip() or " " in password:
+            raise RigError("the password may not have spaces in it")
+        return self._dollar("$WIFI AP " + _wifi_text("password", password, 8, 63))
+
+    def wifi_join(self, ssid: str, password: str) -> str:
+        """Join a router's network. The password is sent to the controller and kept only there."""
+        ssid = _wifi_text("network name", ssid.strip(), 1, 32)
+        if password:
+            _wifi_text("password", password, 8, 63)
+        name = f'"{ssid}"' if " " in ssid else ssid
+        return self._dollar(f"$WIFI STA {name} {password}".rstrip())
+
+    def bluetooth(self, on: bool) -> str:
+        return self._dollar("$BT ON" if on else "$BT OFF")
 
     def defaults(self) -> str:
         return self._dollar("$DEFAULTS")
