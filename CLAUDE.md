@@ -2092,6 +2092,11 @@ it a router SSID and password ... so that computer can still access internet".
   when it was read) and `test_tmv71.py::test_a_radio_that_stops_answering_is_unkeyed_and_let_go[rts]`
   ("Lost contact" not yet said). Both files pass run alone: taken as timing on this slower
   computer, not looked into. Checks `13` and `33` pass; the other checks were not run.
+- `esptool` 5.7.0 was then installed in the bench computer's `.venv` at the user's word
+  (`pip install -r requirements.txt`), so the USB loader can run there. The user: "later I
+  want this to be standard with the software so the end user would not need to download
+  this." It is in `requirements.txt` (so `run.bat` fetches it); having NOTHING to download
+  needs the packaged build (installer), which does not exist yet: put `esptool` in it.
 - NOTHING OF 1.2.0 HAS MET THE BOARD. Unknown until it does: whether Bluetooth and WiFi
   run together on this board's 3V3 supply, SPP throughput and whether Windows' Bluetooth
   COM port passes the binary pieces untouched, how long `Update.begin` takes, mDNS on the
