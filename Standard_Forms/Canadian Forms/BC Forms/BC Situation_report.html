@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Situation Report — Winlink Express Form</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #e8e8e8; color: #111; font: 12px Arial, Helvetica, sans-serif; }
+  .page { width: 8.5in; min-height: 11in; margin: 18px auto; padding: .28in .3in .35in; background: white; box-shadow: 0 1px 7px #999; position: relative; page-break-after: always; }
+  .banner { background: #111; color: #fff; text-align: center; font-size: 17px; font-weight: bold; letter-spacing: .3px; padding: 5px 4px; margin-bottom: 5px; }
+  .banner small { font-size: 11px; font-weight: normal; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  td, th { padding: 2px 4px; vertical-align: middle; }
+  .label { font-size: 11px; }
+  .section { font-size: 13px; font-weight: bold; border-bottom: 1px solid #222; margin: 5px 0 3px; padding-bottom: 2px; }
+  .field { width: 100%; min-width: 0; height: 25px; border: 1px solid #555; border-radius: 0; background: #fff; padding: 3px 4px; font: 12px Arial, sans-serif; }
+  textarea.field { height: 82px; resize: vertical; vertical-align: top; }
+  .short { height: 22px; }
+  .tiny { height: 20px; }
+  .checks { white-space: normal; line-height: 1.6; }
+  .checks label { display: inline-block; margin-right: 7px; white-space: nowrap; font-size: 10.5px; }
+  input[type=checkbox], input[type=radio] { vertical-align: middle; margin: 0 2px 0 0; }
+  .grid td, .grid th { border: 1px solid #555; height: 25px; padding: 2px 3px; }
+  .grid th { font-size: 10px; font-weight: normal; text-align: center; }
+  .grid .field { border: 0; height: 22px; }
+  .largebox { height: 105px !important; }
+  .footer { position: absolute; left: .3in; right: .3in; bottom: .14in; display: flex; justify-content: space-between; font-size: 9px; }
+  .note { font-size: 9px; font-style: italic; }
+  .rowgap { margin-top: 4px; }
+  .inline-field { display: flex; align-items: center; gap: 5px; }
+  .inline-field .field { flex: 1; }
+  .label-cell { width: 16%; }
+  .checkbox-row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  @media screen and (max-width: 900px) {
+    .page { width: 100%; min-height: 0; margin: 0 auto 12px; padding: 14px 12px 42px; overflow-x: auto; }
+    body { background: #ddd; }
+    .footer { bottom: 10px; left: 12px; right: 12px; }
+  }
+  @media print {
+    body { background: #fff; }
+    .page { width: 8.5in; height: 11in; min-height: 11in; margin: 0; padding: .28in .3in .35in; box-shadow: none; overflow: hidden; }
+    input, textarea { print-color-adjust: exact; }
+    .field { background: transparent; }
+  }
+.SubmitBtn {text-align: right;
+}
+.formtext {font-family: Arial, Helvetica, sans-serif;
+font-size: 11pt;
+font-weight: normal;
+}
+.field1 {width: 100%; min-width: 0; height: 25px; border: 1px solid #555; border-radius: 0; background: #fff; padding: 3px 4px; font: 12px Arial, sans-serif; }
+.field1 {background: transparent; }
+
+  /* Textareas expand vertically as their contents grow. */
+  textarea {
+    overflow-y: hidden;
+    resize: vertical;
+  }
+</style>
+</head>
+<body>
+<!-- Radio groups follow the working Winlink template convention: uppercase YES/NO values; each group shares one name. -->
+<form  style="font-family: Arial;" pbzloc="3" onsubmit="if (!validateRadioGroups(this)) return false; return confirm('To complete your form submission, click OK and close the open browser window. You will return to the new message window so you can post your message to the Outbox.');" method="post" id="situationReport" enctype="multipart/form-data" action="http://{FormServer}:{FormPort}">
+  <section class="page">
+    <div class="banner">B. C. Situation Report – Part 1: Summary<br><input type="button" value=" Load Situation Report Data " onclick="document.getElementById('txtfiletoread').click();" />
+ <input type="file" id="txtfiletoread" accept=".txt"  style="display: none;" onchange="loadSituationReportData(this);"/>
+  </div>
+  <table>
+    <tr>
+      <td style="width:12%" class="label">Jurisdiction/<br>Agency:</td>
+      <td style="width:52%"><input class="field" name="jurisdiction_agency" aria-label="Jurisdiction or Agency"></td>
+      <td style="width:10%" class="label">City,<br>Province:</td>
+      <td style="width:26%"><input class="field" name="city_province" aria-label="City, Province"></td>
+    </tr>
+    <tr>
+      <td class="label">Date of Report:</td><td><input class="field short" name="report_date" id="report_date" onclick="SetDateTime('fulldate', 'report_date')"></td>
+      <td class="label">Time of Report:</td><td><input class="field short" name="report_time" id="report_time" onclick="SetDateTime('hm', 'report_time')" ></td>
+    </tr>
+  </table>
+  <table><tr>
+    <td style="width:17%" class="label">Report Number:</td><td style="width:30%"><input class="field short" name="report_number"></td>
+    <td style="text-align:right" class="label">Final Report: <input type="checkbox" name="final_report" value="Yes"></td>
+  </tr></table>
+  <div class="section">Primary Contact Information</div>
+  <table>
+    <tr><td style="width:12%" class="label">Name:</td><td style="width:43%"><input class="field short" name="contact_name"></td><td style="width:18%" class="label">Function/Title:</td><td><input class="field short" name="contact_title"></td></tr>
+    <tr><td class="label">Phone:</td><td><input class="field short" name="contact_phone"></td><td class="label">Satellite/Other Phone:</td><td><input class="field short" name="satellite_phone"></td></tr>
+    <tr><td class="label">Email:</td><td><input class="field short" name="contact_email"></td><td class="label">Frequency/Call Sign:</td><td><input class="field short" name="frequency_call_sign"></td></tr>
+  </table>
+  <div class="section">Site-Support Facility</div>
+  <table>
+    <tr>
+      <td style="width:15%" class="label">EOC/ECC<br>Activated:</td>
+      <td style="width:19%" class="checks"><label><input type="radio" name="eoc_activated" value="YES">Yes</label><label><input type="radio" name="eoc_activated" value="NO">No</label></td>
+      <td style="width:18%" class="label">Activation Level:</td>
+      <td style="width:28%" class="checks"><label><input type="radio" name="activation_level" value="Level 1">Level 1</label><label><input type="radio" name="activation_level" value="Level 2">Level 2</label><label><input type="radio" name="activation_level" value="Level 3">Level 3</label></td>
+      <td style="width:9%" class="label">Hours of<br>Operation:</td><td><input class="field" name="hours_operation"></td>
+    </tr>
+  </table>
+  <div class="section">General Incident/Event Information</div>
+  <table>
+    <tr><td style="width:14%" class="label">Event Name:</td><td style="width:44%"><input class="field short" name="event_name"></td><td style="width:13%" class="label">Task No.:</td><td><input class="field short" name="task_number"></td></tr>
+  </table>
+  <table style="margin-top:3px">
+    <tr>
+      <td style="width:34%" class="label">Overall Status:<div class="checks">
+        <label><input type="radio" name="overall_status" value="Major Assistance Required">Major Assistance Required</label><br>
+        <label><input type="radio" name="overall_status" value="Assistance Required">Assistance Required</label><br>
+        <label><input type="radio" name="overall_status" value="Under Control">Under Control</label><br>
+        <label><input type="radio" name="overall_status" value="Resolved">Resolved</label><br>
+        <label><input type="radio" name="overall_status" value="Unknown - N/A">Unknown</label><br>
+        <label><input type="radio" name="overall_status" value="Closed">Closed</label>
+      </div></td>
+      <td style="width:33%" class="label">Incident Prognosis:<div class="checks">
+        <label><input type="radio" name="incident_prognosis" value="Worsening">Worsening</label><br>
+        <label><input type="radio" name="incident_prognosis" value="Stable">Stable</label><br>
+        <label><input type="radio" name="incident_prognosis" value="Improving">Improving</label><br>
+        <label><input type="radio" name="incident_prognosis" value="Unknown - N/A">Unknown</label>
+      </div></td>
+      <td class="label">Overall Severity:<div class="checks">
+        <label><input type="radio" name="overall_severity" value="Major">Major</label><br>
+        <label><input type="radio" name="overall_severity" value="Moderate">Moderate</label><br>
+        <label><input type="radio" name="overall_severity" value="Minor">Minor</label><br>
+        <label><input type="radio" name="overall_severity" value="Unknown - N/A">Unknown</label>
+      </div></td>
+    </tr>
+  </table>
+  <div class="section">Initial Situation Summary <span class="note">(What has happened and/or changed since the last Situation Report? Bold new information.)</span></div>
+  <textarea name="initial_situation_summary" rows="1" class="field"></textarea>
+  <table class="rowgap">
+    <tr><td style="width:13%" class="label">Current<br>Objectives/<br>Priorities:</td><td><textarea class="field" style="height:78px;" name="current_objectives_priorities"></textarea></td></tr>
+    <tr><td class="label">Future<br>Objectives/<br>Priorities:</td><td><textarea class="field" style="height:78px; " name="future_objectives_priorities"></textarea></td></tr>
+    <tr><td class="label">Concerns/<br>Problems:</td><td><textarea class="field" style="height:78px;" name="concerns_problems"></textarea></td></tr>
+  </table>
+  <table class="rowgap grid">
+    <tr><td rowspan="2" style="width:12%;border:0" class="label">Prepared<br>by:</td><th>Name</th><th>Function/Title</th><th>Date &amp; Time</th></tr>
+    <tr><td><input class="field" name="prepared_name"></td><td><input class="field" name="prepared_title"></td><td><input class="field" name="prepared_datetime" id="prepared_datetime" onclick="SetDateTime('fulldatetime', 'prepared_datetime')"
+></td></tr>
+    <tr><td rowspan="2" style="border:0" class="label">Approved<br>by:</td><td><input class="field" name="approved_planning_chief" placeholder="Planning Chief"></td><td><input class="field" name="approved_eoc_director" placeholder="EOC Director"></td><td><input class="field" name="approved_datetime" id="approved_datetime"  onclick="SetDateTime('fulldatetime', 'approved_datetime')"
+></td></tr>
+    <tr><td colspan="3" style="border:0"></td></tr>
+  </table>
+  <table><tr>
+    <td style="width:14%" class="label">Distribution:</td>
+    <td class="checks"><label><span class="label">
+      <input name="distribution_planning" type="checkbox" id="distribution_planning" onClick="Flip('distribution_planningVal', 'Planning')" value="checkbox"/>
+      Planning
+      <input name="distribution_planningVal" type="hidden" id="distribution_planningVal" value="" />
+    </span><span class="label">
+      &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
+      <input name="EOCD" type="checkbox" id="EOCD" onClick="Flip('EOCDVal', ' EOCD ')" value="checkbox"/>
+      EOCD
+      <input name="EOCDVal" type="hidden" id="EOCDVal" value="" />
+    </span></label>
+    <label>Other: <input class="field short" style="width:65%" name="distribution_other"></label></td>
+  </tr></table>
+  <div class="footer"><span>JIBC 10/16</span><span>Page 1 of 3</span></div>
+</section>
+
+<section class="page">
+  <div class="banner">Situation Report – Part 2: Details <small>(Local Authority)</small></div>
+  <table>
+    <tr><td style="width:12%" class="label">Jurisdiction/<br>Agency:</td><td style="width:52%"><input class="field" name="jurisdiction_agency_p2"></td><td style="width:10%" class="label">City,<br>Province:</td><td><input class="field" name="city_province_p2"></td></tr>
+    <tr><td class="label">Date of Report:</td><td><input class="field short" name="report_date_p2" id="report_date_p2"  onclick="SetDateTime('fulldate', 'report_date_p2')"></td><td class="label">Time of Report:</td><td><input class="field short" name="report_time_p2"  id="report_time_p2" onclick="SetDateTime('hm', 'report_time_p2')" ></td></tr>
+  </table>
+  <table><tr><td style="width:17%" class="label">Report Number:</td><td style="width:30%"><input class="field short" name="report_number_p2"></td><td></td></tr></table>
+  <div class="section">Site-Support Activities</div>
+  <table>
+    <tr><td style="width:18%" class="label">Declaration<br>Issued:</td><td style="width:20%" class="checks"><label><input type="radio" name="declaration_issued" value="YES">Yes</label><label><input type="radio" name="declaration_issued" value="NO">No</label></td><td style="width:15%" class="label">Effective<br>Date:</td><td style="width:20%"><input class="field" name="declaration_effective_date" id="declaration_effective_date"  onclick="SetDateTime('fulldate', 'declaration_effective_date')"></td><td style="width:15%" class="label">Anticipated<br>Cancellation Date:</td><td><input class="field" name="anticipated_cancellation_date"></td></tr>
+  </table>
+  <div class="label" style="margin:5px 0 2px">Protective Measures in EFFECT:</div>
+  <table>
+    <tr><td style="width:14%" class="label">Shelter-in-<br>Place:</td><td style="width:19%" class="checks"><label><input type="radio" name="shelter_in_place" value="YES">Yes</label><label><input type="radio" name="shelter_in_place" value="NO">No</label></td><td style="width:12%" class="label">Coverage<br>Area(s):</td><td style="width:40%"><input class="field" name="shelter_coverage"></td><td style="width:8%" class="label"># Persons<br>Impacted:</td><td><input class="field" name="shelter_persons_impacted"></td></tr>
+    <tr><td class="label">Evacuation<br>ALERTs:</td><td class="checks"><label><input type="radio" name="evacuation_alerts" value="YES">Yes</label><label><input type="radio" name="evacuation_alerts" value="NO">No</label></td><td class="label">Coverage<br>Area(s):</td><td><input class="field" name="evacuation_alert_coverage"></td><td class="label"># Persons<br>Alerted:</td><td><input class="field" name="evacuation_alert_persons"></td></tr>
+    <tr><td class="label">Evacuation<br>ORDERs:</td><td class="checks"><label><input type="radio" name="evacuation_orders" value="YES">Yes</label><label><input type="radio" name="evacuation_orders" value="NO">No</label></td><td class="label">Coverage<br>Area(s):</td><td><input class="field" name="evacuation_order_coverage"></td><td class="label"># Persons<br>Evacuated:</td><td><input class="field" name="evacuation_order_persons"></td></tr>
+  </table>
+  <div class="label" style="margin-top:5px">Reception Centre(s)/Group Lodging Facilities ACTIVATED:
+    <span class="checks"><label><input type="radio" name="reception_centres_activated" value="YES">Yes</label><label><input type="radio" name="reception_centres_activated" value="NO">No</label></span>
+  </div>
+  <table class="grid">
+    <tr><th style="width:5%">#</th><th style="width:23%">Facility Name</th><th style="width:27%">Address</th><th style="width:11%">Capacity</th><th style="width:12%">Total Registered</th><th>Comments<br><span class="note">(Hours of Operations)</span></th></tr>
+    <tr><td>1</td><td><input class="field" name="reception_1_name"></td><td><input class="field" name="reception_1_address"></td><td><input class="field" name="reception_1_capacity"></td><td><input class="field" name="reception_1_registered"></td><td><input class="field" name="reception_1_comments"></td></tr>
+    <tr><td>2</td><td><input class="field" name="reception_2_name"></td><td><input class="field" name="reception_2_address"></td><td><input class="field" name="reception_2_capacity"></td><td><input class="field" name="reception_2_registered"></td><td><input class="field" name="reception_2_comments"></td></tr>
+    <tr><td>3</td><td><input class="field" name="reception_3_name"></td><td><input class="field" name="reception_3_address"></td><td><input class="field" name="reception_3_capacity"></td><td><input class="field" name="reception_3_registered"></td><td><input class="field" name="reception_3_comments"></td></tr>
+  </table>
+  <div class="label rowgap">Disaster Response Routes ACTIVATED:
+    <span class="checks"><label><input type="radio" name="response_routes_activated" value="YES">Yes</label><label><input type="radio" name="response_routes_activated" value="NO">No</label></span>
+  </div>
+  <table><tr><td style="width:18%" class="label">Details/Routes<br>Activated:</td><td><input class="field" name="response_routes_details"></td></tr></table>
+  <div class="section">Major Impacts</div>
+  <div class="label">People Impacts:
+    <input name="people_impacts_none" type="checkbox" id="people_impacts_none" onClick="Flip('people_impacts_noneVal', '[ None ]')" value="checkbox"/>
+    None
+    <input name="people_impacts_noneVal" type="hidden" id="people_impacts_noneVal" value="" />
+  </div>
+  <table class="grid">
+    <tr><th style="width:20%"> </th><th>Under Alert</th><th>Evacuated</th><th>Homeless</th><th>Injured</th><th>Fatalities</th><th>Missing</th></tr>
+    <tr><th>Confirmed</th><td><input class="field" name="people_confirmed_alert"></td><td><input class="field" name="people_confirmed_evacuated"></td><td><input class="field" name="people_confirmed_homeless"></td><td><input class="field" name="people_confirmed_injured"></td><td><input class="field" name="people_confirmed_fatalities"></td><td><input class="field" name="people_confirmed_missing"></td></tr>
+    <tr><th>Unconfirmed<br><span class="note">(In addition to confirmed)</span></th><td><input class="field" name="people_unconfirmed_alert"></td><td><input class="field" name="people_unconfirmed_evacuated"></td><td><input class="field" name="people_unconfirmed_homeless"></td><td><input class="field" name="people_unconfirmed_injured"></td><td><input class="field" name="people_unconfirmed_fatalities"></td><td><input class="field" name="people_unconfirmed_missing"></td></tr>
+  </table>
+  <table class="rowgap"><tr><td style="width:22%" class="label">Details/<br>Comments:</td><td><textarea class="field" style="height:55px; overflow: hidden;" name="people_impacts_comments"></textarea></td></tr></table>
+  <div class="label rowgap">Livestock/Animal Impacts:<span class="label">
+    <input name="animal_impacts_none" type="checkbox" id="animal_impacts_none" onClick="Flip('animal_impacts_noneVal', '[ None ]')" value="checkbox"/>
+None
+<input name="animal_impacts_noneVal" type="hidden" id="animal_impacts_noneVal" value="" />
+    </span></div>
+  <table class="grid">
+    <tr><th style="width:18%">Animal Type</th><th>Under Alert</th><th>Evacuated</th><th>Homeless</th><th>Injured</th><th>Fatalities</th><th>Disposed</th></tr>
+    <tr><td><input class="field" name="animal_1_type"></td><td><input class="field" name="animal_1_alert"></td><td><input class="field" name="animal_1_evacuated"></td><td><input class="field" name="animal_1_homeless"></td><td><input class="field" name="animal_1_injured"></td><td><input class="field" name="animal_1_fatalities"></td><td><input class="field" name="animal_1_disposed"></td></tr>
+    <tr><td><input class="field" name="animal_2_type"></td><td><input class="field" name="animal_2_alert"></td><td><input class="field" name="animal_2_evacuated"></td><td><input class="field" name="animal_2_homeless"></td><td><input class="field" name="animal_2_injured"></td><td><input class="field" name="animal_2_fatalities"></td><td><input class="field" name="animal_2_disposed"></td></tr>
+    <tr><td><input class="field" name="animal_3_type"></td><td><input class="field" name="animal_3_alert"></td><td><input class="field" name="animal_3_evacuated"></td><td><input class="field" name="animal_3_homeless"></td><td><input class="field" name="animal_3_injured"></td><td><input class="field" name="animal_3_fatalities"></td><td><input class="field" name="animal_3_disposed"></td></tr>
+  </table>
+  <table class="rowgap"><tr><td style="width:22%" class="label">Details/<br>Comments:</td><td><textarea class="field" style="height:50px ;overflow: hidden;" name="animal_impacts_comments"></textarea></td></tr></table>
+  <div class="label rowgap">Transportation Impacts:<span class="label">
+    <input name="transport_impacts_none" type="checkbox" id="transport_impacts_none" onClick="Flip('transport_impacts_noneVal', '[ None ]')" value="checkbox"/>
+None
+<input name="transport_impacts_noneVal" type="hidden" id="transport_impacts_noneVal" value="" />
+    </span></div>
+  <table class="grid">
+    <tr><th style="width:23%"> </th><th>Area(s)/Location(s) of Impact</th><th>Nature of Impact <span class="note">(closure, shutdown, blockage, reduced service…)</span></th><th>Details/Comments <span class="note">(length of closure, anticipated opening…)</span></th></tr>
+    <tr><td>Roads/Highways</td><td><input class="field" name="transport_roads_area"></td><td><input class="field" name="transport_roads_nature"></td><td><input class="field" name="transport_roads_details"></td></tr>
+    <tr><td>Bridges/Tunnels</td><td><input class="field" name="transport_bridges_area"></td><td><input class="field" name="transport_bridges_nature"></td><td><input class="field" name="transport_bridges_details"></td></tr>
+    <tr><td>Railways</td><td><input class="field" name="transport_railways_area"></td><td><input class="field" name="transport_railways_nature"></td><td><input class="field" name="transport_railways_details"></td></tr>
+    <tr><td>Waterways</td><td><input class="field" name="transport_waterways_area"></td><td><input class="field" name="transport_waterways_nature"></td><td><input class="field" name="transport_waterways_details"></td></tr>
+    <tr><td>Public Transit</td><td><input class="field" name="transport_transit_area"></td><td><input class="field" name="transport_transit_nature"></td><td><input class="field" name="transport_transit_details"></td></tr>
+  </table>
+  <div class="label rowgap">Utility Impacts:</div>
+  <table class="grid"><tr><th>Water</th><th>Sewer</th><th>Electricity</th><th>Gas</th><th>Telephone</th><th>Cellular</th></tr>
+  <tr><td><input class="field" name="utility_water"></td><td><input class="field" name="utility_sewer"></td><td><input class="field" name="utility_electricity"></td><td><input class="field" name="utility_gas"></td><td><input class="field" name="utility_telephone"></td><td><input class="field" name="utility_cellular"></td></tr></table>
+  <div class="footer"><span>JIBC 10/16</span><span>Page 2 of 3</span></div>
+</section>
+
+<section class="page">
+  <div class="banner">Situation Report – Part 2: Details <small>(continued)</small></div>
+  <div class="label">Utility Impacts — continued:
+    <input name="utility_impacts_none" type="checkbox" id="utility_impacts_none" onClick="Flip('utility_impacts_noneVal', '[ None ]')" value="checkbox"/>
+None
+<input name="utility_impacts_noneVal" type="hidden" id="utility_impacts_noneVal" value="" />
+  </div>
+  <table class="grid">
+    <tr><th style="width:21%"> </th><th># Without Service</th><th>% of Community Without Service</th><th>Details/Comments</th></tr>
+    <tr><td>Water</td><td><input class="field" name="utility_water_without_count"></td><td><input class="field" name="utility_water_without_percent"></td><td><input class="field" name="utility_water_details"></td></tr>
+    <tr><td>Sewer</td><td><input class="field" name="utility_sewer_without_count"></td><td><input class="field" name="utility_sewer_without_percent"></td><td><input class="field" name="utility_sewer_details"></td></tr>
+    <tr><td>Electricity</td><td><input class="field" name="utility_electricity_without_count"></td><td><input class="field" name="utility_electricity_without_percent"></td><td><input class="field" name="utility_electricity_details"></td></tr>
+    <tr><td>Gas</td><td><input class="field" name="utility_gas_without_count"></td><td><input class="field" name="utility_gas_without_percent"></td><td><input class="field" name="utility_gas_details"></td></tr>
+    <tr><td>Telephone/Cellular</td><td><input class="field" name="utility_telecom_without_count"></td><td><input class="field" name="utility_telecom_without_percent"></td><td><input class="field" name="utility_telecom_details"></td></tr>
+  </table>
+  <table class="rowgap"><tr><td style="width:22%" class="label">Details/<br>Comments:</td><td><textarea class="field" style="height:45px ;overflow: hidden;" name="utility_impacts_comments"></textarea></td></tr></table>
+  <div class="section">Structure Impacts</div>
+  <div class="label">
+    <input name="structure_impacts_none" type="checkbox" id="structure_impacts_none" onClick="Flip('structure_impacts_noneVal', '[ None ]')" value="checkbox"/>
+None
+<input name="structure_impacts_noneVal" type="hidden" id="structure_impacts_noneVal" value="" />
+  </div>
+  <table class="grid">
+    <tr><th style="width:23%"> </th><th>% Minor Damage</th><th>% Moderate Damage <span class="note">(Limited Use)</span></th><th>% Severe Damage <span class="note">(Unusable)</span></th><th style="width:38%">Details/Comments</th></tr>
+    <tr><td>Residential</td><td><input class="field" name="structure_residential_minor"></td><td><input class="field" name="structure_residential_moderate"></td><td><input class="field" name="structure_residential_severe"></td><td><input class="field" name="structure_residential_details"></td></tr>
+    <tr><td>Commercial</td><td><input class="field" name="structure_commercial_minor"></td><td><input class="field" name="structure_commercial_moderate"></td><td><input class="field" name="structure_commercial_severe"></td><td><input class="field" name="structure_commercial_details"></td></tr>
+    <tr><td>Industrial</td><td><input class="field" name="structure_industrial_minor"></td><td><input class="field" name="structure_industrial_moderate"></td><td><input class="field" name="structure_industrial_severe"></td><td><input class="field" name="structure_industrial_details"></td></tr>
+    <tr><td>Institutional</td><td><input class="field" name="structure_institutional_minor"></td><td><input class="field" name="structure_institutional_moderate"></td><td><input class="field" name="structure_institutional_severe"></td><td><input class="field" name="structure_institutional_details"></td></tr>
+  </table>
+  <div class="label rowgap">Rapid Damage Assessment CONDUCTED:
+    <span class="checks"><label><input type="radio" name="rapid_assessment" value="Yes">Yes</label><label><input type="radio" name="rapid_assessment" value="Not Planned">Not Planned</label><label><input type="radio" name="rapid_assessment" value="To be Implemented">To be Implemented</label></span>
+  </div>
+  <table>
+    <tr><td style="width:24%" class="label"># of Buildings<br>Inspected/Tagged</td><td style="width:13%" class="label">Red<br><span class="note">(Unsafe)</span><input class="field" name="assessment_red"></td><td style="width:15%" class="label">Yellow<br><span class="note">(Restricted Use)</span><input class="field" name="assessment_yellow"></td><td style="width:13%" class="label">Green<br><span class="note">(Inspected)</span><input class="field" name="assessment_green"></td><td class="label">Details/Comments:<input class="field" name="assessment_comments"></td></tr>
+  </table>
+  <div class="section">Resource Information</div>
+  <div class="label">Surplus/Available Resources:
+    <input name="surplus_resources_none" type="checkbox" id="surplus_resources_none" onClick="Flip('surplus_resources_noneVal', '[ None ]')" value="checkbox"/>
+None
+<input name="surplus_resources_noneVal" type="hidden" id="surplus_resources_noneVal" value="" />
+  </div>
+  <table class="grid">
+    <tr><th style="width:32%">Resource Type/Name</th><th style="width:26%">Location</th><th>Details/Comments</th></tr>
+    <tr><td><input class="field" name="resource_1_type"></td><td><input class="field" name="resource_1_location"></td><td><input class="field" name="resource_1_details"></td></tr>
+    <tr><td><input class="field" name="resource_2_type"></td><td><input class="field" name="resource_2_location"></td><td><input class="field" name="resource_2_details"></td></tr>
+    <tr><td><input class="field" name="resource_3_type"></td><td><input class="field" name="resource_3_location"></td><td><input class="field" name="resource_3_details"></td></tr>
+    <tr><td><input class="field" name="resource_4_type"></td><td><input class="field" name="resource_4_location"></td><td><input class="field" name="resource_4_details"></td></tr>
+  </table>
+  <div class="label rowgap">Critical Resources DESIGNATED:
+    <span class="checks"><label><input type="radio" name="critical_resources_designated" value="YES">Yes</label><label><input type="radio" name="critical_resources_designated" value="NO">No</label></span>
+  </div>
+  <table><tr><td style="width:22%" class="label">Name of Critical<br>Resource(s)/Details:</td><td><textarea class="field" style="height:48px;overflow: hidden;" name="critical_resources_details"></textarea></td></tr></table>
+  <div class="section">Public Information and Media Issues</div>
+  <textarea class="field" style="height:78px;overflow: hidden;" name="public_information_media_issues"></textarea>
+  <div class="section">Other Comments</div>
+  <textarea class="field" style="height:78px; overflow: hidden;" name="other_comments"></textarea>
+  <table class="rowgap">
+    <tr><td style="width:14%" class="label">Attachments:</td><td><input class="field short" name="attachments"></td></tr>
+    <tr><td class="label">Distribution:</td><td><input class="field short" name="distribution_p3"></td></tr>
+  </table>
+  <p><small><small><span style="font-size: 12px"><small><span class="formtext"><span style="font-family: Calibri;"><big>
+    <input class="SubmitBtn" enctype="multipart/form-data" id="Submit"  name="Submit" style="height: 28px; color: green;" value="Submit" type="submit" />
+&nbsp;&nbsp;<span style="width:8.5in;max-width:100%;margin:10px auto;padding:8px;background:#fff;border:1px solid #777;font:12px Arial,sans-serif;">
+<input type="button" id="saveDataButton2" value="Save Data File" onclick="saveSituationReportData();" />
+<label style="margin-left:8px;"></label>
+</span></big></span></span></small></span></small></small>&nbsp;&nbsp;
+  <input class="BtnFormat2" value="Reset Form " name="ResetForm" style="height: 28px; color: rgb(204, 0, 0);" type="reset" />
+&nbsp;&nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="font-family: Calibri;">
+<input name="Templateversion" type="hidden" id="Templateversion" value="B.C. Situation report Ver 0.2" />
+</span>B.C. Situation report Ver 0.2</p>
+  <div class="footer"><span>JIBC 10/16</span><span>Page 3 of 3</span></div>
+</section>
+
+<script type="text/javascript">
+// Radio groups use a shared name and one selected value, matching the working
+// Field Situation Report template convention. YES/NO values are uppercase.
+function situationReportToObject(form) {
+  var result = {};
+  var fields = form.querySelectorAll('input, select, textarea');
+  for (var i = 0; i < fields.length; i++) {
+    var field = fields[i];
+    var key = field.name || field.id;
+    if (!key || field.type === 'button' || field.type === 'file' || field.type === 'submit' || field.type === 'reset') {
+      continue;
+    }
+    if (field.type === 'radio') {
+      if (result[key] === undefined) result[key] = '';
+      if (field.checked) result[key] = field.value;
+    } else if (field.type === 'checkbox') {
+      result[key] = field.checked ? 1 : 0;
+    } else {
+      result[key] = field.value;
+    }
+  }
+  return result;
+}
+
+function saveSituationReportData() {
+  var form = document.getElementById('situationReport');
+  var data = situationReportToObject(form);
+  var text = JSON.stringify(data, null, 2);
+  var blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  var now = new Date();
+  var stamp = now.getFullYear() + '-' +
+    ('0' + (now.getMonth() + 1)).slice(-2) + '-' +
+    ('0' + now.getDate()).slice(-2) + '_' +
+    ('0' + now.getHours()).slice(-2) +
+    ('0' + now.getMinutes()).slice(-2);
+  var filename = 'B. C. Situation_Report_' + stamp + '.txt';
+  var link = document.createElement('a');
+  if (window.navigator && window.navigator.msSaveOrOpenBlob) {
+    window.navigator.msSaveOrOpenBlob(blob, filename);
+    return;
+  }
+  link.href = window.URL.createObjectURL(blob);
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(function () { window.URL.revokeObjectURL(link.href); }, 1000);
+}
+
+function loadSituationReportData(fileInput) {
+  if (!fileInput.files || !fileInput.files.length) return;
+  var file = fileInput.files[0];
+  var reader = new FileReader();
+  reader.onload = function (event) {
+    var data;
+    try {
+      data = JSON.parse(event.target.result);
+    } catch (err) {
+      alert('The selected file is not valid Situation Report JSON data.');
+      fileInput.value = '';
+      return;
+    }
+    var form = document.getElementById('situationReport');
+    var fields = form.querySelectorAll('input, select, textarea');
+    for (var i = 0; i < fields.length; i++) {
+      var field = fields[i];
+      var key = field.name || field.id;
+      if (!key || !Object.prototype.hasOwnProperty.call(data, key)) continue;
+      if (field.type === 'radio') {
+        field.checked = (String(data[key]) === field.value);
+      } else if (field.type === 'checkbox') {
+        field.checked = (data[key] === 1 || data[key] === true || String(data[key]) === '1');
+      } else if (field.type !== 'file' && field.type !== 'button' && field.type !== 'submit' && field.type !== 'reset') {
+        field.value = data[key] == null ? '' : String(data[key]);
+      }
+    }
+
+    // Recalculate textarea heights after all saved values have been restored.
+    // This ensures loaded text is fully visible immediately, without user input.
+    resizeSituationReportTextareas();
+
+    // alert('Situation Report data loaded.');//no need this
+    fileInput.value = '';
+  };
+  reader.onerror = function () {
+    alert('Unable to read the selected data file.');
+    fileInput.value = '';
+  };
+  reader.readAsText(file);
+}
+	
+// my scripts
+	
+
+	
+	
+	
+
+// Automatically expand every textarea to display all entered text.
+function resizeSituationReportTextareas() {
+  var textareas = document.querySelectorAll('textarea');
+
+  for (var i = 0; i < textareas.length; i++) {
+    var textarea = textareas[i];
+
+    // Set height to auto first so the textarea can shrink as well as grow.
+    if (!textarea.dataset.minHeight) {
+      textarea.dataset.minHeight = textarea.offsetHeight || 0;
+    }
+    textarea.style.height = 'auto';
+    textarea.style.height = Math.max(textarea.scrollHeight, Number(textarea.dataset.minHeight)) + 'px';
+
+    // Resize whenever the user types, pastes, or deletes text.
+    if (!textarea.dataset.autoResizeBound) {
+      textarea.addEventListener('input', function () {
+        this.style.height = 'auto';
+        this.style.height = Math.max(this.scrollHeight, Number(this.dataset.minHeight || 0)) + 'px';
+      });
+      textarea.dataset.autoResizeBound = 'true';
+    }
+  }
+}
+
+// Run after the form markup has been loaded.
+resizeSituationReportTextareas();
+
+
+// Require one selection in every radio-button group before submission.
+function validateRadioGroups(form) {
+  var radioGroups = {};
+  var radios = form.querySelectorAll('input[type="radio"]');
+
+  // Collect all radio buttons by their shared name.
+  for (var i = 0; i < radios.length; i++) {
+    var radio = radios[i];
+
+    if (!radio.name) {
+      continue;
+    }
+
+    if (!radioGroups[radio.name]) {
+      radioGroups[radio.name] = {
+        buttons: [],
+        checked: false
+      };
+    }
+
+    radioGroups[radio.name].buttons.push(radio);
+
+    if (radio.checked) {
+      radioGroups[radio.name].checked = true;
+    }
+  }
+
+  // Stop at the first group that has no selected option.
+  // Activation Level is only required when the EOC/ECC is activated.
+  var eocNo = form.querySelector('input[name="eoc_activated"][value="NO"]');
+  if (eocNo && eocNo.checked) { delete radioGroups['activation_level']; }
+  for (var groupName in radioGroups) {
+    if (Object.prototype.hasOwnProperty.call(radioGroups, groupName) &&
+        !radioGroups[groupName].checked) {
+
+      var firstRadio = radioGroups[groupName].buttons[0];
+      var readableName = groupName.replace(/_/g, ' ');
+
+      alert('Please select an option for: ' + readableName + '.');
+
+      // Bring the missing group into view and focus its first option.
+      firstRadio.scrollIntoView({ behavior: 'auto', block: 'center' });
+      firstRadio.focus();
+
+      return false;
+    }
+  }
+
+  return true;
+}
+	
+function Flip(theid,working) {
+ 
+x1 = document.getElementById(theid).value; 
+if (x1 == '') { document.getElementById(theid).value = working;
+ } 
+else { document.getElementById(theid).value = '';
+     }
+}
+	
+function shortmonth(monthnum) {
+var monthname;
+shortmonths = ["JAN", "FEB", "MAR","APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] ;
+monthname = shortmonths [monthnum]; /* 2026-09-08: Remove stray identifier that could abort month lookup. */
+return monthname; }
+	
+function SetDateTime(TType,TheFld, FocusFld) {
+var txt;
+var myprompt;
+var d = new Date(),
+thisyear = d.getFullYear();
+thismonth= d.getMonth();
+thisday = d.getDate();
+var submonth = thismonth+1; ;
+if (submonth < 10) { submonth = "0"+submonth};
+var subday = thisday;
+
+if (thisday < 10) { thisday = "0"+thisday};
+var monname;
+h = (d.getHours()<10?'0':'') + d.getHours()
+m = (d.getMinutes()<10?'0':'') + d.getMinutes()
+s = (d.getSeconds()<10?'0':'') + d.getSeconds();
+var now = new Date();
+var utch = now.getUTCHours();
+if (utch < 10) { utch = "0"+utch};
+var utcs = now.getUTCMinutes();
+if (utcs < 10) { utcs = "0"+utcs};
+var myUTCtime = utch+":"+utcs+"Z";
+var utcstr = d.toUTCString();
+var localt = d.toLocaleTimeString();
+var isostr = d.toISOString();
+monthname = shortmonth (thismonth);
+thismonth = thismonth + 1;
+if (thismonth < 10) { thismonth = "0"+thismonth};
+switch (TType) {
+case 'hms' :
+myprompt = h + ':' + m ;
+var RightNow = prompt("Time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'hm' :
+myprompt = h + ':' + m;
+var RightNow = prompt("Time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'm-d-y': myprompt = thismonth+ '-' + thisday+ '-'+ thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'm/d/y': myprompt = thismonth+ '/' + thisday+ '/'+ thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'd mmm y': myprompt = thisday+ ' ' + monthname+ ' '+ thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'mmm-d-y': myprompt = monthname+'-'+thisday+ '-' + thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'localampm': var myprompt = localt;
+var RightNow = prompt("Local time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'fulldate': var myprompt = thisyear+ '-'+thismonth+'-'+thisday;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'fulldatetime': var myprompt = thisyear+'-'+thismonth+ '-'+thisday+' '+h + ':' + m ;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'autofulldatetime': var RightNow = thisyear+'-'+thismonth+ '-'+thisday+' '+h + ':' + m ;
+//var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+//var ORTimestamp = thisyear+submonth+subday+h+m+s;
+//document.getElementById('TimeStampOR').value = ORTimestamp; break;
+case 'iso': var myprompt = isostr;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'utc': var myprompt = utcstr;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'zulu': var myprompt = isostr;
+myprompt = isostr.replace("T", " "); slen = myprompt.length;
+myprompt = myprompt.substr(0, slen-5)+'Z';
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'UTChm': var myprompt = myUTCtime;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+}
+}
+
+</script>
+
+</form>
+</body>
+</html>

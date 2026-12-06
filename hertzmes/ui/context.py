@@ -8,9 +8,11 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from .. import (decoders, direct, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
+from .. import (alertsound, aprsis, capture, decoders, direct, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
                 tracks, wsjtx)
 from .. import audio as sound_devices
+from .. import winsound
+from ..rig import cm108
 from ..audio import AudioEngine
 from ..config import Settings
 from ..geo import grid_to_latlon
@@ -47,6 +49,9 @@ class Ctx(QObject):
     tracksChanged = Signal()              # the MAP page has something new to draw
     airTable = Signal(object)             # the aircraft in range, about once a second (from the decoder's thread)
     pictureDone = Signal(str, str)        # a weather picture was made (path) or not ("", why), from its thread
+    aprsInbox = Signal()                  # an APRS message for this station arrived, or one sent was acknowledged
+    aprsNet = Signal(object, str)         # a report from the APRS internet feed (from its own thread), and its state text
+    soundChoice = Signal(str, object, object)   # Windows uses a radio's device as its own: direction, that device, the choices
 
     def __init__(self):
         super().__init__()
@@ -62,6 +67,12 @@ class Ctx(QObject):
         self._speech = False
         self.rig.stateChanged.connect(self._ident_tick)
         self.rig.connectionChanged.connect(self._rig_setup)
+        # Windows' default speaker and microphone kept off the radio (started by apply_sound_guard, not here)
+        self.sound = winsound.Guard(self.settings.get, self.set, self._radio_sounds, self._radio_boxes)
+        self._sound_on = False
+        self._sound_told: set = set()
+        self._sound_busy = False             # the window that asks is open: the timer's looks wait
+        self._sound_timer = None
         self.rotor = RotorManager()
         self.rotor.correction = float(self.settings.get("rotor_north") or 0.0)
         self.log = Logbook()
@@ -139,6 +150,15 @@ class Ctx(QObject):
         # a radio's own sound card, while the DIGI page runs it: the same decoders listen there too
         # (NAVTEX and weather fax from an HF radio, packet and weather alerts from an FM one)
         self.audio.monitors.append(self._engine_heard)
+        self._audio_holders: set = set()         # the pages that want the sound-card engine running
+        self.clips = capture.Clips()             # the stretches listened to again on the SCAN page (ten kept)
+        # APRS messages to and from this station (kept while the program runs), newest last:
+        # {"when", "dir": "in" | "out", "call", "text", "msgid", "via", "acked"}
+        self.aprs_mail: list = []
+        self._aprs_seen: dict = {}               # (sender, number or text) -> when, so a repeat is not a new message
+        self.aprs_feed = None                    # aprsis.Feed while the internet feed is on
+        self.aprs_feed_state = "off"
+        self.aprsNet.connect(self._aprs_net)
         self.decodedText.connect(self._decoded)
         self._sdr_mode = ""
         self._sdr_chosen = None                 # (radio mode, until when) of a mode just chosen for the SDR
@@ -161,7 +181,9 @@ class Ctx(QObject):
         if connected and p is not None and p.model.protocol == "tmv71":
             # which side of a two-band radio is the receiver (the downlink); the other is the uplink
             self.rig.do("set_rx_band", 1 if self.settings.get("tmv71_rx_band") == "B" else 0)
-        if connected and p is not None and p.audio_out and p.audio_out == sound_devices.default_output():
+        if connected and self._sound_on:
+            self.sound_guard()                   # a radio was just chosen: its sound devices count as a radio's now
+        elif connected and p is not None and p.audio_out and p.audio_out == sound_devices.default_output():
             # Windows' own sounds (and this program's beeps) would go out through the radio; an
             # interface that keys on sound by itself (a Digirig Lite) would transmit them unasked
             self.error(f"Windows is using this radio's sound interface ({p.audio_out}) as its default speaker: "
@@ -169,6 +191,85 @@ class Ctx(QObject):
                        + (", and this interface keys the radio by itself when it hears sound"
                           if p.ptt == "cm108" else "")
                        + ". Make the computer's own speaker the default in Windows' sound settings.")
+
+    # ---- Windows' default speaker and microphone, kept off the radio ------------------------
+    def _radio_sounds(self) -> list:
+        return [n for p in self.presets.presets for n in (p.audio_in, p.audio_out) if n and n != sdr.IN]
+
+    def _radio_boxes(self) -> list:
+        try:
+            return [d.container for d in cm108.devices()]
+        except Exception:
+            return []
+
+    def apply_sound_guard(self) -> None:
+        """Start looking after Windows' default sound devices (called once the program is up;
+        never by Ctx() itself, so that tests and screen checks leave the system alone)."""
+        self._sound_on = True
+        self.sound_guard()
+        if self._sound_timer is None:
+            self._sound_timer = QTimer(self)
+            self._sound_timer.setInterval(4000)          # Windows changes the default when an interface is plugged in
+            self._sound_timer.timeout.connect(self.sound_guard)
+            self._sound_timer.start()
+
+    def sound_guard(self) -> None:
+        """One look: put Windows' default speaker and microphone back if they have become a
+        radio's sound interface, or say what is needed. Each thing is said once."""
+        if self._sound_busy:
+            return
+        self._sound_busy = True
+        try:
+            self._sound_look()
+        finally:
+            self._sound_busy = False
+
+    def _sound_look(self) -> None:
+        still = set()
+        for f in self.sound.look():
+            what = "speaker" if f.flow == winsound.OUT else "microphone"
+            if f.kind == "fixed":
+                self.info(f"Windows had made the radio's sound interface ({f.was.name}) its default {what}. "
+                          f"Hertzmes has put it back to {f.now.name}.")
+                continue
+            key = (f.kind, f.flow, f.was.id)
+            still.add(key)
+            if key in self._sound_told:
+                continue
+            self._sound_told.add(key)            # before asking: the answer is given inside the call below
+            if f.kind == "choose":
+                self.soundChoice.emit(f.flow, f.was, f.choices)
+            elif f.kind == "failed":
+                self.error(f"Windows is using the radio's sound interface ({f.was.name}) as its default {what}, and "
+                           f"would not let Hertzmes change it back to {f.now.name}: {f.why}. Change it in Windows' "
+                           "sound settings.")
+            else:
+                self.error(f"Windows is using a radio's sound interface ({f.was.name}) as its default {what}"
+                           + (": every Windows sound goes to the radio. " if f.flow == winsound.OUT else ". ")
+                           + "Switch WINDOWS SOUND: KEEP OFF THE RADIO on in SETUP > STATION, or change it in "
+                             "Windows' sound settings.")
+        self._sound_told &= still                # what is no longer so may be said again another time
+
+    def choose_own_sound(self, flow: str, name: str) -> bool:
+        """The operator names the computer's own speaker or microphone: it is remembered and
+        made Windows' default now."""
+        what = "speaker" if flow == winsound.OUT else "microphone"
+        try:
+            ep = self.sound.choose(flow, name)
+        except OSError as e:
+            self.error(f"Could not make that the computer's {what}: {e}.")
+            return False
+        self.info(f"{ep.name} is now this computer's {what}, and Windows' default.")
+        return True
+
+    def own_sound(self, flow: str) -> str:
+        """The computer's own speaker or microphone by name, for sound the operator hears or
+        speaks ("" = whatever Windows' default is)."""
+        name = self.settings.get(winsound.Guard.SETTING[flow]) or ""
+        if not name:
+            return ""
+        ins, outs = sound_devices.list_devices()
+        return name if name in (outs if flow == winsound.OUT else ins) else ""
 
     def speech_ptt(self, on: bool) -> None:
         """Said by the buttons that key the radio for speech (RIG page PTT, SAT page TALK)."""
@@ -270,8 +371,47 @@ class Ctx(QObject):
         if not due:
             return
         if self.settings.get("grid_alert_sound"):
-            QApplication.beep()
+            kinds = {a.kind for a in due}            # one sound for the lot: the one that matters most
+            self.play_alert(next(k for k in ("watch", "dxcc", "grid", "") if k in kinds or not k))
         self.info(tracker.summarise(due))
+
+    def play_alert(self, kind: str) -> None:
+        """The operator's own sound for an alert, on the computer's own speaker; the ordinary
+        beep when none was chosen or it cannot be played."""
+        chosen = (self.settings.get("alert_sounds") or {}).get(kind) or {}
+        if not (chosen.get("file") and alertsound.play(chosen["file"], self.own_sound(winsound.OUT))):
+            QApplication.beep()
+
+    def play_sound(self, samples, rate: int) -> bool:
+        """Play sound on the computer's own speaker (never a radio's). False, with a banner, if it
+        cannot be played."""
+        try:
+            alertsound.player(samples, int(rate), self.own_sound(winsound.OUT))
+            return True
+        except Exception as e:
+            self.error(f"The sound could not be played on this computer's speaker: {e}")
+            return False
+
+    def stop_sound(self) -> None:
+        try:
+            alertsound.stopper()
+        except Exception:
+            pass
+
+    def set_alert_sound(self, kind: str, path: str) -> str:
+        """Take a file as the sound for an alert ("" = back to the beep). Returns "" or why not."""
+        sounds = dict(self.settings.get("alert_sounds") or {})
+        if not path:
+            sounds.pop(kind, None)
+        else:
+            try:
+                kept = alertsound.adopt(path, kind)
+            except (ValueError, OSError) as e:
+                return str(e)
+            import os
+            sounds[kind] = {"name": os.path.basename(path), "file": str(kept)}
+        self.set("alert_sounds", sounds)
+        return ""
 
     def apply_wsjtx(self) -> None:
         """Start or stop listening to WSJT-X as the settings say."""
@@ -311,8 +451,108 @@ class Ctx(QObject):
         self.voice.squelch = bool(self.settings.get("sdr_squelch"))
         self.voice.duplex = bool(self.settings.get("sdr_duplex"))
         if p.model.protocol == "sdr":            # a receiver by itself: nothing to talk into
-            return self.voice.start(sdr.IN, "", listen_only=True)
-        return self.voice.start(p.audio_in, p.audio_out)
+            return self.voice.start(sdr.IN, "", speaker=self.own_sound(winsound.OUT), listen_only=True)
+        return self.voice.start(p.audio_in, p.audio_out, mic=self.own_sound(winsound.IN),
+                                speaker=self.own_sound(winsound.OUT))
+
+    # ---- APRS messages, and the internet feed ----------------------------------------------------------
+    def aprs_call(self) -> str:
+        """The callsign packets are sent under: the station's, with the APRS suffix chosen."""
+        call = (self.settings.get("callsign") or "").upper().strip()
+        ssid = (self.settings.get("aprs_ssid") or "").strip()
+        return call + ssid if call and "-" not in call else call
+
+    def aprs_heard(self, rep, via: str = "radio") -> bool:
+        """A packet without a position (a message or its acknowledgement), from any decoder or
+        the internet feed. True when it is a new message for this station."""
+        me = (self.settings.get("callsign") or "").upper().strip().split("-")[0]
+        to = (rep.addressee or "").upper().split("-")[0]
+        frm = (rep.source or "").upper()
+        if not me or to != me or frm.split("-")[0] == me:
+            return False
+        now = timesync.now()
+        if rep.kind in ("ack", "rej"):
+            for m in self.aprs_mail:
+                if m["dir"] == "out" and m["msgid"] == rep.msgid and m["call"].split("-")[0] == frm.split("-")[0] \
+                        and not m["acked"]:
+                    m["acked"] = True
+                    self.info(f"{frm} has your message {rep.msgid}." if rep.kind == "ack" else
+                              f"{frm} refused your message {rep.msgid}.")
+                    self.aprsInbox.emit()
+            return False
+        if rep.kind != "message":
+            return False
+        key = (frm, rep.msgid or rep.text)
+        self._aprs_seen = {k: t for k, t in self._aprs_seen.items() if now - t < 600}
+        again = key in self._aprs_seen           # the sender repeats it until it hears an acknowledgement
+        self._aprs_seen[key] = now
+        if again:
+            return False
+        text = rep.text or ""
+        finding = self.inspect(text)
+        if finding and finding.opened:
+            text = f"{text}   [{'DECRYPTED' if finding.kind == 'decrypted' else 'AUTHENTIC'}: {finding.text}]"
+        self.aprs_mail.append({"when": now, "dir": "in", "call": frm, "text": text, "msgid": rep.msgid or "",
+                               "via": via, "acked": False})
+        del self.aprs_mail[:-200]
+        self.play_alert("message")
+        self.info(f"APRS message from {self.nicknames.named(frm)}: {text}"
+                  + (" (by the internet feed)" if via != "radio" else ""))
+        self.aprsInbox.emit()
+        return True
+
+    def aprs_sent(self, to: str, text: str, msgid: str) -> None:
+        self.aprs_mail.append({"when": timesync.now(), "dir": "out", "call": to.upper(), "text": text,
+                               "msgid": msgid, "via": "radio", "acked": False})
+        del self.aprs_mail[:-200]
+        self.aprsInbox.emit()
+
+    def apply_aprsis(self) -> None:
+        """Start or stop the APRS internet feed as the settings say. Receive only: it logs in
+        with the callsign and asks for stations round a place rounded to a tenth of a degree
+        (about ten kilometres); nothing else is ever sent. Called from app.main and from the
+        MAP page's switch, never from Ctx() itself."""
+        if self.aprs_feed is not None:
+            self.aprs_feed.stop()
+            self.aprs_feed = None
+        self.aprs_feed_state = "off"
+        obs = self.observer()
+        call = (self.settings.get("callsign") or "").strip()
+        if not self.settings.get("aprsis"):
+            return
+        if not call or obs is None:
+            self.aprs_feed_state = "needs your callsign and grid locator (SETUP > STATION)"
+            return
+        try:
+            host, port = sdr.parse_addr(self.settings.get("aprsis_addr") or "rotate.aprs2.net:14580")
+            self.aprs_feed = aprsis.Feed(call, obs.lat, obs.lon, float(self.settings.get("aprsis_km") or 150),
+                                         host=host, port=port,
+                                         on_report=lambda rep, line: self.aprsNet.emit(rep, ""),
+                                         on_state=lambda text: self.aprsNet.emit(None, text))
+            self.aprs_feed.start()
+        except (ValueError, OSError, sdr.SdrError) as e:
+            self.aprs_feed, self.aprs_feed_state = None, f"could not start: {e}"
+
+    def _aprs_net(self, rep, state: str) -> None:        # on the GUI thread
+        if rep is None:
+            self.aprs_feed_state = state
+            self.tracksChanged.emit()
+            return
+        if rep.lat is not None:
+            self.tracks.aprs(rep, timesync.now())
+        elif rep.kind in ("message", "ack", "rej"):
+            self.aprs_heard(rep, via="internet")
+
+    def hold_audio(self, who: str) -> None:
+        """A page is using the sound-card engine (it starts the engine itself)."""
+        self._audio_holders.add(who)
+
+    def release_audio(self, who: str) -> None:
+        """A page no longer needs the engine: it stops once no page does. (When one page takes
+        over from another, the new one is shown before the old one is hidden.)"""
+        self._audio_holders.discard(who)
+        if not self._audio_holders:
+            self.audio.stop()
 
     def _engine_heard(self, block) -> None:          # the sound-card engine's thread
         if self.sdr_rx() or not self.rig.connected:       # the SDR's audio already reaches them directly
@@ -345,6 +585,9 @@ class Ctx(QObject):
             self._save_fax(report)
             return
         now = timesync.now()
+        if kind == "aprs-msg":
+            self.aprs_heard(report)
+            return
         if kind == "aprs":
             self.tracks.aprs(report, now)
         elif kind == "ship":
@@ -541,6 +784,11 @@ class Ctx(QObject):
         return secure.sign(key, text)
 
     def shutdown(self) -> None:
+        srv = getattr(self, "forms_server", None)      # the page server for forms, if one was started
+        if srv is not None:
+            srv.close()
+        if self.aprs_feed is not None:
+            self.aprs_feed.stop()
         self.gateway.stop()
         self.direct.stop()
         self.wsjtx.stop()

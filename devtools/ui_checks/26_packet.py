@@ -132,7 +132,7 @@ incoming = ax25.aprs_frame("W1AW", ax25.message_info("N0ABC", "Got you fine", "7
 notes.clear()
 dp.pkt.heard.emit(incoming)
 pump(0.5)
-assert told("Packet message from W1AW: Got you fine") and not ctx.audio.tx_active       # AUTO ACK is off
+assert told("APRS message from W1AW: Got you fine") and not ctx.audio.tx_active       # AUTO ACK is off
 assert not dp.pkt.ack_btn.isChecked()
 dp.pkt.ack_btn.click()
 dp.pkt.heard.emit(incoming)                          # the sender repeats it until it is acknowledged

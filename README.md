@@ -50,6 +50,118 @@ are 56 pixels high.
 | PROP | Solar flux, A and K from NOAA or entered by hand; day/night map; band-by-hour forecast for a path, short way or long way round; stations heard |
 | GRID | Every station heard, on a world map of grid squares, with a roster: from Hertzmes's own FT8, FT4 and JS8 decoding and from WSJT-X; new squares and countries marked, alerts and a watch list, award counts from the log, who hears you (PSK Reporter), contacts logged in WSJT-X offered for this log |
 
+## Added in December 2026
+
+None of what follows has met a real radio, receiver, rotator or signal yet: it was built and checked
+against the simulated radio and stand-ins. Each part says what it needs.
+
+**A waterfall on the RIG page.** The frequency display is smaller and shares its room with a
+waterfall drawn against the real frequency. Tap or click a signal and the radio tunes to it; the mouse
+wheel over the waterfall is the fine tuning (10 Hz a notch in SSB and CW, 2.5 kHz in FM, 100 Hz in
+AM); `+` and `-` beside it make the stretch in view narrower or wider. What it can show depends on
+the radio:
+- An SDR receiver shows a wide piece of the band at once: up to 240 kHz with an RTL-SDR, 2.4 MHz
+  with a HackRF.
+- A radio heard through a sound card (QMX, X6100, FT-891) delivers only what its filter passes, about
+  3 kHz. In SSB and CW that is drawn where it really is on the band. Made wider than 3 kHz, the view
+  shows where the radio has been tuned so far, and nothing where it has not: tuning across the band
+  paints the picture.
+- In FM and AM a sound-card radio's sound is speech, not a piece of the band, so the picture then shows
+  the pitch of the sound and a tap cannot tune (the wheel still does).
+In Morse, FM and AM a tap lands on the middle of the signal tapped; in SSB it goes exactly where you
+tapped, because the right place is the edge of the speech, which only you can judge. The CW picture
+assumes the radio's sidetone is 700 Hz (setting `cw_pitch`).
+
+**SCAN with an ordinary radio.** The SCAN page no longer needs an SDR. With a radio heard through a
+sound card, LIVE shows the 3 kHz it hears, and three new views, STEP THE RADIO (100 kHz around it,
+500 kHz around it, the whole band it is on), tune the radio itself across the stretch a step at a
+time and put the pieces side by side. 100 kHz takes about 25 seconds a pass; the radio cannot be
+listened to meanwhile; choosing a signal stops the stepping and tunes to it; STOP puts the radio back
+where it was; it stops by itself if the radio transmits. An SSB radio is stepped by its sound (in upper
+sideband), an FM radio channel by channel by its signal meter, or by its squelch where that is all it
+reports (the TM-V71A). A radio tuned by hand cannot be stepped.
+
+**SCAN: freeze, and hear it again.** Switching LISTEN off (or STOP) in the LIVE view freezes the
+waterfall, and with it the last half minute of everything the receiver delivered, which is kept in
+memory all the time for this. Tap a transmission in the frozen picture: where you tap says which
+frequency, how far down says how long ago, and up to 20 seconds from that moment are played on the
+computer's speaker in the listening mode chosen. Another mode button and another tap plays the same
+moment that way. Each stretch played is kept as a WAV file: CLIPS (HEARD AGAIN) in the list holds
+the ten newest, the oldest making way; EXPORT there copies one to `Documents\Hertzmes\clips`, where
+nothing overwrites it. With a HackRF everything in the picture can be played again (the half minute
+takes about 150 MB of memory while the page is open); with an RTL-SDR it is the 240 kHz round the
+tuned frequency; with a sound-card radio it is the sound as the radio heard it. A swept or stepped
+picture keeps no sound. START or LISTEN goes on.
+
+**The radio on the LOG page.** A row above the entry row shows what the RIG page shows: the radio,
+its frequency, band, mode, signal meter, and whether it is receiving, transmitting or in split.
+
+**SAT: is the radio where the satellite needs it?** Under RECEIVE ON and TRANSMIT ON the page shows
+where the radio itself says it is. A pair that agrees turns the theme's "good" colour (green in most
+themes, blue in the color-blind ones) and the caption says MATCH; one that does not turns the transmit
+colour and the caption says how far off and which way. A radio that cannot report its frequency (one
+tuned by hand, or none connected) shows RADIO FREQ UNKNOWN in that colour.
+
+**Your own APRS on the MAP page.** Through the mobile or handheld connected on the RIG page:
+- SEND POSITION sends where you are once; BEACON keeps sending it. With a GPS receiver the beacon
+  paces itself by speed and turns (often when fast or turning, every half hour when parked); without
+  one it goes by the clock (2, 5, 10 or 30 minutes). It is off at every start and stops when you leave
+  the page.
+- Where you are: the GPS receiver if it has a fix; otherwise a spot you tap on the map (MY APRS > MY
+  SPOT); otherwise the middle of your grid square. A beacon cannot find out where you are: it sends the
+  place it is given.
+- Nothing goes out unless the radio is in FM on the APRS frequency (144.390 MHz; 144.800 in Europe):
+  MY APRS > TUNE THE RADIO puts it there. A radio tuned by hand is trusted to be there.
+- MY APRS also sets what follows your callsign (-9 a car, -7 a handheld), your symbol, the words sent
+  with your position, and the path.
+- MESSAGES sends an APRS message to the station chosen on the map and lists what came in and what went
+  out, marked when the other station says it has it. A message for you raises a banner and a sound
+  whatever page is showing.
+- PUT AN OBJECT ON THE MAP (in MY APRS), then a tap, sends a named marker (CHECKPT 1, AID STN) to every
+  APRS map at an event; it is sent again every ten minutes while BEACON is on; choose it and REMOVE
+  OBJECT takes it off everyone's map.
+- Stations are drawn as what their symbol says (car, house, person, digipeater, weather station, boat,
+  aircraft, balloon); the symbol table is from memory and the everyday ones are the safe ones.
+- INTERNET FEED (off until you switch it on) also shows stations from the APRS internet network round
+  your place. It logs in with your callsign and asks for stations round your position rounded to about
+  ten kilometres; it only receives.
+While the MAP page is open the radio's sound runs, so other stations' packets are decoded here without
+going to DIGI > PKT first.
+
+**FOX page in numbered steps.** 1 THE FOX'S FREQUENCY: type it, or pick a saved one, a SCAN bookmark,
+or something SCAN found in the last two hours; the receiver is put on it (FM, or Morse below 30 MHz).
+2 WHERE AM I, then a tap on the map (or the GPS receiver). 3 a bearing: SWEEP with the rotator, or
+HAND-HELD for an antenna in your hand: a big signal bar and a tone that rises with the signal while you
+swing it, a mark where it was strongest, then type the compass bearing; TYPE ONE IN is for a bearing
+reported by someone else. 4 the same from somewhere else. The step to do next is outlined and a finished
+one is ticked. The frequencies offered at first (146.565 MHz for 2 m hunts in the United States,
+3.579545 MHz for 80 m) are from memory.
+
+**Maps zoom where you point.** On the GRID map and on the street map (MAP, FOX) the mouse wheel zooms on
+the place under the pointer, and a double tap or double click zooms in on the place tapped.
+
+**Your own alert sounds.** SETUP > STATION > ALERT SOUNDS (also GRID > OPTIONS > CHOOSE SOUNDS): a WAV
+file each for NEW GRID, NEW COUNTRY, WATCH LIST and MESSAGE FOR YOU. Hertzmes keeps its own copy and
+plays it on this computer's speaker, never through a radio; at most 8 seconds are played. Only WAV is
+read: MP3 has to be saved as WAV first.
+
+**Repeaters you can look up offline.** REPEATERBOOK opens repeaterbook.com in your browser. Their rules
+do not let a program fetch or carry their list, but any registered user may export lists for their own
+use: sign in there, search your area, EXPORT (CSV or CHIRP), then IMPORT A FILE here. The DIRECTORY view
+then finds repeaters by callsign, town, frequency or band, the nearest first, with no internet. KEEP IN
+MY LIST copies one to the list that WRITE TO THE RADIO and SAVE AS A FILE work from. No real RepeaterBook
+export has been read yet: columns are matched by their headings, and the first real file is the test.
+Data courtesy of RepeaterBook.com; an export is for your own use and not to be passed on.
+
+**Thirteen themes.** SETUP > STATION > DISPLAY THEME: TACTICAL, NIGHT (RED), DAY (SUNLIGHT), PAPER (SOFT
+DAY), ARCTIC (COOL DAY), BLUE, SLATE, NEON SUNSET, RETRO (GREEN SCREEN), VINTAGE RADIO, HIGH CONTRAST,
+and COLOR-BLIND SAFE in a dark and a day version. PAPER and ARCTIC are light without the glare of DAY.
+In the color-blind themes "good" is blue and "transmitting" is orange, never green against red, and
+the waterfall runs from dark blue to yellow. Every theme is tested for readable contrast.
+
+**Found on the way.** With audio running, the DIGI page was 877 pixels wide, more than a 7-inch screen
+has; its level read-out now sits in the bottom line.
+
 ## Radios
 
 Native drivers: Icom CI-V, Yaesu "new CAT" (FT-991A/891/710, FTDX series), Yaesu
@@ -149,6 +261,25 @@ computer's own microphone and speaker, used for VOICE, are opened the ordinary w
 Windows input level of the interface so that open-squelch hiss peaks around -10 dB on the
 DIGI page's level reading: a Digirig on a TM-V71A's DATA socket clipped at Windows'
 72 percent and was right at 10 percent.
+
+**Windows' own sounds kept off the radio.** Windows makes a sound interface its default
+speaker and microphone the moment it is plugged in. For a radio's interface that is wrong:
+every sound the computer makes goes into the radio's transmit audio, and the "computer's own"
+microphone that VOICE listens to turns out to be the radio. Hertzmes looks after this itself.
+It remembers which speaker and microphone are the computer's own, and when Windows changes
+its default to a radio's interface it puts the default back and tells you. If it does not
+know yet which device is the computer's own, it asks once. SETUP > STATION has the two
+choices (THIS COMPUTER'S SPEAKER, THIS COMPUTER'S MICROPHONE: choosing one also makes it
+Windows' default) and the switch WINDOWS SOUND: KEEP OFF THE RADIO; with the switch off
+Hertzmes only warns. A radio's devices are the ones your presets name as AUDIO FROM / TO
+RADIO, and any interface with a C-Media keying chip. Windows offers no official way for a
+program to change the default device; Hertzmes uses the same internal interface as Windows'
+own settings page and the usual device-switching tools (tried on Windows 11). If a future
+Windows refuses it, Hertzmes says so and you change it in Windows' sound settings.
+
+**A radio's sound devices are filled in for you.** With one radio sound interface connected,
+a new preset in SETUP > RADIOS gets that interface's two sound devices by itself, and
+AUTO-DETECT says so; with two connected you choose.
 
 **Voice through the computer.** A sound interface takes the radio's speaker and microphone
 sockets, so VOICE on the RIG page (LISTEN on the SAT page) plays the radio on the
@@ -1213,6 +1344,89 @@ Mail waiting, sent and held is kept in `gateway\` in the data folder, with the l
 session in `gateway\last_session.txt`. Tested against stand-in mail servers and a
 stand-in modem; **no real mail account, VARA, ARDOP or radio has been used with it yet.**
 
+## Forms (MSG > FORMS and MSG > CREATE FORM)
+
+Winlink's forms (ICS 213 and some 150 others), forms brought in from elsewhere, and forms you make
+yourself. Not yet tried against Winlink Express or Pat: what is sent was written to match Pat's
+source (github.com/la5nta/pat, internal/forms, read 2026-12-05) and is tested against all 155 of
+the standard forms, but no other program has read one of these messages yet.
+
+**How a form travels.** Exactly as Winlink Express sends it: an ordinary message whose text is
+written from the form's fields, with one attached file, `RMS_Express_Form_<viewer page>.xml`,
+that holds every field. A station that has the same form shows it filled in; any other station
+reads the text. So a form is sent over whichever link is chosen at the bottom of the MSG page
+(Winlink, your own gateway, or radio to radio), like any other message.
+
+**FORMS.** The tab to the right of SENT lists every form on this computer: MY FORMS first, then
+the standard forms by their folders. The box above the list chooses a group; the search box finds
+by name. The right side says what the form is and shows the message it writes.
+- USE FORM fills it in. A form you made is filled in in a window of Hertzmes. A standard form is
+  a web page with script in it, so it opens in your web browser, as it does in Winlink Express:
+  fill it in there and press its Submit button, and it comes back to Hertzmes by itself. The page
+  is handed to the browser by this computer (address 127.0.0.1) and goes nowhere else: no internet
+  is needed. Then the message window opens with the address, subject and text in place and the
+  form's data attached; PUT IN OUTBOX, then SEND / RECEIVE.
+- ADD FORM brings a form in from a file: choose its template (the `.txt` file) and it is copied
+  into MY FORMS with the pages it names.
+- EDIT FORM: a form made here goes back to CREATE FORM. For any other form the address, subject
+  and message text can be changed; a standard form is left as it is and your version is kept in
+  MY FORMS.
+- DELETE FORM removes one of MY FORMS from the disk. A standard form is hidden from the list and
+  not deleted: HIDDEN FORMS, at the bottom of the groups, has SHOW AGAIN.
+- A message that carries a form shows VIEW FORM: the form, filled in, in the browser. If the form's
+  page is not on this computer its fields are listed instead. REPLY on such a message offers the
+  form's own reply form when it has one (ICS 213 does).
+
+**CREATE FORM.** Four steps on one screen: 1 name the form (and, if you like, who it usually goes
+to); 2 tap what the next line should be (SHORT TEXT, LONG TEXT, CHOICE, YES / NO, DATE + TIME,
+NUMBER, or a HEADING); 3 type the words for that line (for a CHOICE, its choices with ; between
+them; IN SUBJECT adds that answer to the message's subject); 4 SAVE FORM. UP, DOWN and REMOVE
+rearrange the lines. TRY IT shows the form as it will be filled in and then the message it writes,
+without saving or sending anything. A saved form is three ordinary Winlink files in the data folder
+under `forms\My Forms` (template, the page to fill in, the page that shows it), so it can be copied
+to another station, or into Winlink Express's own templates folder, and used there.
+
+**The standard forms** are used when their folder, `Standard_Forms` (Winlink's download, with
+`Standard_Forms_Version.dat` in it), is beside the program or in the data folder under `forms`.
+They are Winlink's, not part of Hertzmes; nothing is fetched by the program.
+
+**Things to know.**
+- If the text is being encrypted (secured messaging), the form's data file is left out: attached
+  files are never encrypted, and it holds the same words. The other station reads the text.
+- A text a message brings never becomes part of the page that shows it (it is shown as text), and
+  an attached form file that defines things of its own is refused.
+- Position in a form: the GPS receiver's when it has one; otherwise the middle of your grid square,
+  and the form is told it is from the grid square.
+- The running number some forms put in their subject is counted per computer and written as three
+  digits (my choice; Winlink Express has a setting for it).
+- Tests `tests/test_forms.py`, screen check `47`.
+
+## Radio to radio: mail with no internet and no gateway
+
+On the MSG page the link box at the bottom has three RADIO TO RADIO choices. Each reaches another
+station and nothing else: the two stations hand over what they hold for each other and the
+contact ends.
+- **RADIO TO RADIO: PACKET** needs no other program. It is 1200-baud packet (AX.25 connected
+  mode, what a packet TNC does) through this program's own modem and the radio on the RIG page:
+  any FM radio with its sound and keying connected, both stations on the same simplex frequency
+  in FM. Put the other station's callsign in the box and tap SEND / RECEIVE. A short message
+  takes about half a minute.
+- **RADIO TO RADIO: VARA** and **ARDOP** do the same through those modem programs, which must be
+  running beside Hertzmes.
+- To be there when another station calls: KEYS > ANSWERING: ON, and choose RADIO: PACKET (BUILT
+  IN). The radio's sound then runs whatever page is showing.
+
+It is the direct mail described below (its own mailbox, keys kept at first contact), over a radio.
+**Another Winlink program** on the far end (Winlink Express or Pat in peer-to-peer mode, with a
+packet TNC) says nothing about keys: it is worked as plain Winlink peer-to-peer, in clear, and
+only when no key is kept for that callsign.
+
+Built and tested with two stations in one computer, every frame through the modem sound both
+ways (`tests/test_ax25link.py`, screen check `48`). **Never tried on the air, and never against a
+real TNC or another Winlink program.** The link rules were written from memory of the AX.25
+specifications. Setting `packet_txdelay_ms` (400) is how long the transmitter is keyed before a
+frame starts; raise it if the other station misses the beginnings.
+
 ## Direct mail: station to station, with exchanged keys
 
 Mail that goes straight from one Hertzmes station to another, stored until the other station
@@ -1221,8 +1435,9 @@ gateway and without anybody else's network. Not yet tried between two real compu
 a real modem: everything below was tested with two copies of the program's own code talking
 over 127.0.0.1 or a pretend modem (`tests/test_direct.py`, screen check `38`).
 
-**Using it.** On the MSG page choose one of the DIRECT links: DIRECT: INTERNET, DIRECT: VARA or
-DIRECT: ARDOP. The page then shows the direct mailbox, which is separate from the Winlink one.
+**Using it.** On the MSG page choose one of these links: RADIO TO RADIO: PACKET, RADIO TO RADIO:
+VARA, RADIO TO RADIO: ARDOP or DIRECT: INTERNET. The page then shows the direct mailbox, which is
+separate from the Winlink one.
 NEW writes a message to a callsign (several callsigns: one copy each). It waits in the outbox.
 Put the station's callsign in the box beside the link (for the internet link its address too,
 as in `W1AW@192.168.1.20:8774`) and tap SEND / RECEIVE: this station calls that one, and in

@@ -12,19 +12,24 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
-                               QPlainTextEdit, QVBoxLayout, QWidget)
+                               QPlainTextEdit, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from .. import direct, secure, tnc
+from .. import direct, forms, secure, tnc
 from ..gateway import base_call
 from ..rig.transport import parse_hostport
 from ..winlink import Mailbox, WinlinkError, new_message, telnet
 from ..winlink.mailbox import INBOX, OUTBOX, SENT
+from . import forms_ui
 from .widgets import FormDialog, TouchCombo, button, confirm, field, label, restyle, touch_scroll
 
+# The first three reach the Winlink system or a gateway. The RADIO TO RADIO ones reach another
+# station and nothing else: no internet and no gateway. PACKET is the program's own modem (1200
+# baud, any FM radio); VARA and ARDOP need their own modem program running beside this one.
 LINKS = [("telnet", "INTERNET (TELNET)"), ("vara", "RADIO: VARA"), ("ardop", "RADIO: ARDOP"),
-         ("d-net", "DIRECT: INTERNET"), ("d-vara", "DIRECT: VARA"), ("d-ardop", "DIRECT: ARDOP")]
+         ("d-packet", "RADIO TO RADIO: PACKET"), ("d-vara", "RADIO TO RADIO: VARA"),
+         ("d-ardop", "RADIO TO RADIO: ARDOP"), ("d-net", "DIRECT: INTERNET")]
 DEFAULT_SERVER = f"{telnet.CMS_HOST}:{telnet.CMS_PORT}"
 TEST_SERVER = f"cms-z.winlink.org:{telnet.CMS_PORT}"
 # Seen from the real server on 2026-11-22: "*** Unknown client types are not allowed on production
@@ -37,6 +42,7 @@ UNKNOWN_CLIENT_HELP = (
     " in the server box to try that. Mail on the main system needs Hertzmes to be accepted by "
     "the Winlink development team first. Your own gateway needs nobody's leave: SETUP > GATEWAY.")
 FOLDER_NAMES = {INBOX: "INBOX", OUTBOX: "OUTBOX", SENT: "SENT"}
+FORMS, CREATE = "forms", "create"          # the two tabs after the folders
 
 
 def safe_name(name: str) -> str:
@@ -57,7 +63,8 @@ class DirectDialog(QDialog):
     """Direct mail: whether this station answers calls, and the keys of the stations met."""
 
     NETS = [("off", "INTERNET: OFF"), ("local", "INTERNET: THIS COMPUTER"), ("lan", "INTERNET: MY NETWORK")]
-    MODEMS = [("none", "RADIO MODEM: NONE"), ("vara", "RADIO MODEM: VARA"), ("ardop", "RADIO MODEM: ARDOP")]
+    MODEMS = [("none", "RADIO: NOT ANSWERING"), ("packet", "RADIO: PACKET (BUILT IN)"),
+              ("vara", "RADIO MODEM: VARA"), ("ardop", "RADIO MODEM: ARDOP")]
 
     def __init__(self, parent, ctx):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
@@ -193,10 +200,12 @@ class DirectDialog(QDialog):
 
 
 class ComposeDialog(QDialog):
-    def __init__(self, parent, ctx, to: str = "", subject: str = "", body: str = "", direct_mail: bool = False):
+    def __init__(self, parent, ctx, to: str = "", subject: str = "", body: str = "", direct_mail: bool = False,
+                 files=(), form: str = ""):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
         self.setWindowModality(Qt.WindowModal)
         self.ctx = ctx
+        self.files = list(files)                 # (name, bytes): a form's data file
         self.to = QLineEdit(to)
         self.to.setPlaceholderText("Callsign or nickname; separate several with ;" if direct_mail else
                                    "Callsign, nickname or e-mail address; separate several with ;")
@@ -211,7 +220,8 @@ class ComposeDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
         lay.setSpacing(6)
-        lay.addWidget(label("NEW DIRECT MESSAGE" if direct_mail else "NEW MESSAGE", "title"))
+        what = f": {form.upper()}" if form else ""
+        lay.addWidget(label(("NEW DIRECT MESSAGE" if direct_mail else "NEW MESSAGE") + what, "title"))
         top = QHBoxLayout()
         top.addLayout(field("TO", self.to), 3)
         top.addLayout(field("SUBJECT", self.subject), 2)
@@ -222,6 +232,15 @@ class ComposeDialog(QDialog):
                          "with it. Addresses and subject always travel in clear.", "note")
             note.setWordWrap(True)
             lay.addWidget(note)
+        self.files_note = None
+        if self.files:
+            names = ", ".join(f"{n} ({len(d)} bytes)" for n, d in self.files)
+            self.files_note = label("", "note")
+            self.files_note.setWordWrap(True)
+            self._files_text = (f"Attached: {names}. A station with this form sees it filled in; any other "
+                                "reads the text above.")
+            lay.addWidget(self.files_note)
+            self._say_files()
         if ctx.protect != "clear":
             how = "ENCRYPTED" if ctx.protect == "encrypt" else "SIGNED"
             note = label(f"The message text will be {how} with key {ctx.protect_key}. "
@@ -243,7 +262,21 @@ class ComposeDialog(QDialog):
     def sealed(self) -> bool:
         return self.seal_btn is not None and self.seal_btn.isChecked()
 
+    @property
+    def files_to_send(self) -> list:
+        """The files that go with the message. None when the text is encrypted: a form's data file
+        holds the same words in clear, and attached files are never encrypted."""
+        return [] if self.sealed or self.ctx.protect == "encrypt" else list(self.files)
+
+    def _say_files(self) -> None:
+        if self.files_note is not None:
+            self.files_note.setText(
+                self._files_text if self.files_to_send or not self.files else
+                "The text is being ENCRYPTED, so the form's data file is LEFT OUT (attached files are never "
+                "encrypted, and it holds the same words). The other station reads the text.")
+
     def _seal_changed(self) -> None:
+        self._say_files()
         on = self.seal_btn.isChecked()
         self.seal_btn.setText("ENCRYPT: ON" if on else "ENCRYPT: OFF")
         for w, kind in ((self.seal_btn, "enc" if on else ""), (self.ok_btn, "enc" if on else "primary")):
@@ -265,20 +298,44 @@ class MsgPage(QWidget):
         self._cancel = False
         self._transport = None
         self._log: list[str] = []
+        self._has_form = False        # the message on show carries a form
+        # the built-in packet link: made once the window is whole (it plays through the DIGI page);
+        # direct mail is told how to get one for answering calls
+        self.packet = None
+        ctx.direct.links[direct.LINK_PACKET] = self._packet_link
+        QTimer.singleShot(0, self._make_packet)
 
         self.folder_btns = {}
         top = QHBoxLayout()
-        top.setSpacing(6)
+        top.setSpacing(4)
         for f in (INBOX, OUTBOX, SENT):
-            b = button(FOLDER_NAMES[f], checkable=True)
+            b = button(FOLDER_NAMES[f], "seg", checkable=True)
             b.clicked.connect(lambda _=False, f=f: self.show_folder(f))
             self.folder_btns[f] = b
             top.addWidget(b)
+        self.forms_tab = button("FORMS", "seg", checkable=True, on_click=lambda: self.show_tab(FORMS))
+        self.create_tab = button("CREATE FORM", "seg", checkable=True, on_click=lambda: self.show_tab(CREATE))
+        top.addWidget(self.forms_tab)
+        top.addWidget(self.create_tab)
         top.addStretch(1)
-        top.addWidget(button("NEW", "primary", on_click=self.compose))
-        top.addWidget(button("REPLY", on_click=self.reply))
-        top.addWidget(button("SAVE FILES", on_click=self.save_files))
-        top.addWidget(button("DELETE", "danger", on_click=self.delete))
+        # the buttons on the right belong to what is showing: mail, or the list of forms
+        self.view_btn = button("VIEW FORM", "primary", on_click=self.view_form)
+        self.mail_btns = [button("NEW", "primary", on_click=self.compose), button("REPLY", on_click=self.reply),
+                          self.view_btn, button("FILES", on_click=self.save_files),
+                          button("DELETE", "danger", on_click=self.delete)]
+        self.forms = forms_ui.FormsPanel(ctx)
+        self.builder = forms_ui.BuilderPanel(ctx)
+        self.del_form_btn = button("DELETE FORM", "danger", on_click=self.forms.delete)
+        self.form_btns = [button("USE FORM", "primary", on_click=self.forms.use),
+                          button("ADD FORM", on_click=self.forms.add),
+                          button("EDIT FORM", on_click=self.forms.edit), self.del_form_btn]
+        for b in self.mail_btns + self.form_btns:
+            if not b.property("kind"):
+                b.setProperty("kind", "seg")         # the narrow kind: nine buttons share this row
+            top.addWidget(b)
+        for b in list(self.folder_btns.values()) + [self.forms_tab, self.create_tab] + self.mail_btns + self.form_btns:
+            b.setMinimumWidth(52)                    # a finger's width, however short the word
+        self.tab = INBOX
 
         self.list = QListWidget()
         self.list.setFixedWidth(270)
@@ -289,10 +346,19 @@ class MsgPage(QWidget):
         self.view.setPlaceholderText("Select a message, or tap NEW to write one.\n\n"
                                      "SEND / RECEIVE exchanges mail with the Winlink system "
                                      "over the internet or through a radio modem.")
-        mid = QHBoxLayout()
+        mail = QWidget()
+        mid = QHBoxLayout(mail)
+        mid.setContentsMargins(0, 0, 0, 0)
         mid.setSpacing(8)
         mid.addWidget(self.list)
         mid.addWidget(self.view, 1)
+        self.stack = QStackedWidget()
+        for w in (mail, self.forms, self.builder):
+            self.stack.addWidget(w)
+        self.forms.built.connect(self.compose_form)
+        self.forms.edit_spec.connect(self._edit_form)
+        self.forms.changed.connect(self._form_chosen)
+        self.builder.saved.connect(self._form_saved)
 
         self.link = TouchCombo()
         for key, text in LINKS:
@@ -308,7 +374,12 @@ class MsgPage(QWidget):
         self.go_btn = button("SEND / RECEIVE", "primary", on_click=self.toggle_session)
         self.go_btn.setMinimumWidth(170)
         self.status = label("", "status")
-        bottom = QHBoxLayout()
+        # what it says must never set the width of the page: a long line after a failed session
+        # used to push the window wider than the small screen
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.session_row = QWidget()             # the link and SEND / RECEIVE: shown with the mail
+        bottom = QHBoxLayout(self.session_row)
+        bottom.setContentsMargins(0, 0, 0, 0)
         bottom.setSpacing(6)
         bottom.addWidget(self.link)
         bottom.addWidget(self.target)
@@ -320,14 +391,28 @@ class MsgPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
         lay.addLayout(top)
-        lay.addLayout(mid, 1)
-        lay.addLayout(bottom)
+        lay.addWidget(self.stack, 1)
+        lay.addWidget(self.session_row)
 
         self.event.connect(self._on_event)
         self.finished.connect(self._on_finished)
         ctx.directMail.connect(lambda *_: self.direct_mode and not self._busy and self._refresh())
         self._link_changed()
         self.show_folder(INBOX)
+
+    # ---- the built-in packet link -------------------------------------------------
+    def _make_packet(self) -> None:
+        from .packet_radio import PacketRadio
+
+        digi = getattr(self.window(), "digi_page", None)
+        if self.packet is None and digi is not None:
+            self.packet = PacketRadio(self.ctx, digi)
+
+    def _packet_link(self, on_event=lambda text: None):
+        """A packet link through the connected radio (called from session threads too)."""
+        if self.packet is None:
+            raise direct.RigError("the packet link is not ready yet")
+        return self.packet.link(on_event)
 
     # ---- the two kinds of mail ---------------------------------------------------
     @property
@@ -340,6 +425,8 @@ class MsgPage(QWidget):
         return self.ctx.direct.box if self.direct_mode else self._winlink_box
 
     def _refresh(self) -> None:
+        if self.tab in (FORMS, CREATE):          # the mail is listed afresh when its folder is tapped
+            return
         item = self.list.currentItem()
         self.show_folder(self.folder, keep=item.data(Qt.UserRole) if item else None)
 
@@ -349,12 +436,53 @@ class MsgPage(QWidget):
     # ---- folders -----------------------------------------------------------------
     def showEvent(self, e):
         super().showEvent(e)
-        self.show_folder(self.folder)
+        self._refresh()
         if not self.target.isModified():
             self._show_box()
 
+    def show_tab(self, tab: str) -> None:
+        """FORMS or CREATE FORM in place of the mail."""
+        self.tab = tab
+        for b in self.folder_btns.values():
+            b.setChecked(False)
+        self.forms_tab.setChecked(tab == FORMS)
+        self.create_tab.setChecked(tab == CREATE)
+        if tab == FORMS:
+            self.forms.refresh()
+        self.stack.setCurrentIndex(1 if tab == FORMS else 2)
+        self._buttons()
+
+    def _buttons(self) -> None:
+        """Only the buttons of what is showing; VIEW FORM only for a message that carries a form."""
+        mail = self.tab not in (FORMS, CREATE)
+        want = [(b, mail and (b is not self.view_btn or self._has_form)) for b in self.mail_btns]
+        want += [(b, self.tab == FORMS) for b in self.form_btns] + [(self.session_row, mail)]
+        for b, on in want:                       # first what goes, then what comes: with both sets
+            if not on:                           # showing for a moment the row is wider than the
+                b.setVisible(False)              # small screen, and the window would grow to fit it
+        for b, on in want:
+            if on:
+                b.setVisible(True)
+        self.del_form_btn.setText("SHOW AGAIN" if self.forms.viewing_hidden() else "DELETE FORM")
+
+    def _form_chosen(self) -> None:
+        self.del_form_btn.setText("SHOW AGAIN" if self.forms.viewing_hidden() else "DELETE FORM")
+
+    def _edit_form(self, template) -> None:
+        if self.builder.load(template):
+            self.show_tab(CREATE)
+
+    def _form_saved(self, key: str) -> None:
+        self.show_tab(FORMS)
+        self.forms.refresh(select=key or None)
+
     def show_folder(self, folder: str, keep: str | None = None) -> None:
-        self.folder = folder
+        self.folder = self.tab = folder
+        self.forms_tab.setChecked(False)
+        self.create_tab.setChecked(False)
+        self.stack.setCurrentIndex(0)
+        self._has_form = False
+        self._buttons()
         for f, b in self.folder_btns.items():
             n = len(self.box.list(f)) if f == OUTBOX else self.box.unread_count(f)
             b.setText(f"{FOLDER_NAMES[f]} ({n})" if n else FOLDER_NAMES[f])
@@ -408,6 +536,12 @@ class MsgPage(QWidget):
         lines.append(f"Subject: {msg.subject}")
         if msg.files:
             lines.append("Files:   " + ", ".join(f"{f.name} ({f.size} bytes)" for f in msg.files))
+        carried = forms.form_file(msg)
+        self._has_form = carried is not None
+        if carried is not None:
+            name = carried.name[len(forms.XML_PREFIX):-len(forms.XML_SUFFIX)]
+            lines.append(f"Form:    {name}  (VIEW FORM shows it filled in)")
+        self._buttons()
         body = msg.text
         finding = self.ctx.inspect(body)
         if finding and finding.opened:
@@ -429,14 +563,25 @@ class MsgPage(QWidget):
     def _mycall(self) -> str:
         return (self.ctx.settings.get("callsign") or "").upper()
 
-    def compose(self, to: str = "", subject: str = "", body: str = "") -> None:
+    def compose_form(self, built, reply_to: str = "") -> None:
+        """The message a filled-in form became: to the window where it is addressed and sent."""
+        if self.tab in (FORMS, CREATE):
+            self.show_folder(OUTBOX)
+        self.compose(built.to or reply_to, built.subject, built.body, files=built.files, form=built.form)
+
+    def view_form(self) -> None:
+        msg = self._current()
+        if msg is not None:
+            forms_ui.view(self.ctx, msg)
+
+    def compose(self, to: str = "", subject: str = "", body: str = "", files=(), form: str = "") -> None:
         if not self._mycall():
             self.ctx.error("Set your callsign in SETUP > STATION first.")
             return
         if self.direct_mode:
-            self._compose_direct(to, subject, body)
+            self._compose_direct(to, subject, body, files, form)
             return
-        dlg = ComposeDialog(self, self.ctx, to or "", subject or "", body or "")
+        dlg = ComposeDialog(self, self.ctx, to or "", subject or "", body or "", files=files, form=form)
         while dlg.exec() == QDialog.Accepted:
             # a nickname typed as an address becomes the callsign it stands for
             to_list = [self.ctx.nicknames.resolve(a.strip())
@@ -447,7 +592,7 @@ class MsgPage(QWidget):
                 continue
             try:
                 text = self.ctx.protect_text(text)
-                msg = new_message(self._mycall(), to_list, dlg.subject.text().strip(), text)
+                msg = new_message(self._mycall(), to_list, dlg.subject.text().strip(), text, dlg.files_to_send)
                 msg.validate()
                 self.box.save(OUTBOX, msg)
             except (WinlinkError, secure.SecureError, OSError) as e:
@@ -457,10 +602,11 @@ class MsgPage(QWidget):
             self.show_folder(OUTBOX, keep=msg.mid)
             return
 
-    def _compose_direct(self, to: str = "", subject: str = "", body: str = "") -> None:
+    def _compose_direct(self, to: str = "", subject: str = "", body: str = "", files=(), form: str = "") -> None:
         """A direct message: one copy for each station named, sealed for it when ENCRYPT is on."""
         d = self.ctx.direct
-        dlg = ComposeDialog(self, self.ctx, to or "", subject or "", body or "", direct_mail=True)
+        dlg = ComposeDialog(self, self.ctx, to or "", subject or "", body or "", direct_mail=True,
+                            files=files, form=form)
         while dlg.exec() == QDialog.Accepted:
             calls = [self.ctx.nicknames.resolve(a.strip()).upper()
                      for a in dlg.to.text().replace(",", ";").split(";") if a.strip()]
@@ -490,7 +636,8 @@ class MsgPage(QWidget):
                         sealed = d.encrypt_for(call, text)
                     else:
                         sealed = self.ctx.protect_text(text)     # whatever is armed on the SECURE page, if anything
-                    msg = new_message(self._mycall(), [call], dlg.subject.text().strip(), sealed)
+                    msg = new_message(self._mycall(), [call], dlg.subject.text().strip(), sealed,
+                                      dlg.files_to_send)
                     msg.validate()
                     queued.append(msg)
                 for msg in queued:
@@ -509,9 +656,32 @@ class MsgPage(QWidget):
         if msg is None:
             self.ctx.error("Select a message to reply to.")
             return
+        carried = forms.form_file(msg)
+        if carried is not None and self._reply_form(msg, carried):
+            return
         subject = msg.subject if msg.subject.lower().startswith("re:") else "Re: " + msg.subject
         quoted = "\n".join("> " + ln for ln in msg.text.strip().splitlines()[:12])
         self.compose(msg.sender, subject, "\n\n" + quoted)
+
+    def _reply_form(self, msg, carried) -> bool:
+        """Answer a form with the reply form it names, if it is on this computer and the operator
+        wants that. False: write an ordinary reply."""
+        try:
+            got = forms.parse_xml(carried.data)
+        except forms.FormError:
+            return False
+        template = forms_ui.library(self.ctx).reply_for(got.reply_template)
+        if template is None or not template.input_form:
+            return False
+        if not confirm(self, f"This message is a form, and it has a reply form ({template.name}). Answer with "
+                             "that? CANCEL writes an ordinary reply.", "REPLY FORM", danger=False):
+            return False
+        built = forms_ui.fill_in(self, self.ctx, template, reply=msg, values=got.values)
+        if built is not None:
+            if not built.subject:
+                built.subject = msg.subject if msg.subject.lower().startswith("re:") else "Re: " + msg.subject
+            self.compose_form(built, reply_to=msg.sender)
+        return True
 
     def delete(self) -> None:
         msg = self._current()
@@ -539,15 +709,17 @@ class MsgPage(QWidget):
         self.ctx.settings.set("winlink_link", self.link.currentData())
         self.keys_btn.setVisible(self.direct_mode)
         self.view.setPlaceholderText(
-            "Select a message, or tap NEW to write one.\n\nDIRECT mail goes straight to another Hertzmes "
-            "station. SEND / RECEIVE calls the station named below and both hand over what they hold for "
-            "each other. KEYS: answering other stations' calls, and the keys of the stations met."
+            "Select a message, or tap NEW to write one.\n\nRADIO TO RADIO and DIRECT mail go straight to "
+            "another station: no internet, no gateway. SEND / RECEIVE calls the station named below and both "
+            "hand over what they hold for each other. PACKET uses this program's own modem through the radio "
+            "on the RIG page (FM, both stations on the same frequency); VARA and ARDOP need their modem "
+            "program. KEYS: answering other stations' calls, and the keys of the stations met."
             if self.direct_mode else
             "Select a message, or tap NEW to write one.\n\nSEND / RECEIVE exchanges mail with the Winlink "
             "system over the internet or through a radio modem.")
         self._show_box()
         if not self._busy:
-            self.show_folder(self.folder)
+            self._refresh()
 
     def _show_box(self) -> None:
         """The box beside the link: the server's address for the internet link, the gateway's
@@ -646,13 +818,16 @@ class MsgPage(QWidget):
             if radio:
                 d.hold_modem(True)                   # if this station is answering on that modem, it lets go
                 s = self.ctx.settings
-                cmd_port, data_port = s.get("vara_ports" if link == "d-vara" else "ardop_ports")
-                if link == "d-vara":
-                    cls, kw = tnc.VaraTnc, {"bandwidth": str(s.get("vara_bandwidth"))}
+                if link == "d-packet":
+                    t = self._packet_link(lambda text: say("link", text))
                 else:
-                    cls, kw = tnc.ArdopTnc, {"grid": grid}
-                t = cls(s.get("tnc_host"), int(cmd_port), int(data_port),
-                        on_ptt=self._key_radio, on_event=lambda text: say("link", text), **kw)
+                    cmd_port, data_port = s.get("vara_ports" if link == "d-vara" else "ardop_ports")
+                    if link == "d-vara":
+                        cls, kw = tnc.VaraTnc, {"bandwidth": str(s.get("vara_bandwidth"))}
+                    else:
+                        cls, kw = tnc.ArdopTnc, {"grid": grid}
+                    t = cls(s.get("tnc_host"), int(cmd_port), int(data_port),
+                            on_ptt=self._key_radio, on_event=lambda text: say("link", text), **kw)
                 self._transport = t
                 t.open()
                 t.connect(mycall, target, cancel=lambda: self._cancel)

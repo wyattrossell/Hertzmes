@@ -523,6 +523,18 @@ class SatPage(QWidget):
             box, v = _value(cap)
             self.vals[key] = v
             g.addLayout(box, i // 2, i % 2)
+        # where the radio itself says it is, under where the satellite needs it: both turn the
+        # theme's "good" colour when they agree. A radio that cannot say gets one line instead.
+        self.radio_caps = {}
+        for col, (key, cap) in enumerate((("radio_rx", "RADIO RECEIVE"), ("radio_tx", "RADIO TRANSMIT"))):
+            box, v = _value(cap)
+            self.vals[key] = v
+            self.radio_caps[key] = box.itemAt(0).widget()
+            g.addLayout(box, 2, col)
+        self.radio_unknown = label("RADIO FREQ UNKNOWN", "value")
+        self.radio_unknown.hide()
+        g.addWidget(self.radio_unknown, 2, 0, 1, 2, Qt.AlignBottom)
+        self._paint_radio()
         # which of the satellite's transponders is in use; opens its details and tuning plan
         self.radio_btn = button("", on_click=self._radio)
         self.passes_cap = label("NEXT PASSES (UTC)", "caption")
@@ -736,6 +748,48 @@ class SatPage(QWidget):
         """True when the connected radio is tuned by hand."""
         return self.ctx.rig.connected and not self.ctx.rig.cat
 
+    def radio_freqs(self) -> tuple[int | None, int | None]:
+        """(receive, transmit) Hz as the radio itself reports them. None = it does not say (no
+        radio, or one tuned by hand, whose frequency here is only a note); transmit 0 = it
+        cannot transmit (an SDR receiver)."""
+        rig = self.ctx.rig
+        if not rig.connected:
+            return None, None
+        st = rig.state
+        if not rig.cat:                          # tuned by hand; an SDR beside it does say where it listens
+            return (st.freq or None) if self.ctx.sdr_rx() else None, None
+        if rig.receive_only:
+            return st.freq or None, 0
+        return st.freq or None, (st.tx_freq if st.split and st.tx_freq else st.freq) or None
+
+    def _paint_radio(self, want_rx: int = 0, want_tx: int = 0) -> None:
+        """Show the radio's own frequencies beside the satellite's, and colour each pair: the
+        "good" colour when the radio is where the satellite needs it, the "transmit" colour
+        when it is not. The caption says the same in words (colour alone is not relied on)."""
+        c = self.ctx.colors
+        rx, tx = self.radio_freqs()
+        unknown = rx is None and tx is None
+        for key in ("radio_rx", "radio_tx"):
+            self.vals[key].setVisible(not unknown)
+            self.radio_caps[key].setVisible(not unknown)
+        self.radio_unknown.setVisible(unknown)
+        self.radio_unknown.setStyleSheet(f"color: {c['tx']};")
+        tp = getattr(self, "tp", None)
+        slack = 250 if tp is None or tp.mode == "FM" else 20
+        for sat_key, key, want, have, name in (("rx", "radio_rx", want_rx, rx, "RADIO RECEIVE"),
+                                               ("tx", "radio_tx", want_tx, tx, "RADIO TRANSMIT")):
+            how = "" if unknown else sat.compare(want, have, slack)
+            self.vals[key].setText("RX ONLY" if have == 0 and key == "radio_tx" else
+                                   f"{have / 1e6:.4f}" if have else "UNKNOWN" if not unknown else "")
+            colour = {"match": c["ok"], "off": c["tx"], "unknown": c["tx"]}.get(how, "")
+            style = f"color: {colour};" if colour else ""
+            self.vals[key].setStyleSheet(style)
+            self.vals[sat_key].setStyleSheet(style if how == "match" else "")
+            short = name.replace("RECEIVE", "RX").replace("TRANSMIT", "TX")      # the caption has half the column
+            self.radio_caps[key].setText(f"{short}: MATCH" if how == "match" else
+                                         f"{short}: {sat.off_text(want, have)}" if how == "off" else name)
+        self.radio_match = (sat.compare(want_rx, rx, slack), sat.compare(want_tx, tx, slack))     # for checks
+
     def _step(self) -> int:
         """The tuning step of a radio tuned by hand."""
         return max(100, int(self.ctx.settings.get("sat_step") or 5000))
@@ -752,6 +806,7 @@ class SatPage(QWidget):
         if not connected:
             self.doppler_btn.setChecked(False)
             self._talk(False)
+            self._paint_radio()
 
     def _doppler_toggled(self, on):
         rig = self.ctx.rig
@@ -955,6 +1010,9 @@ class SatPage(QWidget):
             self.vals["tx"].setText(f"{tx / 1e6:.4f}" if tx else "--")
             if self.doppler_btn.isChecked() and self.ctx.rig.connected and lk.el > 0:
                 self._follow(rx, tx)
+            self._paint_radio(rx, tx)
+        else:
+            self._paint_radio()
         self.view.target = (lk.az, lk.el)
         if self.ctx.rotor.connected:
             self.view.heading = (self.ctx.rotor.az, self.ctx.rotor.el)

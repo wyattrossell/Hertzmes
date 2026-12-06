@@ -102,6 +102,8 @@ class GpsFix:
     lat: float | None = None
     lon: float | None = None
     valid: bool = False                      # receiver reports a position fix
+    speed_kmh: float | None = None           # over the ground, from RMC (None: the sentence did not say)
+    course: float | None = None              # degrees from true north; receivers leave it out when standing still
 
 
 def _nmea_checksum_ok(line: str) -> bool:
@@ -139,6 +141,8 @@ def parse_nmea(line: str) -> GpsFix | None:
             # an unlocked receiver reports its default date in 1980
             day, month, year = int(dmy[:2]), int(dmy[2:4]), (1900 if yy >= 80 else 2000) + yy
             fix = GpsFix(valid=f[2] == "A", lat=_degrees(f[3], f[4]), lon=_degrees(f[5], f[6]))
+            fix.speed_kmh = float(f[7]) * 1.852 if f[7] else None          # the sentence gives knots
+            fix.course = float(f[8]) % 360.0 if f[8] else None
         elif kind == "ZDA" and len(f) >= 5 and f[1] and f[4]:
             hms = f[1]
             day, month, year = int(f[2]), int(f[3]), int(f[4])

@@ -156,6 +156,8 @@ class Bank:
                             known = getattr(rep, "kind", "other") != "other"
                             if rep.lat is not None:
                                 self._on_report("aprs", rep)
+                            elif rep.kind in ("message", "ack", "rej"):
+                                self._on_report("aprs-msg", rep)
                             self._say("APRS" if known else "PACKET", freq,
                                       (rep.summary() if known else str(frame)) + "  (9600)")
                 elif mode == sdr.NFM:
@@ -164,6 +166,8 @@ class Bank:
                         known = getattr(rep, "kind", "other") != "other"
                         if rep.lat is not None:
                             self._on_report("aprs", rep)
+                        elif rep.kind in ("message", "ack", "rej"):
+                            self._on_report("aprs-msg", rep)
                         self._say("APRS" if known else "PACKET", freq, rep.summary() if known else str(frame))
                     for alert in self._dec["same"].feed(data):
                         if getattr(alert, "kind", "alert") == "end":     # the voice message that follows is over

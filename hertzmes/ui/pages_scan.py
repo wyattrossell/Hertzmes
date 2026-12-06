@@ -1,11 +1,14 @@
-"""SCAN page: a wide waterfall for an SDR receiver, the signals found in it, and what each
-one probably is. Two ways of looking: LIVE shows everything the receiver delivers around
-the frequency it is on; a sweep runs a HackRF across a whole band. Nothing here needs the
-internet, and nothing here can transmit."""
+"""SCAN page: a wide waterfall, the signals found in it, and what each one probably is. Three
+ways of looking: LIVE shows everything the receiver delivers around the frequency it is on; a
+sweep runs a HackRF across a whole band; STEP tunes an ordinary radio across a band a step at
+a time. When the picture is frozen (LISTEN switched off, or STOP), the last half minute is
+frozen with it: a tap on a transmission plays it again, and what was played is kept as a clip.
+Nothing here needs the internet, and nothing here can transmit."""
 
 from __future__ import annotations
 
 import math
+import threading
 import time
 
 import numpy as np
@@ -13,11 +16,18 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QHBoxLayout, QListWidget, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import adsb, decoders, scan, sdr, sigstore, timesync
+from .. import adsb, capture, decoders, geo, scan, sdr, simband, sigstore, timesync
+from ..audio import SPAN_BINS, SPAN_HZ
+from ..dsp import FS
+from ..rig import Mode
+from . import rigfall
 from .waterfall import _lut
 from .widgets import FormDialog, TouchCombo, button, confirm, grid_of, label, touch_scroll
 
-FOUND, MARKS, HEARD, TEXT, TAPES, AIR = "found", "marks", "heard", "text", "tapes", "air"
+FOUND, MARKS, HEARD, TEXT, TAPES, AIR, CLIPS = "found", "marks", "heard", "text", "tapes", "air", "clips"
+STEP = "step:"               # a view that tunes the radio itself across a stretch: "step:100000", "step:band"
+# the modes in which the sound of a radio heard through a sound card is a piece of the band
+SIDEBAND = ("USB", "DATA-U", "LSB", "DATA-L", "CW", "CW-R")
 ADSB = "adsb"                # the view that puts a HackRF on 1090 MHz for aircraft positions
 WIDE = "wide"                # a sweep of 20 MHz centred on the frequency the receiver is tuned to
 
@@ -54,6 +64,7 @@ class WideFall(QWidget):
     """A spectrum line over a waterfall, for any span of frequencies. Tap to pick a frequency."""
 
     picked = Signal(float)
+    tapped = Signal(float, float)        # the frequency under a tap, and when that row was drawn (0 = no row there)
 
     def __init__(self, colors: dict, theme: str, parent=None):
         super().__init__(parent)
@@ -62,6 +73,10 @@ class WideFall(QWidget):
         self.f_lo, self.f_hi = 0.0, 1.0
         self.marker = 0.0                    # Hz of the signal selected
         self.signals: list = []              # scan.Signal, marked along the top
+        self.frozen = False                  # held still: rows that arrive are not drawn
+        self.heard: tuple | None = None      # (Hz, from when, to when) of the stretch being played again
+        self.kept: tuple | None = None       # (lowest Hz, highest Hz) of what can be played again, when frozen
+        self._times = np.zeros(ROWS)         # when each row was drawn (newest first)
         self._data = np.zeros((ROWS, COLS), dtype=np.uint8)
         self._avg: np.ndarray | None = None
         self._floor = -100.0
@@ -72,11 +87,24 @@ class WideFall(QWidget):
         self.update()
 
     def set_span(self, f_lo: float, f_hi: float) -> None:
-        if (f_lo, f_hi) != (self.f_lo, self.f_hi):
+        if (f_lo, f_hi) != (self.f_lo, self.f_hi) and not self.frozen:
             self.f_lo, self.f_hi = f_lo, f_hi
             self._data[:] = 0
+            self._times[:] = 0
             self._avg = None
             self.update()
+
+    def _top(self) -> int:
+        """Where the waterfall begins, under the scale and the spectrum line."""
+        return SCALE_H + max(40, int((self.height() - SCALE_H) * 0.3))
+
+    def _y(self, when: float) -> float | None:
+        """Where on the widget the row drawn at a moment is (None: not in the picture)."""
+        rows = np.nonzero(self._times > 0)[0]
+        if not len(rows) or not self._times[rows[-1]] - 1.0 <= when <= self._times[0] + 1.0:
+            return None
+        row = int(np.argmin(np.abs(self._times[:rows[-1] + 1] - when)))
+        return self._top() + (row + 0.5) * (self.height() - self._top()) / ROWS
 
     @staticmethod
     def _fit(db: np.ndarray) -> np.ndarray:
@@ -85,7 +113,11 @@ class WideFall(QWidget):
             return np.maximum.reduceat(db, (np.arange(COLS) * n) // COLS)
         return np.interp(np.linspace(0, n - 1, COLS), np.arange(n), db)
 
-    def add_row(self, db: np.ndarray) -> None:
+    def add_row(self, db: np.ndarray, now: float | None = None) -> None:
+        if self.frozen:
+            return
+        self._times[1:] = self._times[:-1]
+        self._times[0] = time.time() if now is None else now
         cols = self._fit(np.asarray(db, dtype=np.float64))
         self._avg = cols if self._avg is None else self._avg + 0.35 * (cols - self._avg)
         med = float(np.median(cols))
@@ -140,20 +172,58 @@ class WideFall(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(c["tx"]))
             p.drawPolygon(QPolygonF([QPointF(x - 6, 0), QPointF(x + 6, 0), QPointF(x, SCALE_H - 2)]))
+        if self.frozen:
+            if self.kept is not None:        # what can be played again: the rest is dimmed
+                shade = QColor(c["bg"])
+                shade.setAlpha(150)
+                x0, x1 = max(0.0, self._x(self.kept[0])), min(float(w), self._x(self.kept[1]))
+                p.fillRect(QRectF(0, top, x0, h - top), shade)
+                p.fillRect(QRectF(x1, top, w - x1, h - top), shade)
+            if self.heard is not None:       # the stretch being played again: a bracket beside it
+                hz, t0, t1 = self.heard
+                y0, y1, x = self._y(t0), self._y(t1), self._x(hz)
+                if y0 is not None:
+                    y1 = y1 if y1 is not None else float(top)
+                    p.setPen(QPen(QColor(c["text"]), 2))
+                    for dx in (-9.0, 9.0):
+                        p.drawLine(QPointF(x + dx, y0), QPointF(x + dx, y1))
+                        p.drawLine(QPointF(x + dx, y0), QPointF(x + dx - dx / 3, y0))
+                        p.drawLine(QPointF(x + dx, y1), QPointF(x + dx - dx / 3, y1))
+            f.setPixelSize(11)
+            f.setBold(True)
+            p.setFont(f)
+            box = QRectF(6, top + 4, 62, 16)
+            p.fillRect(box, QColor(c["tx"]))
+            p.setPen(QColor("#000000"))
+            p.drawText(box, Qt.AlignCenter, "FROZEN")
         p.setPen(QPen(QColor(c["line"]), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRect(0, 0, w - 1, h - 1)
 
+    def when_at(self, y: float) -> float:
+        """When the row under a height of the widget was drawn (0: there is no row there)."""
+        top = self._top()
+        if y < top:
+            return 0.0
+        row = int((y - top) / max(1, self.height() - top) * ROWS)
+        return float(self._times[min(ROWS - 1, max(0, row))])
+
     def mousePressEvent(self, e):
-        self.picked.emit(self.f_lo + e.position().x() / max(1, self.width()) * (self.f_hi - self.f_lo))
+        hz = self.f_lo + e.position().x() / max(1, self.width()) * (self.f_hi - self.f_lo)
+        self.tapped.emit(hz, self.when_at(e.position().y()))
+        self.picked.emit(hz)
 
 
 class ScanPage(QWidget):
     rowReady = Signal(object, float, float)      # dB per bin, lowest frequency Hz, Hz per bin (from other threads)
     sweepError = Signal(str)
+    clipReady = Signal(object, float, str, float, float)     # sound, Hz, mode, from when, which request it answers
 
-    NEED_RADIO = ("To look around a frequency and to listen, connect an SDR receiver on the RIG page "
-                  "(a preset of maker SDR). A HackRF can be swept across a band without that.")
+    NEED_RADIO = ("To look around a frequency and to listen, connect a radio on the RIG page: an SDR receiver "
+                  "(a preset of maker SDR) shows the most; an ordinary radio shows what it hears, and STEP tunes "
+                  "it across a band. A HackRF can be swept across a band without any of that.")
+    NEED_CAT = ("STEP tunes the radio itself across the band, so it needs a radio the computer can tune (CAT), "
+                "connected on the RIG page. With an SDR receiver use LIVE, WIDE or a SWEEP instead.")
 
     def __init__(self, ctx):
         super().__init__()
@@ -172,17 +242,20 @@ class ScanPage(QWidget):
         self.where = TouchCombo()
         self.where.addItem("LIVE: AROUND THE FREQUENCY TUNED", LIVE)
         self.where.addItem("WIDE: 20 MHz AROUND IT (SWEPT)", WIDE)
+        for text, what in (("100 kHz AROUND IT", "100000"), ("500 kHz AROUND IT", "500000"),
+                           ("THE WHOLE BAND IT IS ON", "band")):
+            self.where.addItem("STEP THE RADIO: " + text, STEP + what)
         for name, lo, hi in RANGES:
             self.where.addItem("SWEEP: " + name, f"{lo}:{hi}")
         self.where.addItem("AIRCRAFT: POSITIONS ON 1090 MHz", ADSB)
         self.planes: list = []                   # (km away or None, adsb.Aircraft), nearest first
         self.air = ctx.air                       # shared with the MAP page
         ctx.airTable.connect(self._air_table)
-        self.where.activated.connect(lambda _: self._view())
+        self.where.activated.connect(self._where_chosen)
         self.run_btn = button("STOP", checkable=True)
         self.run_btn.setChecked(True)
         self.run_btn.setFixedWidth(110)
-        self.run_btn.clicked.connect(self._view)
+        self.run_btn.clicked.connect(self._run_clicked)
         top = QHBoxLayout()
         top.setSpacing(8)
         top.addWidget(self.where, 1)
@@ -191,6 +264,21 @@ class ScanPage(QWidget):
         self.wf = WideFall(ctx.colors, ctx.settings.get("theme"))
         self.wf.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.wf.picked.connect(self._picked)
+        self.wf.tapped.connect(self._tapped)
+        # the last half minute of what the receiver delivers, to hear again once the picture is frozen
+        self.ring = capture.Ring(float(ctx.settings.get("scan_keep_s") or capture.SECONDS))
+        self.held: capture.Frozen | None = None  # that half minute, frozen
+        self._held_sound = None                  # (sound, when it ends, dial Hz, mode) of a radio heard through a sound card
+        self._frozen = False
+        self._replay_n = 0                       # which replay is wanted (an older one still being made is dropped)
+        self._stepper = None                     # scan.Stepper or scan.MeterStepper while the radio is being stepped
+        self._step_back = None                   # (Hz, mode) the radio was on before it was stepped
+        self._step_what = ""
+        self._sound_on = False                   # this page has the sound-card engine running
+        self._scene = None                       # the simulated band, for the simulated radio
+        self._export_dir = None                  # where EXPORT copies a clip (None: Documents, Hertzmes, clips)
+        self.clipReady.connect(self._clip_ready)
+        ctx.audio.spectrum.connect(self._sound_row)
         self.state = label("", "note")
         self.state.setWordWrap(True)
         left = QVBoxLayout()
@@ -201,7 +289,8 @@ class ScanPage(QWidget):
 
         self.show_what = TouchCombo()            # what the list below holds
         for key, text in ((FOUND, "SIGNALS FOUND"), (MARKS, "BOOKMARKS"), (HEARD, "HEARD BEFORE"),
-                          (TEXT, "MESSAGES DECODED"), (TAPES, "RECORDINGS"), (AIR, "AIRCRAFT")):
+                          (TEXT, "MESSAGES DECODED"), (CLIPS, "CLIPS (HEARD AGAIN)"), (TAPES, "RECORDINGS"),
+                          (AIR, "AIRCRAFT")):
             self.show_what.addItem(text, key)
         self.show_what.activated.connect(lambda _: self._fill())
         self.list = QListWidget()
@@ -273,7 +362,12 @@ class ScanPage(QWidget):
         self._stop_scan()
         self._stop_recording()
         self._play(None)
+        self._step_stop()
+        self._unfreeze()
+        self.ring.clear()
+        self.ctx.stop_sound()
         self._live(False)
+        self._sound(False)
         self.sweep.stop()                        # the receiver is somebody else's again
         self.air.stop()
         self.ctx.activity.save(force=True)
@@ -289,11 +383,21 @@ class ScanPage(QWidget):
         want = self.where.currentData()
         run = self.run_btn.isChecked() and self.isVisible()
         self.run_btn.setText("STOP" if self.run_btn.isChecked() else "START")
-        if want in (LIVE, ADSB) or not run:
+        if run:
+            self._unfreeze()
+        stepping = run and want.startswith(STEP)
+        if want in (LIVE, ADSB) or not run or stepping:
             self.sweep.stop()
         if want != ADSB or not run:
             self.air.stop()
+        if not stepping:
+            self._step_stop()
         self._live(run and want == LIVE)
+        self._sound(run and (stepping or want == LIVE) and self._radio_kind() == "sound")
+        if stepping:
+            self._step_start(want[len(STEP):])
+            self._say()
+            return
         if run and want == ADSB:
             if self.air.running:
                 return
@@ -340,12 +444,218 @@ class ScanPage(QWidget):
         on = on and self.ctx.sdr_rx()
         if on and not self._live_on:
             self._avg, self._rows = None, 0
+            self.ring.clear()
             rx.wide = self._wide
             rx.add_sink(self._quiet)
         elif not on and self._live_on:
-            rx.wide = None
+            if rx.wide == self._wide:            # the RIG page may have taken the picture over meanwhile
+                rx.wide = None
             rx.remove_sink(self._quiet)
         self._live_on = on
+
+    # ---- an ordinary radio, heard through its sound card ------------------------------------------
+    def _radio_kind(self) -> str:
+        """"sdr": an SDR receiver does the receiving. "sound": a radio the computer hears through
+        a sound card. "": nothing to look with."""
+        rig = self.ctx.rig
+        p = rig.preset if rig.connected else None
+        if p is None:
+            return ""
+        if self.ctx.sdr_rx():
+            return "sdr"
+        return "sound" if (p.model.protocol == "sim" or p.rx_in) else ""
+
+    def _sound(self, on: bool) -> None:
+        """Have the sound-card engine running for this page, or let it go."""
+        ctx, rig = self.ctx, self.ctx.rig
+        if on and not self._sound_on:
+            p = rig.preset
+            sim = p.model.protocol == "sim"
+            ctx.hold_audio("scan")
+            if sim:
+                self._scene = simband.TuningScene(float(rig.state.freq or 14_074_000))
+                self._scene.mode = rig.state.mode.value if rig.state.mode else "USB"
+                ctx.audio.scene = self._scene
+            ctx.audio.start(p.rx_in, p.audio_out, sim=sim)
+            self._avg, self._rows = None, 0
+        elif not on and self._sound_on:
+            ctx.release_audio("scan")
+        self._sound_on = on
+
+    def _sound_row(self, db, _peak) -> None:
+        """A spectrum of the radio's sound (from the sound-card engine, on this thread)."""
+        if not self._sound_on or not self.isVisible():
+            return
+        st = self.ctx.rig.state
+        if self._stepper is not None:
+            if isinstance(self._stepper, scan.Stepper):
+                nxt = self._stepper.feed(db, time.monotonic(), st.freq)
+                if nxt is not None:
+                    self.ctx.rig.set_freq(nxt)
+                    self._row(*self._stepper.spectrum())
+            return
+        if self.where.currentData() != LIVE or self._frozen:
+            return
+        mode = st.mode.value if st.mode else ""
+        row = rigfall.sound_row(mode, float(st.freq), db, SPAN_HZ / SPAN_BINS,
+                                float(self.ctx.settings.get("cw_pitch") or rigfall.CW_PITCH))
+        if row is not None:
+            self._row(*row)
+
+    def _meter_level(self) -> float | None:
+        """What the radio's own meter says, dB (an S-unit is 6): for stepping an FM radio. A radio
+        with no meter but a squelch that reports (the TM-V71A) gives 0 or 30."""
+        st = self.ctx.rig.state
+        if st.smeter is not None:
+            return 6.0 * float(st.smeter)
+        extra = st.extra or {}
+        try:
+            busy = extra["bands"][extra["rx"]]["busy"]
+        except (KeyError, IndexError, TypeError):
+            return None
+        return None if busy is None else 30.0 if busy else 0.0
+
+    def _step_start(self, what: str) -> None:
+        rig = self.ctx.rig
+        if self._stepper is not None:
+            if what == self._step_what:
+                return
+            self._step_stop()
+        if not rig.connected or not rig.cat or self.ctx.sdr_rx():
+            self._refuse(self.NEED_CAT)
+            return
+        st = rig.state
+        mode = st.mode.value if st.mode else ""
+        fm = mode in ("FM", "DATA-FM") or bool(rig.steps)
+        lo, hi = scan.step_range(float(st.freq), what if what == "band" else int(what),
+                                 [(b[0], b[1], b[2]) for b in geo.BANDS])
+        if fm:
+            if self._meter_level() is None:
+                self._refuse("This radio has no signal meter or squelch report the computer can read, so an FM "
+                             "band cannot be stepped with it. An SDR receiver shows FM bands.")
+                return
+            step = max(5000, int(min(rig.steps))) if rig.steps else 5000
+            self._stepper = scan.MeterStepper(lo, hi, step)
+        else:
+            if self._radio_kind() != "sound":
+                self._refuse("Stepping an SSB radio needs its receive sound: choose AUDIO FROM RADIO for it in "
+                             "SETUP > RADIOS.")
+                return
+            self._stepper = scan.Stepper(lo, hi, float(SPAN_HZ), SPAN_BINS)
+        self._step_what = what
+        self._step_back = (st.freq, st.mode)
+        self.ctx.set_voice(False)                # what would be heard is a moment of each step
+        if not fm and mode not in ("USB", "DATA-U"):
+            rig.set_mode(Mode.USB)               # one sideband throughout, so every step lies the same way round
+        rig.set_freq(self._stepper.dial)
+        self._avg, self._rows = None, 0
+
+    def _step_stop(self) -> None:
+        """Stop stepping and put the radio back where it was."""
+        if self._stepper is None:
+            return
+        self._stepper = None
+        rig, back = self.ctx.rig, self._step_back
+        self._step_back = None
+        if back is not None and rig.connected and not rig.state.ptt:
+            rig.set_freq(back[0])
+            if back[1] is not None and rig.state.mode != back[1]:
+                rig.set_mode(back[1])
+
+    # ---- frozen: the picture and the last half minute held still -----------------------------------------
+    def _where_chosen(self, _index: int = 0) -> None:
+        """Choosing a way of looking starts it (also out of a frozen or stopped picture)."""
+        self.run_btn.setChecked(True)
+        self._view()
+
+    def _run_clicked(self) -> None:
+        """STOP holds the picture still; in LIVE the last half minute is held with it."""
+        if not self.run_btn.isChecked():
+            self._freeze()
+        self._view()
+
+    def _freeze(self) -> None:
+        if self._frozen or self.where.currentData() != LIVE or not (self._live_on or self._sound_on):
+            return
+        st = self.ctx.rig.state
+        if self._live_on:
+            self.held = self.ring.freeze()
+            self.wf.kept = self.held.span_at(self.held.end) if self.held.blocks else None
+        else:
+            keep = float(capture.SECONDS)
+            self._held_sound = (self.ctx.audio.capture(time.time() - keep, keep), time.time(), st.freq,
+                                st.mode.value if st.mode else "USB")
+            self.wf.kept = None
+        self._frozen = self.wf.frozen = True
+        self.wf.heard = None
+        self.wf.update()
+
+    def _unfreeze(self) -> None:
+        if self._frozen:
+            self._frozen = self.wf.frozen = False
+            self.held, self._held_sound, self.wf.heard, self.wf.kept = None, None, None, None
+            self._replay_n += 1
+            self.ctx.stop_sound()
+            self.wf.update()
+
+    def _tapped(self, hz: float, when: float) -> None:
+        """A tap on the frozen picture: play that transmission again, from the moment tapped."""
+        if not self._frozen:
+            return
+        if not when:
+            self.info.setText("Tap a transmission in the waterfall itself (below the line): where you tap says "
+                              "which frequency, and how far down says how long ago.")
+            return
+        self._replay_n += 1
+        n = self._replay_n
+        start = when - 0.4                       # a finger lands a little late
+        if self._held_sound is not None:
+            sound, end, dial, mode = self._held_sound
+            first = max(0, len(sound) - int(max(0.0, end - start) * FS))
+            piece = sound[first:first + int(capture.CLIP_S * FS)]
+            peak = float(np.max(np.abs(piece))) if len(piece) else 0.0
+            if peak > 0:                         # as loud as a clip should be, whatever the radio's volume was
+                piece = piece * (0.5 / peak)
+            self.clipReady.emit(piece.astype(np.float32), float(dial), mode, start, float(n))
+            return
+        held, mode = self.held, self.ctx.sdr.mode
+        near = min(self.found, key=lambda s: abs(s.freq - hz), default=None)
+        reach = (self.wf.f_hi - self.wf.f_lo) * 22 / max(1, self.wf.width())
+        if near is not None and abs(near.freq - hz) <= max(reach, near.width / 2):
+            hz = near.freq                       # the signal the finger meant
+        hz = float(rigfall.tap_round(mode, hz))
+        if held is None or not held.covers(hz, start, mode):
+            kept = self.wf.kept
+            where = f" ({kept[0] / 1e6:.3f} to {kept[1] / 1e6:.3f} MHz)" if kept else ""
+            self.info.setText(f"{hz / 1e6:.4f} MHz was not being received then, so it cannot be played again: only "
+                              f"what the receiver was delivering is kept{where}, the bright part of the picture.")
+            return
+        self.wf.marker = hz
+        self.info.setText(f"Getting {hz / 1e6:.4f} MHz as {mode} from what was kept...")
+
+        def work():
+            audio = held.audio(hz, mode, start, capture.CLIP_S)
+            self.clipReady.emit(audio, hz, mode, start, float(n))
+
+        threading.Thread(target=work, name="replay", daemon=True).start()
+
+    def _clip_ready(self, audio, hz: float, mode: str, start: float, n: float) -> None:
+        if int(n) != self._replay_n or not self._frozen:
+            return                               # another one was asked for meanwhile, or the picture runs again
+        if len(audio) < FS // 4:
+            self.info.setText("There is nothing kept from that moment on.")
+            return
+        secs = len(audio) / FS
+        self.wf.heard = (hz, start, start + secs)
+        self.wf.update()
+        self.ctx.play_sound(audio, FS)
+        clip = self.ctx.clips.save(audio, hz, mode, start)
+        self.info.setText(f"Playing {secs:.0f} s of {hz / 1e6:.4f} MHz as {mode}, from "
+                          f"{time.strftime('%H:%M:%S', time.gmtime(start))} UTC. Another mode button and another tap "
+                          "plays it that way. It is kept as a clip (the ten newest): CLIPS in the list above, "
+                          "EXPORT there to keep one for good.")
+        if clip is not None and self.show_what.currentData() == CLIPS:
+            self._fill()
 
     def _quiet(self, block) -> None:             # the receiver's thread
         pass
@@ -366,6 +676,7 @@ class ScanPage(QWidget):
         self._say()
 
     def _wide(self, iq, centre: float, rate: float) -> None:      # the receiver's thread
+        self.ring.add(iq, centre, rate)          # kept, to be heard again when the picture is frozen
         db = sdr.spectrum(iq, 4096, 16)
         mid = len(db) // 2                       # the receiver's own spike in the very middle is not a signal
         db[mid - 4:mid + 5] = np.median(db[mid - 24:mid + 25])
@@ -376,8 +687,25 @@ class ScanPage(QWidget):
 
     def _say(self) -> None:
         want, rx = self.where.currentData(), self.ctx.sdr
-        if not self.run_btn.isChecked():
+        kind = self._radio_kind()
+        if self._frozen:
+            text = ("FROZEN, with the last half minute. Tap a transmission in the waterfall to hear it again; the "
+                    "mode buttons choose how. START or LISTEN goes on.")
+        elif not self.run_btn.isChecked():
             text = "Stopped. START looks again."
+        elif self._stepper is not None:
+            st, name = self._stepper, (self.ctx.rig.preset.name if self.ctx.rig.preset else "radio")
+            text = (f"Stepping {name} from {st.dials[0] / 1e6:.3f} to {st.dials[-1] / 1e6:.3f} MHz: pass "
+                    f"{st.passes + 1}, about {st.pass_s:.0f} s each. It cannot be listened to meanwhile. Tap a "
+                    "signal to stop and go to it.")
+        elif want.startswith(STEP):
+            text = ""
+        elif want == LIVE and kind == "sound":
+            mode = self.ctx.rig.state.mode.value if self.ctx.rig.state.mode else ""
+            text = (f"{self.ctx.rig.preset.name}: the 3 kHz it hears on {self.ctx.rig.state.freq / 1e6:.4f} MHz. "
+                    "STEP THE RADIO (above) looks across more of the band." if mode in SIDEBAND else
+                    "In FM and AM this radio's sound says nothing about the band: STEP THE RADIO (above) looks "
+                    "across it channel by channel.")
         elif want == ADSB:
             where = "" if self.ctx.observer() else " Set your grid in SETUP > STATION to see how far away they are."
             text = (f"HackRF on 1090 MHz: {len(self.planes)} aircraft in range, {self.air.frames} position and "
@@ -396,7 +724,7 @@ class ScanPage(QWidget):
 
     # ---- rows from the receiver or the sweep ---------------------------------------------------------
     def _row(self, db, f_lo: float, bin_hz: float) -> None:
-        if not self.isVisible():
+        if not self.isVisible() or self._frozen:
             return
         db = np.asarray(db, dtype=np.float64)
         if self._avg is None or len(self._avg) != len(db) or self._span != (f_lo, bin_hz):
@@ -449,6 +777,10 @@ class ScanPage(QWidget):
             for when, kind, freq, text in reversed(self.ctx.messages.items):
                 rows.append((when, kind, freq, text))
                 texts.append(f"{time.strftime('%H:%M', time.gmtime(when))} {kind}  {text[:30]}")
+        elif view == CLIPS:
+            for clip in self.ctx.clips.items():
+                rows.append(clip)
+                texts.append(clip.label)
         elif view == AIR:
             for km, p in self.planes:
                 rows.append((km, p))
@@ -477,7 +809,8 @@ class ScanPage(QWidget):
             if playing:
                 self.list.setCurrentRow(playing[0])
         self.list.blockSignals(False)
-        self.save_btn.setText("DELETE" if view in (MARKS, TAPES) else "CLEAR" if view == HEARD else "SAVE")
+        self.save_btn.setText("DELETE" if view in (MARKS, TAPES) else "CLEAR" if view == HEARD else
+                              "EXPORT" if view == CLIPS else "SAVE")
 
     def _refine(self) -> None:
         if self._coarse and self.selected is not None and self.where.currentData() == LIVE:
@@ -492,6 +825,8 @@ class ScanPage(QWidget):
     def _picked(self, hz: float) -> None:
         """A tap on the waterfall: the signal found nearest to it (within a finger's width), or
         the bare frequency."""
+        if self._frozen:
+            return                               # frozen: a tap plays that transmission again (_tapped)
         reach = (self.wf.f_hi - self.wf.f_lo) * 22 / max(1, self.wf.width())
         near = min(self.found, key=lambda s: abs(s.freq - hz), default=None)
         if near is not None and abs(near.freq - hz) <= max(reach, near.width / 2):
@@ -521,6 +856,15 @@ class ScanPage(QWidget):
             when, kind, freq, text = item
             self.info.setText(f"{time.strftime('%d %b %H:%M:%S', time.gmtime(when))} UTC, {kind} on "
                               f"{freq / 1e6:.4f} MHz: {text}")
+        elif view == CLIPS:
+            try:
+                audio, rate = item.read()
+            except (OSError, EOFError, ValueError):
+                self.info.setText("That clip can no longer be read.")
+                return
+            self.ctx.play_sound(audio, rate)
+            self.info.setText(f"Playing the clip {item.label}. EXPORT copies it to a folder of yours, where it is "
+                              "not overwritten; only the ten newest stay in this list.")
         elif view == AIR:
             km, p = item
             obs = self.ctx.observer()
@@ -567,6 +911,17 @@ class ScanPage(QWidget):
             if confirm(self, "Forget every signal heard before?", "CLEAR"):
                 self.ctx.activity.clear()
                 self._fill()
+            return
+        if view == CLIPS:
+            if item is None:
+                self.ctx.error("Choose a clip in the list first.")
+                return
+            try:
+                dest = self.ctx.clips.export(item, self._export_dir)
+            except OSError as e:
+                self.ctx.error(f"The clip could not be copied: {e}")
+                return
+            self.ctx.info(f"Saved for good as {dest}")
             return
         freq = int(self.wf.marker) or (self.ctx.rig.state.freq if self.ctx.sdr_rx() else 0)
         if not freq:
@@ -663,6 +1018,11 @@ class ScanPage(QWidget):
         self.step_btn.setChecked(False)
 
     def _tick(self) -> None:
+        if isinstance(self._stepper, scan.MeterStepper) and self.isVisible():
+            nxt = self._stepper.feed(self._meter_level(), time.monotonic(), self.ctx.rig.state.freq)
+            if nxt is not None:
+                self.ctx.rig.set_freq(nxt)
+                self._row(*self._stepper.spectrum())
         rec = self.ctx.recorder
         if self.rec_btn.isChecked():
             if rec.running:
@@ -717,9 +1077,30 @@ class ScanPage(QWidget):
             self.ctx.rig.set_freq(hz)
             if g.mode:
                 self._mode(g.mode)
+        elif self._stepper is not None:
+            # an ordinary radio that was being stepped: stop there, and tune so that the signal is
+            # in the middle of what the radio hears (in upper sideband the dial goes 1.5 kHz below)
+            fm = isinstance(self._stepper, scan.MeterStepper)
+            self._step_back = None               # it is not put back: this is where the operator wants it
+            self._stepper = None
+            self._coarse = 0.0
+            self.where.select_data(LIVE)
+            self.ctx.rig.set_freq(hz if fm else int(round((s.freq - 1500) / 10.0) * 10))
+            self._view()
+            self.info.setText(self.info.text() + (" The radio is on it." if fm else
+                              " The radio is tuned 1.5 kHz below it in upper sideband, so it sits in the middle of "
+                              "what is heard: LISTEN, and use the RIG page to tune finely or change sideband."))
+            return
         self._show_mode(g.mode or self.ctx.sdr.mode)
 
-    def _rig_state(self, _st) -> None:
+    def _rig_state(self, st) -> None:
+        if self._scene is not None:
+            self._scene.dial, self._scene.mode = float(st.freq), st.mode.value if st.mode else "USB"
+        if self._stepper is not None and st.ptt:
+            self._step_stop()
+            self.run_btn.setChecked(False)
+            self._view()
+            self.ctx.error("Stepping stopped: the radio is transmitting.")
         if self.isVisible():
             self._show_mode(self.ctx.sdr.mode)
             self._say()
@@ -734,13 +1115,20 @@ class ScanPage(QWidget):
 
     def _listen(self) -> None:
         if not self.listen_btn.isChecked():
+            # LISTEN off holds the picture still, with the last half minute: a transmission that
+            # has just ended can be chosen in it and heard again
             self.ctx.set_voice(False)
+            if self.where.currentData() == LIVE and self.run_btn.isChecked() and (self._live_on or self._sound_on):
+                self._freeze()
+                self.run_btn.setChecked(False)
+                self._view()
             return
-        if not self.ctx.sdr_rx():
+        if not self._radio_kind():
             self.ctx.error(self.NEED_RADIO)
             self.listen_btn.setChecked(False)
             return
-        if self.where.currentData() != LIVE:     # the HackRF cannot sweep and listen at once
+        if self.where.currentData() != LIVE or not self.run_btn.isChecked():
+            # the HackRF cannot sweep and listen at once, nor a radio be stepped and listened to
             self.where.select_data(LIVE)
             self.run_btn.setChecked(True)
             self._view()

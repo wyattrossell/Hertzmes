@@ -18,7 +18,7 @@ from ..geo import band_for
 from ..logbook import LOG_MODES, Qso, log_mode_for
 from .bandplan_ui import BandPlanDialog
 from .callbook import NicknamesDialog
-from .widgets import TouchCombo, button, confirm, field, label, touch_scroll
+from .widgets import SMeter, TouchCombo, button, confirm, field, label, touch_scroll
 
 
 # ==========================================================================
@@ -677,6 +677,66 @@ class ExportDialog(QDialog):
 
 
 # ==========================================================================
+class RigRow(QWidget):
+    """What the RIG page shows, in one row the height of the entry row below it: which radio,
+    where it is tuned, band, mode, the signal meter and whether it is transmitting. So the
+    operator logging a contact does not have to go back to the RIG page to see."""
+
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        self.radio = label("", "value")
+        self.freq = label("", "value")
+        self.band = label("", "value")
+        self.mode = label("", "value")
+        self.state = label("", "value")
+        self.meter = SMeter(ctx.colors)
+        self.meter.setFixedHeight(44)
+        for w in (self.radio, self.freq, self.band, self.mode, self.state):
+            w.setFixedHeight(44)                     # the height of the boxes in the entry row
+        self.radio.setMinimumWidth(60)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.addLayout(field("RADIO", self.radio), 3)
+        lay.addLayout(field("FREQUENCY MHz", self.freq), 3)
+        lay.addLayout(field("BAND", self.band), 1)
+        lay.addLayout(field("MODE", self.mode), 1)
+        lay.addLayout(field("SIGNAL", self.meter), 4)
+        lay.addLayout(field("STATE", self.state), 3)
+        ctx.rig.stateChanged.connect(self.show_state)
+        ctx.rig.connectionChanged.connect(lambda *_: self.show_state(ctx.rig.state))
+        ctx.settingsChanged.connect(lambda key: key == "theme" and self.meter.set_colors(ctx.colors))
+        self.show_state(ctx.rig.state)
+
+    def text(self) -> str:
+        """The row as one line (for checks)."""
+        return "  ".join(w.text() for w in (self.radio, self.freq, self.band, self.mode, self.state))
+
+    def show_state(self, st) -> None:
+        rig = self.ctx.rig
+        if not rig.connected:
+            for w in (self.freq, self.band, self.mode):
+                w.setText("")
+            self.radio.setText("NO RADIO")
+            self.state.setText("CONNECT ON RIG")
+            self.meter.set_value(None, False)
+            return
+        self.radio.setText((rig.preset.name if rig.preset else "")[:16].upper())
+        self.freq.setText(f"{st.freq / 1e6:.5f}" if st.freq else "")
+        self.band.setText(band_for(st.freq) or "")
+        self.mode.setText(st.mode.value if st.mode else "")
+        self.meter.set_value(st.smeter, st.ptt)
+        if st.ptt:
+            self.state.setText("ON AIR")
+        elif st.split and st.tx_freq:
+            self.state.setText(f"SPLIT TX {st.tx_freq / 1e6:.4f}")
+        elif st.split:
+            self.state.setText("SPLIT")
+        else:
+            self.state.setText("RECEIVING")
+
+
 class LogPage(QWidget):
     COLS = ["UTC", "CALL", "MHz", "MODE", "SENT", "RCVD", "GRID", "NAME / NOTES", "UPLOADED"]
 
@@ -740,6 +800,8 @@ class LogPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(8)
+        self.rig_row = RigRow(ctx)                   # the RIG page's readings, above the entry row
+        lay.addWidget(self.rig_row)
         lay.addLayout(entry)
         lay.addWidget(self.table, 1)
         lay.addLayout(foot)

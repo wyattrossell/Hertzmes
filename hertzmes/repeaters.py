@@ -197,6 +197,22 @@ class Book:
         self.save()
         return r
 
+    def keep(self, new: "Repeater") -> "Repeater":
+        """Put a repeater from somewhere else (the imported directory) on the list. One already
+        there on that channel is filled in from it, not doubled."""
+        r = next((r for r in self.items if abs(r.out - new.out) < 6_000), None)
+        if r is None:
+            self.items.append(new)
+            self.items.sort(key=lambda r: r.out)
+            r = new
+        else:
+            r.name = r.name or new.name
+            r.tone = r.tone or new.tone
+            if new.offset:
+                r.offset = new.offset
+        self.save()
+        return r
+
     def remove(self, out_hz: int) -> None:
         self.items = [r for r in self.items if r.out != out_hz]
         self.save()

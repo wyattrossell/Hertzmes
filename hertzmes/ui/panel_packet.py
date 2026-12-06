@@ -277,7 +277,7 @@ class PacketPanel(QWidget):
             finding = self.ctx.inspect(rep.text or "")
             if finding and finding.opened:
                 self.write(f"      >> {'DECRYPTED' if finding.kind == 'decrypted' else 'AUTHENTIC'}: {finding.text}")
-            self.ctx.info(f"Packet message from {frame.source}: {rep.text}")
+            self.ctx.aprs_heard(rep)             # the banner, the sound, and the MAP page's list of messages
             if rep.msgid and self.ack_btn.isChecked():
                 self._ack(frame.source, rep.msgid)
 

@@ -26,6 +26,13 @@ What a first contact cannot do is tell an impostor from the real station: whoeve
 two operators to compare, a key once kept is never replaced by another one, and a station
 that turns up with a different key is turned away until the operator removes the old one.
 
+OTHER WINLINK PROGRAMS. The contact itself is Winlink's own peer-to-peer exchange (B2F with
+`;FW:`), so a station running Winlink Express or Pat in its peer-to-peer mode can be called, and
+can call here: it says nothing about keys, so it is worked in clear and nothing can be encrypted
+for it. That is only done for a callsign NO key is kept for. A callsign whose key is kept has to
+prove it every time, whatever program it says it is, so nobody can collect a Hertzmes station's
+mail by leaving the keys out.
+
 The handshake lines this adds to a B2F session (comment lines: other software ignores them):
 
     ;HK: <callsign> <my fingerprint> <the fingerprint I hold for you, or -> [<nonce>]
@@ -55,6 +62,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from . import config, secure, tnc
+from .rig.base import RigError
 from .gateway import NET_LAN, NET_LOCAL, RETRY_MODEM_S, Gateway, base_call
 from .rig.transport import parse_hostport
 from .winlink.b2f import Session, SessionResult
@@ -63,7 +71,7 @@ from .winlink.mailbox import INBOX, OUTBOX, SENT, Mailbox
 from .winlink.message import ACCEPT, REJECT, Message, Proposal
 
 DEFAULT_PORT = 8774                  # beside Winlink's 8772 / 8773, so the mail gateway can run as well
-LINK_NET, LINK_VARA, LINK_ARDOP = "net", "vara", "ardop"
+LINK_NET, LINK_VARA, LINK_ARDOP, LINK_PACKET = "net", "vara", "ardop", "packet"
 SECRET_NAME = "direct_private"       # the private key's name in the secrets file
 KEY_NAME = "DIRECT "                 # how a pair's key is named where a decrypted message says which key opened it
 
@@ -273,6 +281,9 @@ class Direct:
         self._threads: list[threading.Thread] = []
         self._server: socket.socket | None = None
         self._modem = None
+        # other radio links, by name: fn() -> a link with open / listen / wait_call / close, as the
+        # modems have. The program puts its built-in packet link here (LINK_PACKET).
+        self.links: dict[str, Callable[[], object]] = {}
         self._hold = threading.Event()                   # set: the modem is wanted for an outgoing call
         self._running_as: tuple | None = None
 
@@ -350,7 +361,14 @@ class Direct:
         said = _Hello()
         known = self.book.get(station)                   # as things stood before this contact
         nonce = os.urandom(8).hex().upper() if master and known else ""
-        state = {"proved": False}
+        state = {"proved": False, "plain": False}
+
+        def plain() -> None:
+            """The other station said nothing about keys: another Winlink program. Once."""
+            if not state["plain"]:
+                state["plain"] = True
+                note(f"{station} is not a Hertzmes station (it named no key): plain Winlink peer-to-peer. "
+                     "Mail goes in clear and nothing can be encrypted for it.")
 
         def note(text: str) -> None:
             self._say(text)
@@ -371,6 +389,8 @@ class Direct:
             """Answering: the caller's handshake is complete. Is it who it says?"""
             if known is None:
                 learn()                                  # nobody to check against yet
+                if not said.seen:
+                    plain()
                 return
             if said.public is not None and said.public != known.public or \
                     said.fingerprint and said.fingerprint != known.fingerprint:
@@ -416,7 +436,12 @@ class Direct:
                     lines.append(";PK: " + secure.b32(ident.public))
                 return lines
             if not said.seen:
-                raise WinlinkError(f"{station} did not answer as a Hertzmes direct-mail station")
+                if known is not None:
+                    raise WinlinkError(f"{station} answered without naming its key, though one is kept for it "
+                                       "here. Nothing was sent. If it now runs another program, remove its "
+                                       "key under KEYS and call again")
+                plain()
+                return []
             check_answerer_line()
             learn()
             theirs = self.book.get(station)
@@ -458,6 +483,7 @@ class Direct:
         if result.remote_sid and self.book.get(station) is not None:
             self.book.touch(station)
         result.proved = state["proved"]                  # the caller showed it holds its key
+        result.plain = state["plain"]                    # another Winlink program: no keys at all
         return result
 
     def call(self, transport, peer_call: str, on_event=None, timeout: float = 120.0) -> SessionResult:
@@ -526,7 +552,9 @@ class Direct:
             except OSError as e:
                 self._server = None
                 self._say(f"Cannot listen on port {port}: {e}")
-        if modem in (LINK_VARA, LINK_ARDOP):
+        if modem in self.links:
+            self._start_thread(self._modem_loop, "direct-link", modem)
+        elif modem in (LINK_VARA, LINK_ARDOP):
             if want[-1] == modem:
                 self._say(f"The mail gateway is using the {modem.upper()} modem: direct mail is not answering "
                           "radio calls. Switch the gateway's modem off to have it answer them.")
@@ -646,13 +674,16 @@ class Direct:
                 stop.wait(0.2)
                 continue
             try:
-                cmd_port, data_port = s.get("vara_ports" if kind == LINK_VARA else "ardop_ports")
-                if kind == LINK_VARA:
-                    cls, kw = tnc.VaraTnc, {"bandwidth": str(s.get("vara_bandwidth"))}
+                if kind in self.links:
+                    t = self.links[kind]()
                 else:
-                    cls, kw = tnc.ArdopTnc, {"grid": s.get("grid") or ""}
-                t = cls(s.get("tnc_host"), int(cmd_port), int(data_port), on_ptt=self.key_radio,
-                        on_event=lambda text: None, **kw)
+                    cmd_port, data_port = s.get("vara_ports" if kind == LINK_VARA else "ardop_ports")
+                    if kind == LINK_VARA:
+                        cls, kw = tnc.VaraTnc, {"bandwidth": str(s.get("vara_bandwidth"))}
+                    else:
+                        cls, kw = tnc.ArdopTnc, {"grid": s.get("grid") or ""}
+                    t = cls(s.get("tnc_host"), int(cmd_port), int(data_port), on_ptt=self.key_radio,
+                            on_event=lambda text: None, **kw)
                 self._modem = t
                 t.open()
                 try:
@@ -668,7 +699,7 @@ class Direct:
                 finally:
                     t.close()                                # disconnects on the air and unkeys
                     self._modem = None
-            except tnc.TncError as e:
+            except RigError as e:                            # (a modem's or the packet link's own error)
                 if self._hold.is_set() or stop.is_set():
                     continue                                 # closed on purpose, for an outgoing call
                 if told != str(e):

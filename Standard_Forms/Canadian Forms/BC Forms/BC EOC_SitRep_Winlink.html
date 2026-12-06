@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<title>Daily EOC Situation Report – ESS</title>
+<style type="text/css">
+* { box-sizing:border-box; }
+body { font-family:Arial,Helvetica,sans-serif; font-size:12px; color:#111; margin:0; background:#e7e7e7; }
+.page { width:8.5in; min-height:11in; margin:12px auto; padding:.42in .48in .48in; background:#fff; position:relative; box-shadow:0 1px 6px #999; page-break-after:always; }
+h1 { text-align:center; font-size:18px; margin:0 0 18px; }
+h2 { font-size:14px; margin:14px 0 5px; padding:3px 5px; border-bottom:1px solid #222; }
+.instructions { line-height:1.45; font-size:12px; }
+.instructions strong { font-weight:bold; }
+.instructions ul { margin:5px 0 10px 22px; padding-left:14px; }
+.instructions li { margin:2px 0; }
+table { width:100%; border-collapse:collapse; table-layout:fixed; }
+td, th { border:1px solid #555; padding:4px 5px; vertical-align:middle; }
+th { text-align:left; font-weight:bold; background:#f4f4f4; }
+.field { width:100%; min-width:0; border:1px solid #777; background:#fff; border-radius:0; font:12px Arial,Helvetica,sans-serif; padding:4px; height:25px; }
+textarea.field { height:75px; resize:vertical; }
+.labelcol { width:58%; }
+.radio-line label, .check-line label { display:inline-block; margin-right:12px; white-space:nowrap; }
+input[type=radio], input[type=checkbox] { vertical-align:middle; margin:0 3px 0 0; }
+.smallnote { font-size:10px; }
+.toolbar { margin:0 auto 10px; width:8.5in; max-width:100%; padding:8px; background:#fff; border:1px solid #777; font-size:12px; }
+.toolbar input[type=button] { padding:4px 9px; margin-right:8px; }
+.footer { position:absolute; bottom:.18in; left:.48in; right:.48in; font-size:9px; color:#444; display:flex; justify-content:space-between; }
+@media screen and (max-width:900px) {
+ .page,.toolbar { width:100%; margin:0 auto 10px; padding:14px 12px 42px; }
+ .footer { left:12px; right:12px; bottom:10px; }
+}
+@media print {
+ body { background:#fff; }
+ .toolbar { display:none; }
+ .page { margin:0; width:8.5in; height:11in; min-height:11in; box-shadow:none; overflow:hidden; }
+}
+.SubmitBtn {text-align: right;
+}
+.formtext {font-family: Arial, Helvetica, sans-serif;
+font-size: 11pt;
+font-weight: normal;
+}
+.banner {background: #111; color: #fff; text-align: center; font-size: 17px; font-weight: bold; letter-spacing: .3px; padding: 5px 4px; margin-bottom: 5px; }
+</style>
+<script type="text/javascript">
+
+function validateRadioGroups() {
+  var form = document.getElementById('essReport');
+  var radios = form.querySelectorAll('input[type="radio"]');
+  var groupNames = [], missing = [];
+  for (var i=0; i<radios.length; i++) {
+    var name = radios[i].name;
+    if (name && groupNames.indexOf(name) === -1) groupNames.push(name);
+  }
+  for (var j=0; j<groupNames.length; j++) {
+    var group = form.querySelectorAll('input[type="radio"][name="' + groupNames[j] + '"]');
+    var selected = false;
+    for (var k=0; k<group.length; k++) {
+      if (group[k].checked) { selected = true; break; }
+    }
+    if (!selected) missing.push(groupNames[j]);
+  }
+  if (missing.length) {
+    var message = 'Please select one option in each of these radio-button groups:\n\n' + missing.join('\n');
+    alert(message);
+    var firstMissing = form.querySelector('input[type="radio"][name="' + missing[0] + '"]');
+    if (firstMissing) {
+      firstMissing.focus();
+      if (firstMissing.scrollIntoView) firstMissing.scrollIntoView();
+    }
+    return false;
+  }
+  // alert('Validation passed. One option has been selected in every radio-button group.');
+  return true;
+}
+
+function reportToObject(form) {
+  var data = {}, fields = form.querySelectorAll('input,select,textarea');
+  for (var i=0; i<fields.length; i++) {
+    var f=fields[i], key=f.name || f.id;
+    if (!key || f.type==='button' || f.type==='file' || f.type==='submit' || f.type==='reset') continue;
+    if (f.type==='radio') {
+      if (data[key]===undefined) data[key]='';
+      if (f.checked) data[key]=f.value;
+    } else if (f.type==='checkbox') {
+      data[key]=f.checked ? 1 : 0;
+    } else {
+      data[key]=f.value;
+    }
+  }
+  return data;
+}
+function saveReport() {
+  var data=reportToObject(document.getElementById('essReport'));
+  var blob=new Blob([JSON.stringify(data,null,2)],{type:'text/plain;charset=utf-8'});
+  var d=new Date(), stamp=d.getFullYear()+'-'+('0'+(d.getMonth()+1)).slice(-2)+'-'+('0'+d.getDate()).slice(-2);
+  var filename='EOC_ESS_Sitrep_'+stamp+'.txt';
+  if (window.navigator && window.navigator.msSaveOrOpenBlob) { window.navigator.msSaveOrOpenBlob(blob,filename); return; }
+  var a=document.createElement('a'), url=window.URL.createObjectURL(blob);
+  a.href=url; a.download=filename; document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  window.setTimeout(function(){window.URL.revokeObjectURL(url);},1000);
+}
+function loadReport(input) {
+  if (!input.files || !input.files.length) return;
+  var reader=new FileReader();
+  reader.onload=function(e) {
+    var data;
+    try { data=JSON.parse(e.target.result); } catch(err) { alert('The selected file is not valid ESS Situation Report data.'); input.value=''; return; }
+    var fields=document.getElementById('essReport').querySelectorAll('input,select,textarea');
+    for (var i=0;i<fields.length;i++) {
+      var f=fields[i], key=f.name || f.id;
+      if (!key || !Object.prototype.hasOwnProperty.call(data,key)) continue;
+      if (f.type==='radio') f.checked=(String(data[key])===f.value);
+      else if (f.type==='checkbox') f.checked=(data[key]===1 || data[key]===true || String(data[key])==='1');
+      else if (f.type!=='file' && f.type!=='button' && f.type!=='submit' && f.type!=='reset') f.value=data[key]==null?'':String(data[key]);
+    }
+    //alert('ESS Situation Report data loaded.');
+    input.value='';
+  };
+  reader.onerror=function(){alert('Unable to read the selected file.'); input.value='';};
+  reader.readAsText(input.files[0]);
+}
+	
+	function shortmonth(monthnum) {
+var monthname;
+shortmonths = ["JAN", "FEB", "MAR","APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"] ;
+monthname = shortmonths [monthnum]; /* 2026-09-08: Remove stray identifier that could abort month lookup. */
+return monthname; }
+	
+function SetDateTime(TType,TheFld, FocusFld) {
+var txt;
+var myprompt;
+var d = new Date(),
+thisyear = d.getFullYear();
+thismonth= d.getMonth();
+thisday = d.getDate();
+var submonth = thismonth+1; ;
+if (submonth < 10) { submonth = "0"+submonth};
+var subday = thisday;
+
+if (thisday < 10) { thisday = "0"+thisday};
+var monname;
+h = (d.getHours()<10?'0':'') + d.getHours()
+m = (d.getMinutes()<10?'0':'') + d.getMinutes()
+s = (d.getSeconds()<10?'0':'') + d.getSeconds();
+var now = new Date();
+var utch = now.getUTCHours();
+if (utch < 10) { utch = "0"+utch};
+var utcs = now.getUTCMinutes();
+if (utcs < 10) { utcs = "0"+utcs};
+var myUTCtime = utch+":"+utcs+"Z";
+var utcstr = d.toUTCString();
+var localt = d.toLocaleTimeString();
+var isostr = d.toISOString();
+monthname = shortmonth (thismonth);
+thismonth = thismonth + 1;
+if (thismonth < 10) { thismonth = "0"+thismonth};
+switch (TType) {
+case 'hms' :
+myprompt = h + ':' + m ;
+var RightNow = prompt("Time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'hm' :
+myprompt = h + ':' + m;
+var RightNow = prompt("Time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'm-d-y': myprompt = thismonth+ '-' + thisday+ '-'+ thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'm/d/y': myprompt = thismonth+ '/' + thisday+ '/'+ thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'd mmm y': myprompt = thisday+ ' ' + monthname+ ' '+ thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'mmm-d-y': myprompt = monthname+'-'+thisday+ '-' + thisyear;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'localampm': var myprompt = localt;
+var RightNow = prompt("Local time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'fulldate': var myprompt = thisyear+ '-'+thismonth+'-'+thisday;
+var RightNow = prompt("Date:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'fulldatetime': var myprompt = thisyear+'-'+thismonth+ '-'+thisday+' '+h + ':' + m ;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'autofulldatetime': var RightNow = thisyear+'-'+thismonth+ '-'+thisday+' '+h + ':' + m ;
+//var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+//var ORTimestamp = thisyear+submonth+subday+h+m+s;
+//document.getElementById('TimeStampOR').value = ORTimestamp; break;
+case 'iso': var myprompt = isostr;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'utc': var myprompt = utcstr;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'zulu': var myprompt = isostr;
+myprompt = isostr.replace("T", " "); slen = myprompt.length;
+myprompt = myprompt.substr(0, slen-5)+'Z';
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+case 'UTChm': var myprompt = myUTCtime;
+var RightNow = prompt("Date time:", myprompt);
+document.getElementById(TheFld).value = RightNow;
+break;
+}
+}
+</script>
+</head>
+<body>
+
+
+	<form  style="font-family: Arial;" onsubmit="if (!validateRadioGroups()) return false; return confirm('To complete your form submission, click OK and close the open browser window. You will return to the new message window so you can post your message to the Outbox.');" method="post" id="essReport" enctype="multipart/form-data" action="http://{FormServer}:{FormPort}">
+  <section class="page">
+  <h1>Daily EOC Situation Report – ESS<br>
+    <input type="button" value=" Load Situation Report Data " 
+		   onclick="document.getElementById('txtfiletoread').click();" />
+    <input type="file" id="txtfiletoread" accept=".txt"  style="display: none;" onchange="loadReport(this);"/>
+    
+  </h1>
+  <div class="instructions">
+    <h2>Instructions</h2>
+    Fill out the information below.<br />
+    Write [NEW INFORMATION IN BRACKETS]<br />
+    Submit by 1200h daily.<br />
+    <strong>Please attach your daily org chart.</strong><br />
+    <strong>Email</strong> as either an attached document or copy and pasted to applicable PREOC<br />
+    with the subject: [community] EOC ESS Sitrep [Date]
+    <ul>
+      <li>Vancouver Island Coastal to: Preoc1.ess1@gov.bc.ca</li>
+      <li>Southwest to: Preoc2.ess1@gov.bc.ca</li>
+      <li>Central to: Preoc3.ess1@gov.bc.ca</li>
+      <li>Southeast to: Preoc4@ess1.gov.bc.ca</li>
+      <li>Northeast to: Preoc5@ess1.gov.bc.ca</li>
+      <li>Northwest to: Preoc6@ess1.gov.bc.ca</li>
+    </ul>
+  </div>
+
+  <table>
+    <tr><th colspan="2">ESS Contact Information</th></tr>
+    <tr><td class="labelcol">Community:</td><td><input class="field" name="community" /></td></tr>
+    <tr><td>Primary ESS Contact, Email &amp; Phone:</td><td><input class="field" name="primary_ess_contact" /></td></tr>
+    <tr><td>Secondary ESS Contact, Email &amp; Phone:</td><td><input class="field" name="secondary_ess_contact" /></td></tr>
+    <tr><td>Public ESS Contact #:</td><td><input class="field" name="public_ess_contact" /></td></tr>
+    <tr><td>Time and date of submission:</td><td><input class="field" name="submission_datetime" id="submission_datetime" onclick="SetDateTime('fulldatetime', 'submission_datetime')"/></td></tr>
+
+    <tr><th colspan="2">ESS Operations Information</th></tr>
+    <tr><td>Report By (if different than above):</td><td><input class="field" name="report_by" /></td></tr>
+    <tr><td>Communities supported:</td><td><textarea class="field" name="communities_supported"></textarea></td></tr>
+    <tr><td>Use of ERA, Paper, both, Direct Purchase<br /><span class="smallnote">(indicate which types of support provided):</span></td>
+      <td class="check-line">
+        <label><input type="checkbox" name="support_era" value="ERA" />ERA</label>
+        <label><input type="checkbox" name="support_paper" value="Paper" />Paper</label>
+        <label><input type="checkbox" name="support_both" value="Both" />Both</label>
+        <label><input type="checkbox" name="support_direct_purchase" value="Direct Purchase" />Direct Purchase</label>
+      </td></tr>
+    <tr><td><strong>If using paper or Direct Purchase</strong><br />Total number of evacuees supported (provided with ESS referrals/in-kind support):</td><td><input class="field" name="evacuees_supported" /></td></tr>
+    <tr><td>Total number of evacuees registered:</td><td><input class="field" name="evacuees_registered" /></td></tr>
+
+    <tr><th colspan="2">Reception Centre</th></tr>
+    <tr><td>Reception Centre listed in Emergency Info BC:<br />(Y/N)</td>
+      <td class="radio-line">
+        <label><input type="radio" name="rc_listed_emergency_info_bc" value="YES" required="required" />Yes</label>
+        <label><input type="radio" name="rc_listed_emergency_info_bc" value="NO" />No</label>
+      </td></tr>
+  </table>
+  <div class="footer"><span>Updated June 2024</span><span>Page 1 of 2</span></div>
+</section>
+
+<section class="page">
+  <h1>Daily EOC Situation Report – ESS (continued)</h1>
+  <table>
+    <tr><th colspan="2">Reception Centre – continued</th></tr>
+    <tr><td class="labelcol">If RC not listed in Emergency Info BC — RC Location &amp; Address:</td><td><textarea class="field" name="rc_location_address"></textarea></td></tr>
+    <tr><td>RC Open? (Y/N):</td><td class="radio-line">
+      <label><input type="radio" name="rc_open" value="YES" required="required" />Yes</label>
+      <label><input type="radio" name="rc_open" value="NO" />No</label>
+    </td></tr>
+    <tr><td>RC Hours of Operation:</td><td><input class="field" name="rc_hours_operation" /></td></tr>
+
+    <tr><th colspan="2">Group Lodging</th></tr>
+    <tr><td>Group Lodging Site Location:</td><td><input class="field" name="group_lodging_location" /></td></tr>
+    <tr><td>Group Lodging Hours of Operation:</td><td><input class="field" name="group_lodging_hours" /></td></tr>
+    <tr><td>Evacuees staying at Group Lodging (current):</td><td><input class="field" name="group_lodging_evacuees_current" /></td></tr>
+
+    <tr><th colspan="2">Responder &amp; Volunteer Information</th></tr>
+    <tr><td>Total ESS team capacity:</td><td><input class="field" name="ess_team_capacity" /></td></tr>
+    <tr><td># of Staff:</td><td><input class="field" name="staff_count" /></td></tr>
+    <tr><td># of ESS Responders attending RC:</td><td><input class="field" name="ess_responders_rc" /></td></tr>
+    <tr><td># of mutual aid ESS Responders:</td><td><input class="field" name="mutual_aid_ess_responders" /></td></tr>
+    <tr><td># of Convergent Volunteers:</td><td><input class="field" name="convergent_volunteers" /></td></tr>
+    <tr><td>Other Responders onsite:<br /><span class="smallnote">(Disaster Psychosocial, Community Navigator, Service BC, etc.)</span></td><td><textarea class="field" name="other_responders_onsite"></textarea></td></tr>
+
+    <tr><th colspan="2">Capacity Information</th></tr>
+    <tr><td># of Available Hotel Rooms:</td><td><input class="field" name="available_hotel_rooms" /></td></tr>
+    <tr><td># of Available Campsites:</td><td><input class="field" name="available_campsites" /></td></tr>
+    <tr><td>Notes/Comments:<br /><span class="smallnote">[Please add any additional notes or comments here]</span></td><td><textarea class="field" style="height:130px" name="notes_comments"></textarea></td></tr>
+  </table>
+  <p><small><small><span style="font-size: 12px"><small><span class="formtext"><span style="font-family: Calibri;"><big>
+  <input class="SubmitBtn" enctype="multipart/form-data" id="Submit"  name="Submit" style="height: 28px; color: green;" value="Submit" type="submit" />
+&nbsp;&nbsp;<span style="width:8.5in;max-width:100%;margin:10px auto;padding:8px;background:#fff;border:1px solid #fff;font:12px Arial,sans-serif;">
+ <input type="button" value="Save Data File" onclick="saveReport();" />
+<label style="margin-left:8px;"></label>
+</span></big></span></span></small></span></small></small>&nbsp;&nbsp;
+<input class="BtnFormat2" value="Reset Form " name="ResetForm" style="height: 28px; color: rgb(204, 0, 0);" type="reset" />
+&nbsp;&nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp; &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="font-family: Calibri;">
+<input name="Templateversion" type="hidden" id="Templateversion" value="B.C. EOC report Ver 0.2" />
+</span>B.C. EOC report Ver 0.2</p>
+  <div class="footer"><span>Updated June 2024</span><span>Page 2 of 2</span></div>
+</section>
+</form>
+</body>
+</html>

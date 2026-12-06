@@ -70,6 +70,9 @@ DEFAULTS: dict[str, Any] = {
     "fullscreen": False,
     "tx_timeout_s": 180,     # PTT watchdog
     "swr_protect": True,     # stop a transmission when the radio's SWR meter is at the top of its scale
+    "sound_guard": True,     # put Windows' default speaker / microphone back when it has become a radio's interface
+    "own_speaker": "",       # the computer's own speaker, by name ("" = not known yet)
+    "own_microphone": "",    # the computer's own microphone
     "id_reminder_min": 10,   # remind the operator to give the callsign this often during speech (0 = never)
     "tmv71_rx_band": "A",    # TM-V71A: the band that receives (the satellite downlink); the other transmits
     "sat_rate_hz": 2,        # SAT page: how often the pass is worked out and the radio's Doppler corrected
@@ -128,7 +131,23 @@ DEFAULTS: dict[str, Any] = {
     "grid_view": "heard",    # GRID page: "heard" (stations I hear) or "hears" (stations that hear me)
     "grid_alert_grid": False,    # say when a station is heard in a square that is not in the log
     "grid_alert_dxcc": False,    # say when a station is heard from a country that is not in the log
-    "grid_alert_sound": False,   # a beep with each alert
+    "aprs_ssid": "",         # MAP page: what follows the callsign in packets sent ("" none, "-9" a car, "-7" a handheld)
+    "aprs_symbol": "/-",     # ... the symbol this station is drawn with on other people's maps
+    "aprs_comment": "Hertzmes",      # ... the words sent with its position
+    "aprs_freq": 144390000,  # ... the APRS frequency (144.390 MHz in North America, 144.800 in Europe)
+    "aprs_beacon_min": 10,   # ... minutes between positions when there is no GPS to pace them
+    "aprs_spot": None,       # ... [lat, lon] tapped on the map as this station's place (None: GPS, else the grid square)
+    "aprsis": False,         # the APRS internet feed: off unless switched on (it sends the callsign and a rough place)
+    "aprsis_km": 150,        # ... how far round this station it asks for
+    "aprsis_addr": "rotate.aprs2.net:14580",
+    "fox_freqs": None,       # FOX page: the operator's saved frequencies, [{"name", "hz"}] (None = the two offered)
+    "fox_tone": True,        # FOX page, hand-held: a tone that rises with the signal
+    "scan_keep_s": 30,       # SCAN: seconds of what the receiver delivers kept in memory, to hear again when frozen
+    "rig_fall_span": 3000,   # RIG page waterfall: Hz in view for a radio heard through a sound card
+    "rig_fall_span_sdr": 240000,     # ... and for an SDR receiver
+    "cw_pitch": 700,         # Hz a station on the dial frequency is heard at in CW (the radio's sidetone pitch)
+    "grid_alert_sound": False,   # a sound with each alert
+    "alert_sounds": {},      # the operator's own sound for an alert: kind -> {"name": as chosen, "file": the copy kept}
     "grid_watch": "",        # callsigns, prefixes and squares always worth an alert
     "pskr_enabled": False,   # ask PSK Reporter who hears me (sends the callsign to pskreporter.info)
     "sstv_overlay": True,    # draw the callsign on pictures that are sent
@@ -172,6 +191,9 @@ DEFAULTS: dict[str, Any] = {
     "direct_modem": "none",       # also answer calls through a modem: none | vara | ardop
     "direct_hosts": {},           # callsign -> the internet address last used for it
     "direct_target": "",          # the station last called
+    "forms_hidden": [],           # standard forms taken off the FORMS list (their keys)
+    "forms_group": "",            # the group of forms last looked at
+    "packet_txdelay_ms": 400,     # flags sent before a packet-link frame: the transmitter and the far squelch settle
     "rotor": {"type": "none", "port": "", "baud": 9600, "host": "127.0.0.1:4533"},
 }
 

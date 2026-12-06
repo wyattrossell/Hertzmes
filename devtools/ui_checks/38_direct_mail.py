@@ -119,7 +119,7 @@ assert mp.list.count() == 1
 mp.link.select_data("d-net")
 mp._link_changed()
 assert mp.direct_mode and mp.keys_btn.isVisible() and mp.list.count() == 0       # the direct inbox is empty
-assert "DIRECT mail goes straight to another Hertzmes station" in mp.view.placeholderText()
+assert "go straight to another station: no internet, no gateway" in mp.view.placeholderText()
 assert mp.target.placeholderText() == "CALLSIGN@host:port"
 for w, what in ((mp.link, "link"), (mp.target, "station box"), (mp.keys_btn, "KEYS"), (mp.go_btn, "SEND / RECEIVE")):
     r = w.geometry()

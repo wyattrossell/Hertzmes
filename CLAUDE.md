@@ -61,8 +61,8 @@ because it began life as a clone of FieldDeck:
 1. Install Python 3.11 or newer (3.12 was used) and tick "Add to PATH".
 2. Delete the `.venv` folder if it came across on the USB stick: a virtual environment is
    tied to the computer it was made on. `run.bat` makes a fresh one on first start.
-3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (935 passed on
-   2026-11-27 on the combined tree, about three and a half minutes).
+3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (1153 passed on
+   2026-12-05, about four minutes).
 4. The operator's own data is NOT in this folder. It is in `%APPDATA%\Hertzmes`
    (`settings.json`, `presets.json`, `log.db`, `keystore.json`, `secrets.json`,
    `js8_inbox.json`, `winlink\`). On the OLD laptop that folder is still called
@@ -1159,6 +1159,68 @@ measurements; read every "keyed" in them as "the pin was high and the radio reac
 - Not done: a GPIO number or inverted polarity per preset (every product uses pin 3, high);
   the Lite's VOX keying; anything but Windows; telling a Lite from a Mobile by the USB tree.
 
+### The right cable arrived (2026-12-05): what was seen before any keying
+
+The user: "I have the correct cable now for the tyt MD-UV390, let finish this radio setup in the
+software. It is connected now." Which cable was not said (taken to be Digirig's K1 cable). NOTHING
+WAS KEYED: no word yet about a dummy load or antenna in this session.
+- The Lite is found as before (one interface, "2- USB Audio Device", pin handle opens, 5-byte
+  reports). The HANDHELD preset is as left (model `tyt-md390`, PTT `cm108`). Hertzmes was closed.
+- Receive sound with the squelch shut: -82.8 dBFS rms, peaks -67, and only 16 percent of that in
+  1 kHz and its harmonics. With the wrong cable it had been -62.4 and nearly all whine: the ground
+  is there now. The level with the squelch OPEN has not been measured yet.
+- Windows had made the Lite its default speaker and microphone again (the program was closed, so
+  the guard was not looking). Put back with `winsound.set_default` to the remembered devices
+  (Realtek speaker and microphone array), which is what the guard does at a start. The user was told.
+- Then the user: "i have an antenna connected and another radio that I can listen to. VOX is
+  off. we are ready to go." (For that occasion only. The frequency was not stated.) ONE RUN was
+  sent with a scratch script (pin by `cm108.Line`, sound on both channels of the Lite at 48 kHz,
+  Windows playback level not read): pin alone 3 s; four steps, each its number in Morse and 2 s
+  of 1000 Hz, at amplitude 0.1, 0.2, 0.45, 0.9; the packet `KN4VFF>APZHMZ:>Hertzmes test, Digirig
+  Lite` twice at 0.45; "KN4VFF TEST" in Morse at 0.45. Eight keyings, 29 s in all.
+- THE INTERFACE'S OWN RECEIVE SOUND SAYS NOTHING ABOUT WHETHER IT TRANSMITTED: squelch shut,
+  -83 dBFS before, during and after, rising only to -77 at the loudest step (the transmit sound
+  leaking across). No collapse while the pin was high, unlike the wrong cable. WHAT THE RADIO'S
+  LIGHT DID AND WHAT THE SECOND RADIO HEARD WAS ASKED OF THE USER: read their answer in the
+  transcript before writing that the pin keys this radio.
+- THEIR ANSWER: "Each transmission worked and I heard them on the other radio. Packet and Morse
+  was very clear." SO WITH THE RIGHT CABLE THE LITE'S PIN KEYS THE MD-UV390 WITH VOX OFF, and the
+  sound reaches the transmitter (packet and Morse at amplitude 0.45 = `tx_level` 50 were "very
+  clear"). They could not say which step was best and asked for the steps again: sent again
+  (number at 13 wpm, 3 s of tone, a pause between steps), then "KN4VFF TEST". Which step they
+  chose is in their next message. The packet was not decoded by anything.
+- THEIR CHOICE: "Keep 3. there was no problem or distortion with any level." Step 3 is what was
+  already stored: `tx_level` 50 (amplitude 0.45) with the Windows level of "Speakers (2- USB
+  Audio Device)" at 47 percent (-10 dB), read that day. Nothing was changed. Step 4 at that
+  Windows level is still 10 dB short of the most the chip can give, so there is room. The
+  Lite's input, "Microphone (2- USB Audio Device)", stood at 72 percent (+8 dB), untouched.
+  The HANDHELD preset's note was rewritten to say all this (program closed).
+- NO RECEIVE SOUND REACHES THE COMPUTER YET. The user: "i have turned squelch to 0." Measured
+  then: -82.9 dBFS rms on both channels of the Lite's input, raw (and -118 through Windows'
+  ordinary path), exactly as with the squelch shut. With the wrong cable open-squelch hiss had
+  read -45. Not explained. Candidates, asked of the user: the radio's volume knob at zero; a
+  digital (DMR) channel or a squelch setting that does not really open; the cable's plug not
+  fully home (the speaker sound is on the tip of the small 2.5 mm plug, the deepest contact,
+  while keying and transmit sound are on the 3.5 mm plug, which plainly makes contact: FROM
+  MEMORY of the Kenwood two-pin layout); a cable with no receive wire. Nothing in the program is
+  known to be wrong: the same input chain read the hiss on 2026-12-02.
+- THE CAUSE WAS THE RADIO'S VOLUME KNOB, turned right down (the user: "volumn knob was down. it
+  is now half way."). At half way the Lite's input is driven far past its limit: -1.1 dBFS rms,
+  peaks 0.0 at the Windows input level of 72 percent, and after I set that level to 10 percent
+  (-8.1 dB; by script, the user was told) still -11.6 rms with peaks at -8.4: only 3 dB between
+  the two, a flattened wave, so it is clipping BEFORE the level control and only the radio's knob
+  can cure it. The user was asked to turn the knob down to just above minimum.
+- RECEIVE LEVEL SET. With the knob at an eighth of a turn ("ok, the volumn knob is 1/8 of a turn
+  now") open-squelch hiss read -31.6 dBFS rms, peaks -24 at the Windows input level of 10
+  percent; -24.8 / -17.1 at 35 percent; -21.7 / -14.3 at 50 percent, where it was LEFT (+1.9 dB).
+  The 7.5 dB between rms and peaks stays the same at every level and the peaks fell 16 dB with
+  the knob, so nothing at the Lite is clipping now; that this radio's hiss simply has flat tops
+  is my reading, not checked. The preset's note says knob 1/8, input 50 percent, output 47.
+- The Lite's sound devices are "2- USB Audio Device" on this USB socket; Windows keeps levels per
+  device, so another socket may show another name with other levels.
+- STILL TO DO: a packet decoded from the
+  second radio; the RIG and DIGI pages by hand in the running program.
+
 ## Yaesu FT-891: THE REAL RADIO, CAT AND TRANSMIT WORK (2026-12-02, original laptop)
 
 The user: "I have connected my FT-891 to you now. I am using a digirig with all the proper
@@ -1247,6 +1309,253 @@ permission was for that occasion.
 - NOT TRIED: the keyer (`KS`, `BI1`, `KM1`, `KY6`: still from memory), the RIG and DIGI pages
   by hand, a decode, the S-meter scale, split (the driver offers none for Yaesu; the radio
   uses `ST`), AUTO-DETECT on these two ports, RTS keying on the Standard port.
+
+## Windows' default sound devices kept off the radio (built 2026-12-02, late)
+
+The user: "lets make the windows default speaker a setting we can effect in our software if
+possible. We also want the correct audio going to the correct place so lets make this as easy
+as possible for the end user." (Windows had made each Digirig its default speaker and
+microphone the moment it was plugged in, three times that day.)
+- `hertzmes/winsound.py` (no Qt, no extra package): `endpoints()` (SetupAPI, through
+  `cm108._Windows`' helpers: id, name as sounddevice shows it, direction, container),
+  `default(flow)` (the MMDevice enumerator by raw COM), `set_default(endpoint)`, `radio_ids`,
+  `candidates`, and `Guard` (the rule). `backend` is `_Windows` or `_Nowhere`.
+- CHANGING THE DEFAULT HAS NO DOCUMENTED WAY. It is `IPolicyConfig::SetDefaultEndpoint`,
+  called by raw vtable: class 870af99c-171d-4f9e-af0d-e63df40c2bc9, interface
+  f8679f50-850a-41cf-9c72-430f290290c8, entry 13, for roles 0, 1 and 2. Read that day from
+  EarTrumpet's IPolicyConfig.cs ("Win7-Win8, W10_RS1-Present") and tartakynov/audioswitch's
+  IPolicyConfig.h through the web-fetch agent: the two agree. TRIED ON THIS LAPTOP (Windows 11
+  Pro 26300): the default microphone was changed, read back changed, and put back as found.
+  A future Windows could change that interface: `set_default` then raises OSError and the
+  guard reports "failed" instead of acting.
+- The rule (`Guard.look`, my choices, told to the user): a device is "a radio's" when a
+  preset names it as AUDIO FROM / TO RADIO, or it is the other half of such an interface, or
+  it belongs to an interface with a C-Media keying chip. While Windows' default is NOT a
+  radio's, the computer's own device is remembered ONCE (`own_speaker`, `own_microphone`; a
+  real device in place of a pretend one from Steam / Oculus and the like) and after that only
+  the operator changes it. When the default IS a radio's and `sound_guard` is on (it is, by
+  default): put back to the remembered device with a banner; nothing remembered or it is
+  gone: the operator is asked once (`ui/sound_ui.OwnSoundDialog`); nothing else to choose:
+  silence. Guard off: a warning only.
+- `Ctx.sound` (the Guard), `Ctx.apply_sound_guard()` (from `app.main`, NOT from `Ctx()`:
+  a look at start, every 4 s, and on connecting a radio), `sound_guard()`, `choose_own_sound`,
+  `own_sound(flow)`, signal `soundChoice`. Without `apply_sound_guard` nothing is looked at
+  and `_rig_setup` falls back to the old warning (that is the state of every screen check).
+  `tests/conftest.py` puts `winsound._Nowhere()` in `winsound.backend` for every test; a
+  screen check that presses the STATION pickers must put a stand-in there first (40 does).
+- SETUP > STATION: THIS COMPUTER'S SPEAKER, THIS COMPUTER'S MICROPHONE (never a radio's device
+  in the list; choosing one makes it Windows' default at once) and WINDOWS SOUND: KEEP OFF THE
+  RADIO (the switch).
+- VOICE (and HEAR on the CW panel) now open the computer's own speaker and microphone by
+  those names when they are present, not "whatever Windows' default is".
+- SETUP > RADIOS: when exactly one radio sound interface (C-Media chip) is connected, its two
+  sound devices are put in a new preset's empty boxes, for every kind of radio, and
+  AUTO-DETECT says so ("Its sound devices are filled in"). Two connected: nothing is guessed.
+- As this laptop stood (Digirig unplugged; default speaker Realtek, default microphone the
+  Oculus pretend headset): the guard would remember "Speakers (Realtek(R) Audio)" and
+  "Microphone Array (Realtek(R) Audio)" and change nothing. Nothing was stored in the user's
+  settings by me: the program does that at its next start.
+- Tests `tests/test_winsound.py` (14), check `40_sound_guard.py`. COUNT tests passed.
+- Screen checks after it: 01, 30, 39, 40 OK. `34` only "failed" because I sent its output to
+  a file: it prints an arrow character that the file's Windows encoding cannot hold; with
+  `PYTHONIOENCODING=utf-8` it passes. `20` failed once at its line 158 and then passed three
+  times: THAT ONE IS A REAL, SMALL RACE IN THE PROGRAM, not only in the check. The check keys
+  the radio and expects no retune during the transmission; the SAT page's 2 Hz tick can run
+  after PTT was asked for and before `rig.state.ptt` says so, and queue one Doppler retune
+  that lands just after keying. It is the same failure seen once earlier that day. Not fixed:
+  the SAT page should go by "PTT asked for", not only by the state. Offer it.
+- NOT SEEN: the guard acting in the running program with a real interface plugged in (the
+  FT-891 had been unplugged by then). Not built: per-application sound routing, the Windows
+  levels of a radio's devices set from the program, radios with a sound card of their own and
+  no C-Media chip being recognised before a preset names them (the QMX).
+
+## Forms on the MSG page, and mail radio to radio (built 2026-12-05)
+
+The user: "I have added a standard_forms folder. What I would like is a tab for forms on the MSG tab at
+the top and to the right of inbox, outbox, sent. There needs to be an option to add form, edit form,
+delete form. to the right of the forms tab I want another tab for create form. I want an easy and
+intuitive way to create custom forms. I want to transmit these forms the exact same way that Winlink
+does this so that we keep compliance with other software. Lastly on the MSG tab I want an optons to
+transmit radio to radio without internet, without gateways." No questions were asked; my choices are
+below and the user was told. README "Forms" and "Radio to radio" describe it for the operator.
+NOTHING HERE HAS MET WINLINK EXPRESS, PAT, A TNC OR THE AIR.
+
+`Standard_Forms\` in the project folder is Winlink's own download (version 1.1.23.0, 155 templates, 261
+pages, 13 MB), added by the user. It is theirs, like `Vertex Standard\`: untracked when this was written,
+its licence is not stated anywhere I read, and it is one more reason the repository stays private.
+
+- HOW WINLINK SENDS A FORM (from Pat's source, internal/forms, read 2026-12-05 through the web-fetch
+  agent; Pat is MIT): an ordinary message whose text is the template's `Msg:` part with `<var name>` and
+  tags such as `<MsgSender>` put in, plus ONE attached file `RMS_Express_Form_<viewer page without its
+  extension>.xml`: `form_parameters` (xml_file_version 1.0, rms_express_version, submission_datetime
+  yyyymmddhhmmss UTC, senders_callsign, grid_square, display_form, reply_template) then `variables`, one
+  element per field, names in lower case, sorted, values trimmed. A template's `Form: a.html,b.html` names
+  the page to fill in and the page that shows it; no second page = no attached file. The page posts
+  multipart/form-data to `http://{FormServer}:{FormPort}`. What Winlink Express itself does beyond that was
+  NOT read anywhere: Pat is the authority used.
+- `hertzmes/forms.py` (no Qt): `Template` / `read_template`, `Library` (the standard tree + `forms\My Forms`
+  in the data folder; `resolve` finds a page beside its template, then anywhere by name; `add`, `delete`,
+  `save_text`, `reply_for`), `Station`, `tags`, `substitute` (ONE pass, so a value is never searched for
+  tags; a left-over `<var x>` vanishes, an unknown `{thing}` stays because pages hold script), `build` ->
+  `Built` (to, cc, subject, body, files), `form_xml`, `xml_name`, `parse_xml` (refuses DOCTYPE / ENTITY),
+  `fill_page`, `view_page`, `plain_view`, `Server`, and the forms made here: `Spec`, `Field`, `KINDS`,
+  `write_spec`, `load_spec`, `spec_template`, `spec_pages`. `standard_dir()` looks in the data folder
+  (`forms\Standard_Forms`) BEFORE the folder beside the program: that is how checks keep off the real one.
+- THE VENV HAS NO WEB VIEW (PySide6-Essentials only), so a standard form is filled in in the computer's
+  web browser, as in Winlink Express and Pat. `forms.Server` listens on 127.0.0.1 only, on a port the
+  system picks; every page's address has a random part; a filled-in form is taken once; a post to the
+  bare address is taken only from one of its own pages (Origin) while exactly one form waits. Values put
+  into a page are HTML-escaped (Pat puts them in raw).
+- A form made in CREATE FORM is written as real Winlink files (`<name>.txt`, `<name> Initial.html`,
+  `<name> Viewer.html`) plus `<name>.form.json`, from which Hertzmes fills it in in a window of its own
+  (`forms_ui.FillDialog`): touch and the on-screen keyboard work there. Its `To:` is `<var msgto>`.
+- `hertzmes/ui/forms_ui.py`: `FormsPanel`, `BuilderPanel`, `FillDialog`, `BrowserWait`, `TemplateText`,
+  `fill_in()`, `view()`, `library(ctx)`, `server(ctx)`, `station(ctx)`, and `opener` (the browser; A CHECK
+  MUST PUT A STAND-IN THERE). `ctx.forms_library` / `ctx.forms_server` are made at first use;
+  `Ctx.shutdown` closes the server. Settings `forms_hidden`, `forms_group`.
+- `pages_msg.py`: tabs INBOX OUTBOX SENT FORMS CREATE FORM (`show_tab`, `FORMS`, `CREATE`, `self.stack`);
+  the buttons on the right swap (`mail_btns` with VIEW FORM only for a message that carries a form;
+  `form_btns` USE / ADD / EDIT / DELETE FORM); the link row (`session_row`) shows only with the mail.
+  `compose(..., files=, form=)`, `compose_form(built)`, `view_form`, `_reply_form`. SAVE FILES is now FILES.
+  `ComposeDialog.files_to_send`: no files when the text is encrypted.
+- MY CHOICES, told to the user: DELETE on a standard form hides it (HIDDEN FORMS > SHOW AGAIN), it never
+  deletes from `Standard_Forms`; EDIT on a form not made here changes its address, subject and text only
+  and keeps a standard form's changed copy in MY FORMS; an encrypted message leaves the form's data file
+  out; with no GPS a form gets the middle of the grid square and is told "GRID SQUARE"; `<SeqNum>` is three
+  digits, counted in `forms\sequence.json`; `Readonly:` is ignored (the text can be edited before sending).
+- FOUND ON THE WAY, OLDER FAULTS: a long status line (after a failed session) set the MSG page's minimum
+  width and the window grew past 853 px: the status labels there and in the builder now have an Ignored
+  width. Buttons shown before others are hidden did the same for a moment (`MsgPage._buttons` hides first).
+
+Radio to radio.
+- The DIRECT links already did this through VARA / ARDOP, which need their own programs; the user has
+  neither running. So the link box now reads RADIO TO RADIO: PACKET / VARA / ARDOP and DIRECT: INTERNET,
+  and PACKET is new: AX.25 connected mode over the program's own 1200-baud modem.
+- `hertzmes/ax25link.py` (helper-written, no Qt; `tests/test_ax25link.py`): `Link` with the calls of
+  `tnc._Tnc`, an `Air` (`send(frames)`, `busy()`) handed in, `heard(frame)`. AX.25 2.0, modulo 8, T1 6 s,
+  T2 0.5 s, N2 10, window 4, 128 bytes a frame, p-persistent CSMA, plain T1 polling (I frames without the
+  poll bit). WRITTEN FROM MEMORY of the specifications, and it has only ever talked to itself. Its
+  docstring lists where it departs from them (SABME answered with DM, a repeated SABM keeps what was not
+  acknowledged, one call per `listen()`, a failing `Air.send` ends the link at once). It uses
+  `time.perf_counter`: Windows' `time.monotonic` moves in 16 ms steps, and with it both ends' timers ran
+  out together and collided for ever. `ax25.Frame` gained `command` (the C bits; `digipeat` keeps it).
+- `hertzmes/carrier.py` (`Carrier`): a packet signal is told from open-squelch hiss by the share of power
+  between the tones, so the link does not transmit over the other station's later frames.
+- `hertzmes/ui/packet_radio.py` (`PacketRadio`): frames -> `ax25.modulate` -> `DigiPage.transmit` (so
+  `RigManager` keys and the TX watchdog applies); receive sound from `ctx.audio.monitors` into its own
+  `ax25.Demodulator` and `Carrier`; holds the sound engine as "packet" while a link is open, on any page.
+  Setting `packet_txdelay_ms` (400). `MsgPage.packet`, made from a zero timer once the window is whole.
+- `direct.py`: `Direct.links` (name -> fn() giving a link: `MsgPage` puts "packet" there), `LINK_PACKET`,
+  `_modem_loop` takes any `RigError`. AND A CHANGE OF RULE, told to the user: a station that names no key
+  (another Winlink program) is now worked as plain Winlink peer-to-peer, in clear, when NO key is kept for
+  its callsign; a callsign whose key is kept must still prove it, whichever side calls
+  (`SessionResult.plain`). Before, a caller without keys was served and a called station without keys was
+  given up on.
+- NOT TRIED: any of it on the air; a real TNC, Dire Wolf, Winlink Express or Pat on the far end; whether
+  400 ms of flags suits the TYT's squelch; the FT-891 or QMX (it is FM packet: the handhelds and the
+  TM-V71A are the radios for it). The first trial needs the user's word about antenna or load, and a
+  second station. Not built: 9600 baud for the link, digipeaters, the mail GATEWAY answering on packet
+  (only direct mail does), a web view inside the program for the standard forms (it would need the full
+  PySide6 package: ask before installing), fetching newer standard forms.
+- In check 48 a first contact (keys, a form with its data file one way, a message back) took 25 s and
+  seven transmissions each way; answering a call in the background took 20 s.
+- Tests `test_forms.py`, `test_carrier.py`, `test_ax25link.py`, a rewritten case in `test_direct.py`;
+  checks `47`, `48`. 1153 tests passed (4 min 17 s). All 48 screen checks pass; in the one-after-another run four did not end cleanly and each passed run alone: 04 (FT4 contact logged timed out, the old full-run flake), 25 (the fax chart came out 54 lines tall for 37 to 43: timing after a long run, not explained), 36 (OK, then exit code 127, as 46 once did), and 21, which failed because the Digirig Lite was plugged in (the radio form then offers the pin): 21 now puts the stand-ins in cm108.backend and winsound.backend as 20 and 41 to 45 do. Checks 22, 31 and 40 open that form too and passed; give them the same two lines if they ever trip on it.
+
+## The big screen batch of 2026-12-03 (waterfall on RIG, SCAN for any radio, APRS on MAP, and more)
+
+The user gave one long list ("these are all my notes ... lets take our time ... we should complete a
+entire software review once these upgrades are in place") and answered four questions: FOX = all four
+ideas ("I may remove one or two if it is to much when we finish"), APRS = smart beacon, APRS extras =
+all four, repeaters = "Link + import my export". README "Added in December 2026" describes it all for
+the operator. NOTHING IN THIS BATCH HAS MET A RADIO, A RECEIVER OR A REAL SIGNAL. Nothing was committed:
+the user had not asked (the sound-guard work of 2026-12-02 was still uncommitted too).
+
+Two helper agents wrote the parts with no screen, in files of their own, with tests: `aprsis.py`,
+`smartbeacon.py`, `aprs_symbols.py`, `ax25.object_info` / `parse_tnc2`, and `rptdir.py`. I wired them
+in and checked them through the real pages.
+
+- THEMES: 13 (`ui/theme.py`: `THEMES`, `LABELS`, `FALLS` = each one's waterfall colours, `fall()`,
+  `label_of()`, `luminance` / `contrast` / `ink`). `tests/test_themes.py` holds every theme to readable
+  contrast (night is let off: it is dim on purpose). ON AIR lettering is black or white by `ink()`. The
+  "GTA6 theme" asked for is `sunset`, shown as NEON SUNSET (my choice of name: a game's title is not
+  mine to put on it; the user was told). Only `night` is red-only for the maps and the band plan.
+- `MainWindow._settle()` is run again after a theme change (it was only run at start).
+- FOUND, OLDER THAN THIS BATCH: with audio running the DIGI page's minimum width was 877 px (its level
+  read-out sat in the row of eight mode buttons), so the window grew to 1003 px on any page change after
+  a radio was connected. No check had noticed. The read-out is in the bottom line now (`sig_lbl`).
+- MAPS: `GridMap.step_zoom(direction, at)` and `StreetMap.step_zoom(direction, at)` keep the place under
+  the pointer; `mouseDoubleClickEvent` zooms in there. At the edge of the world the GRID map's own
+  clamping wins.
+- ALERT SOUNDS: `hertzmes/alertsound.py` (WAV only: the venv has neither QtMultimedia nor soundfile;
+  `player` / `stopper` are replaceable and `tests/conftest.py` replaces them), `Ctx.play_alert(kind)`,
+  `set_alert_sound`, `play_sound`, `stop_sound`; setting `alert_sounds`; `sound_ui.AlertSoundsDialog`.
+  Kinds: grid, dxcc, watch, message.
+- LOG: `logging_ui.RigRow` above the entry row.
+- SAT: `sat.compare` / `off_text`; `SatPage.radio_freqs()`, `_paint_radio()`, `radio_match`. Tolerance is
+  the retune slack (250 Hz FM, 20 Hz otherwise). A radio with no CAT gets RADIO FREQ UNKNOWN.
+- RIG WATERFALL: `ui/rigfall.py` (`RigFall`: a picture kept against real frequency, remapped when the
+  view moves; `sound_to_band`, `sound_row`, `fine_step`, `tap_round`, `snaps`, `SPANS`). `RigPage._sync_fall`
+  picks the source: `sdr.wide` for an SDR preset, the sound-card engine otherwise. Settings
+  `rig_fall_span`, `rig_fall_span_sdr`, `cw_pitch` (700).
+- WHO HOLDS THE SOUND-CARD ENGINE: `Ctx.hold_audio(who)` / `release_audio(who)` (`_audio_holders`). The
+  DIGI, RIG, SCAN and MAP pages each hold it while showing; it stops when nobody does. Qt shows the new
+  page before hiding the old one, so the RIG, SCAN and MAP pages do their part from a zero-length timer.
+  So `Ctx._engine_heard` now feeds the decoders on those pages too (packets are decoded on the MAP page).
+- THE RIG PAGE NOW KEEPS AN SDR RECEIVER RUNNING while it shows. Checks 22 and 23 used to go to the RIG
+  page to see the receiver let go; they go to LOG now.
+- SCAN: `scan.Stepper` (SSB radio stepped 2.4 kHz at a time by its sound, each step levelled to its own
+  noise), `scan.MeterStepper` (FM radio by S-meter, or the TM-V71's BY flag as 0 / 30 dB), `step_range`.
+  `hertzmes/capture.py`: `Ring` (the last `scan_keep_s` = 30 s of `sdr.wide` blocks at 8 bits), `Frozen.audio
+  (freq, mode, start)` (offline demodulation; 15 s of a HackRF's width takes about 2 s), `Clips` (WAV,
+  ten kept, by time made). `WideFall` has row times, `frozen`, `kept`, `heard`, signal `tapped(hz, when)`.
+  `ScanPage`: `_freeze` / `_unfreeze` / `_tapped` / `_clip_ready`, `_sound` / `_sound_row`, `_step_start` /
+  `_step_stop`, `_where_chosen` (choosing a view starts it). LISTEN off or STOP in LIVE freezes.
+  MY CHOICES: the half minute is in memory only and is given back on leaving the page; the squelch is
+  left open on a replay (a weak transmission is the one wanted); a clip is at most 20 s; stepping forces
+  upper sideband and puts the radio back unless a signal was chosen.
+- FOX: `pages_fox.py` (`FoxFreqDialog`, `HandHeldDialog`, `LevelBar`, `steps()`, `tune()`), `foxtone.py`
+  (`Tone`, `Scale`, `opener` replaceable). Settings `fox_freqs`, `fox_tone`. 146.565 and 3.579545 MHz are
+  FROM MEMORY.
+- REPEATERS: `rptdir.Directory` (`repeater_directory.json`), `pages_repeaters.py` views MINE / DIRECTORY,
+  `import_file`, `Book.keep`. REPEATERBOOK'S RULES, read 2026-12-03 through the web-fetch agent (their
+  wiki pages api, data_use, exports): the API needs their approval and a token of each user's own since
+  3 March 2026; bundling, bulk copying and offline redistribution need written permission; a registered
+  user may export for personal use. So: never fetch from them, never ship their data. NO REAL EXPORT
+  FILE HAS BEEN SEEN: the plain-CSV header is a guess; the first real file is the test.
+- APRS ON THE MAP PAGE: `pages_map.py` (`my_place`, `can_send`, `_transmit` through `DigiPage.transmit`,
+  `send_position`, `_beat`, `send_message` through `Ctx.protect_text`, `_send_object`), `ui/aprs_ui.py`
+  (`AprsDialog`, `AprsMessages`, `draw_symbol`). `Ctx.aprs_call`, `aprs_heard` (dedupes a repeated
+  message for ten minutes), `aprs_mail` (in memory only), `apply_aprsis` (from `app.main` and the switch,
+  NEVER from `Ctx()`). `decoders.Bank` hands on messages as "aprs-msg". GPS speed and course:
+  `GpsFix.speed_kmh` / `.course`, `TimeManager.gps_speed` / `gps_course`. Settings `aprs_ssid`,
+  `aprs_symbol`, `aprs_comment`, `aprs_freq`, `aprs_beacon_min`, `aprs_spot`, `aprsis` (off), `aprsis_km`,
+  `aprsis_addr`.
+  MY CHOICES, told to the user: BEACON is off at every start and stops on leaving the page; nothing is
+  sent unless a CAT radio is in FM within 1.5 kHz of `aprs_freq` (a hand-tuned radio is trusted); the
+  internet feed is off until switched on, behind a notice, because it sends the callsign and the place
+  rounded to a tenth of a degree; no automatic retry of a message; acknowledging is only done with the
+  existing `aprs_ack` switch on.
+  FROM MEMORY in the helpers' work: the SmartBeaconing numbers, the symbol table, `rotate.aprs2.net`
+  and the exact `# logresp` wording. In the simulator a station's own packets are decoded and appear on
+  the map; on a real radio that only happens when a digipeater repeats them.
+- Screen checks `41` to `46` (see `devtools/ui_checks/README.md`). 1100 tests passed; all 46 screen checks pass run one after another (09, 21, 25 and 26 were brought up to date for the RIG page keeping the sound and the receiver, and for the banner now reading APRS message; 18 and 19 had ended with os._exit, which crashed on the way out).
+- Found by the review at the end and put right: alert sounds, clip playback and the fox tone opened the
+  speaker without `audio._extra` (Windows' rate conversion), so anything but the speaker's own rate would
+  have been refused on a real WASAPI device. Tried on this laptop with SILENCE at 8000, 12000 and 44100
+  Hz on "Speakers (Realtek(R) Audio)": opens. No audible sound was played by me.
+- In one run of check `46` after everything passed, it printed OK and the shell reported exit code 127;
+  three runs straight after ended 0. Not explained. If it comes back, look at what is still running when
+  the check ends (the feed's thread, the stand-in server).
+- WATCH ON REAL HARDWARE: the RIG and MAP pages now open the radio's sound device (raw) whenever they
+  show, where before only the DIGI page did. VOICE opens the same input at the same time. Two shared
+  streams on one device should be fine and is what DIGI + HEAR already did, but it has not been tried
+  on a radio from the RIG page. With an SDR preset the RIG page keeps the receiver (a HackRF: its
+  hackrf_transfer program) running while it shows.
+- Not done, and offered: the QMX's I/Q mode as a 48 kHz-wide source; playing a frozen stretch from a
+  swept or stepped picture (there is no sound to play); MP3 alert sounds; a RepeaterBook API client
+  (needs their approval first: I offered to draft the request); APRS-IS sending (it would need a
+  passcode); street names on the map; the SAT page's retune race noted on 2026-12-02 (still there).
 
 ## QMX and split (checked on the user's radio, 2026-11-22, dummy load)
 
@@ -1681,6 +1990,19 @@ everything on the breakout board, 12 V on, free motor shafts).
   isolation diode was never measured.
 - Do not pipe `rotor_check.py --jog` through `Select-Object -First n`: it cuts the process
   short and the stop is never sent. `Select-String` is fine.
+
+### A second ESP32 (2026-12-04, original laptop)
+
+The user: "I need the firmware put back on the ESP32. I have it connected." The board on COM9 was
+NOT the one above: base address `not kept here`, still running the maker's factory AT firmware
+("Bin version(Wroom32):1.1.2", ESP-IDF v3.0.3), never loaded before. Like the first it does not
+enter loading mode by itself (boot:0x13 at every reset). My two runs of `fwloader.flash` (5 and
+30 minutes) ended with nothing changed because BOOT was never held: text in the chat does not
+reach the user while a tool runs. Next time say what is needed and stop, or point them at SETUP >
+ROTATOR > FIRMWARE LOADER, which asks for the button on screen. The user then did it themselves:
+"ok, firmware is done" (how, and what `$VER` says, I have not seen). That board starts with
+factory settings: `batt_min` 10.0 (so NOPOWER with no sense divider until it is set to 0), normal
+limits, `enc_check` 1. Why the board was changed and where the first one is was not said.
 
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no

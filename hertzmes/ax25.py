@@ -100,13 +100,18 @@ def _has_pid(control: int) -> bool:
 
 @dataclass
 class Frame:
-    """One AX.25 frame. A digipeater that has repeated it has a `*` after its name."""
+    """One AX.25 frame. A digipeater that has repeated it has a `*` after its name.
+
+    `command` is the AX.25 2.0 command / response mark, which only connected-mode links care
+    about: a command has the top bit of the destination's SSID byte set and the source's clear,
+    a response the other way round. Anything that is not clearly a response reads as a command."""
     dest: str
     source: str
     path: list[str] = field(default_factory=list)
     info: bytes = b""
     control: int = UI
     pid: int = NO_LAYER_3
+    command: bool = True
 
     def encode(self) -> bytes:
         """The bytes between the flags, without the checksum."""
@@ -114,7 +119,8 @@ class Frame:
             raise ValueError(f"more than {MAX_DIGIS} digipeaters")
         if len(self.info) > MAX_INFO:
             raise ValueError(f"more than {MAX_INFO} bytes of information")
-        out = bytearray(_pack_address(self.dest, 0xE0) + _pack_address(self.source, 0x60))
+        to, by = (0xE0, 0x60) if self.command else (0x60, 0xE0)
+        out = bytearray(_pack_address(self.dest, to) + _pack_address(self.source, by))
         for hop in self.path:
             out += _pack_address(hop, 0x60, star=True)
         out[-1] |= 1                        # the last address is marked as the last
@@ -147,7 +153,8 @@ class Frame:
                 raise ValueError("no protocol identifier")
             pid = data[pos]
             pos += 1
-        return cls(calls[0], calls[1], calls[2:], bytes(data[pos:]), control, pid)
+        command = not (data[13] & 0x80 and not data[6] & 0x80)
+        return cls(calls[0], calls[1], calls[2:], bytes(data[pos:]), control, pid, command)
 
     def __str__(self) -> str:
         return f"{self.source}>{','.join([self.dest] + list(self.path))}:{self.info.decode('latin-1')}"
@@ -713,10 +720,77 @@ def ack_info(addressee: str, msgid: str) -> bytes:
     return _addressee(addressee) + ("ack" + _msgid(msgid)).encode("ascii")
 
 
+def object_info(name: str, lat: float, lon: float, symbol: str = "//", comment: str = "", alive: bool = True,
+                when: float | None = None) -> bytes:
+    """An object: something this station puts on everybody's map under a name of its own (a
+    checkpoint, a net's meeting place, a hazard). `;NAME_____*DDHHMMz`, then the position as
+    `position_info` writes it, then the comment. The name is 1 to 9 printable ASCII characters
+    (capitals and small letters are different names; spaces at either end are dropped) and is
+    padded to nine. `alive=False` writes `_` in place of `*`: the object is taken off the map.
+    `when` is a Unix time, written as day, hour and minute UTC; left out, it is now.
+
+    The symbol is "//" unless another is given: the primary table's plain red dot, a mark
+    that claims to be nothing in particular. A comment that begins like "088/036" is read by
+    every APRS program as the object's course and speed in knots."""
+    import time                             # only this function needs the clock
+    label = name.strip()
+    if not 1 <= len(label) <= 9 or not label.isascii() or not label.isprintable():
+        raise ValueError("an object's name is 1 to 9 printable ASCII characters")
+    t = time.gmtime(time.time() if when is None else when)
+    head = f";{label:<9}{'*' if alive else '_'}{t.tm_mday:02d}{t.tm_hour:02d}{t.tm_min:02d}z"
+    return head.encode("ascii") + position_info(lat, lon, symbol, comment, messaging=False)[1:]
+
+
 def aprs_frame(source: str, info: bytes, path: tuple[str, ...] | list[str] = ("WIDE1-1", "WIDE2-1"),
                dest: str = TOCALL) -> Frame:
     """The UI frame that carries one APRS packet."""
     return Frame(dest, source, list(path), bytes(info))
+
+
+def parse_tnc2(line: str) -> Frame:
+    """One line as an APRS-IS server (or a TNC's monitor) writes a packet,
+    `SOURCE>DEST,PATH1,PATH2*,qAR,GATE:information`, as a UI frame that `parse_aprs` reads.
+    ValueError for anything that is not a packet: an empty line, a comment (it begins with
+    `#`), a line with no `>` before its first `:`, a source or destination that is not 1 to 9
+    letters, digits and hyphens.
+
+    What the internet adds to the path is DROPPED, because none of it is a digipeater and
+    most of it cannot be written as an AX.25 address: the q construct (`qAR`, `qAC`, `qAo` and
+    the like) with everything after it (the gateway or server that took the packet in), and
+    the markers `TCPIP` and `TCPXX`. So are path entries that are not AX.25 addresses at all.
+    What is left is the path the packet took by radio, at most MAX_DIGIS entries, in capitals,
+    with `*` where a digipeater had repeated it; a packet that never was on the air has none.
+
+    Source and destination are kept exactly as written (a Mic-E destination holds the
+    latitude). The internet lets a station sign with a name no radio could send, such as
+    `N0ABC-AB`: `parse_aprs` does not mind, but `Frame.encode()` refuses such a frame, as it
+    refuses more than MAX_INFO bytes of information. The information is taken byte for byte
+    when the line was read as Latin-1, and as UTF-8 when it holds characters Latin-1 lacks:
+    either way `parse_aprs` shows the text the sender wrote. A third-party packet (`}` and
+    another packet inside) is not opened: it comes back from `parse_aprs` as "other"."""
+    text = line.rstrip("\r\n")
+    if not text.strip() or text.startswith("#"):
+        raise ValueError("a comment or an empty line, not a packet")
+    head, colon, info = text.partition(":")
+    source, arrow, rest = head.partition(">")
+    hops = rest.split(",")
+    if not colon or not arrow:
+        raise ValueError("not a packet: no SOURCE>DEST: at the start")
+    for name in (source, hops[0]):
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,9}", name):
+            raise ValueError(f"{name!r} is not a station's name")
+    path: list[str] = []
+    for hop in hops[1:]:
+        if re.fullmatch(r"q[A-Z][A-Za-z]", hop):        # from here on it is the internet's own account
+            break
+        m = _ADDRESS.match(hop.upper())
+        if m and int(m.group(2) or 0) <= 15 and m.group(1) not in ("TCPIP", "TCPXX"):
+            path.append(hop.upper())
+    try:
+        data = info.encode("latin-1")
+    except UnicodeEncodeError:
+        data = info.encode("utf-8")
+    return Frame(hops[0], source, path[:MAX_DIGIS], data)
 
 
 # ----------------------------------------------------------------------------- digipeating
@@ -758,7 +832,7 @@ def digipeat(frame: Frame, mycall: str, mode: str = DIGI_FILL) -> Frame | None:
         return None
     if len(path) > MAX_DIGIS:
         return None
-    return Frame(frame.dest, frame.source, path, frame.info, frame.control, frame.pid)
+    return Frame(frame.dest, frame.source, path, frame.info, frame.control, frame.pid, frame.command)
 
 
 class Dupes:

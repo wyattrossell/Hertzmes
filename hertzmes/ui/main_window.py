@@ -21,7 +21,7 @@ MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD
              "SETUP": "SETUP\nRADIOS, STATION, SDR"}
 
 from .. import __version__, timesync
-from . import theme
+from . import sound_ui, theme
 from .osk import OnScreenKeyboard
 from .pages_digi import DigiPage
 from .pages_grid import GridPage
@@ -167,6 +167,7 @@ class MainWindow(QWidget):
         self.banner_timer.timeout.connect(self.banner.hide)
 
         ctx.notify.connect(self.show_banner)
+        ctx.soundChoice.connect(lambda flow, was, choices: sound_ui.ask(self, ctx, flow, was, choices))
         ctx.settingsChanged.connect(self._setting)
         ctx.rig.stateChanged.connect(self._rig_state)
         ctx.rig.connectionChanged.connect(self._rig_connection)
@@ -180,8 +181,13 @@ class MainWindow(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(1000)
-        # Sizes are only right once the theme has been applied to every widget. Without this the
-        # window believes, until it is first shown, that it needs more room than a small screen has.
+        self._settle()
+
+    def _settle(self) -> None:
+        """Sizes are only right once the theme has been applied to every widget. Without this the
+        window believes that it needs more room than a small screen has: until it is first shown,
+        and again after a change of theme (seen with the DIGI page's hidden panels, which made
+        the window 150 px wider than a 7-inch screen)."""
         for w in [self] + self.findChildren(QWidget):
             w.ensurePolished()
         for lay in self.findChildren(QLayout):   # what the layouts worked out before that is stale
@@ -246,6 +252,7 @@ class MainWindow(QWidget):
     def _setting(self, key):
         if key == "theme":
             self._apply_theme()
+            self._settle()
         elif key == "edge_margin":
             self._apply_margin()
         elif key == "secure_enabled":

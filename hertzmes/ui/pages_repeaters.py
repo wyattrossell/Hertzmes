@@ -1,6 +1,10 @@
-"""REPEATERS page: an SDR receiver looks for the repeaters that can be heard from here, measures
-each one's tone, and keeps the list. The list can be written into a Kenwood TM-V71A's
-memories, or saved as a file for a handheld's programming software."""
+"""REPEATERS page. Two lists. MY LIST: an SDR receiver looks for the repeaters that can be heard
+from here, measures each one's tone, and keeps them; it can be written into a Kenwood TM-V71A's
+memories, or saved as a file for a handheld's programming software. DIRECTORY: repeater lists
+the operator exported from RepeaterBook.com (or any CHIRP-style file) and imported here, to look
+repeaters up with no internet: by callsign, town, frequency or band, the nearest first. Their
+data is not fetched or bundled by this program: RepeaterBook's terms allow a registered user to
+export lists for their own use, and that file is what is read."""
 
 from __future__ import annotations
 
@@ -9,12 +13,18 @@ import time
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QHBoxLayout, QListWidget, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLineEdit, QListWidget, QVBoxLayout, QWidget
 
-from .. import repeaters, scan, sdr, timesync
+from .. import foxhunt, repeaters, rptdir, scan, sdr, timesync
 from ..rig import Mode
 from .widgets import FormDialog, TouchCombo, button, confirm, label, touch_scroll
+
+MINE, DIRECTORY = "mine", "directory"
+HOW_TO = ("RepeaterBook.com lists the public repeaters everywhere. To have them here with no internet: sign in "
+          "there (registering is free), search your area, use its EXPORT (CSV or CHIRP), then IMPORT A FILE here. "
+          "RepeaterBook's terms: an export is for your own use and may not be passed on.")
 
 LOOK_S, SETTLE_S, MEASURE_S = 2.5, 0.7, 2.6        # how long each window is watched, and each carrier measured
 MOST_PER_WINDOW = 4
@@ -25,6 +35,9 @@ class RepeatersPage(QWidget):
         super().__init__()
         self.ctx = ctx
         self.book = repeaters.Book()
+        self.directory = rptdir.Directory()      # lists the operator imported, for looking up offline
+        self.shown: list = []                    # the directory entries in the list now
+        self.open_url = lambda url: QDesktopServices.openUrl(QUrl(url))     # checks put a recorder here
         self.folder = Path.home() / "Documents" / "Hertzmes"
         self.finding = False
         self._windows: list[int] = []
@@ -39,7 +52,30 @@ class RepeatersPage(QWidget):
         self._listening = False
 
         self.list = QListWidget()
+        self.list.setObjectName("decodes")       # one-width letters, so the columns line up
         touch_scroll(self.list)
+        self.list.currentRowChanged.connect(self._row)
+        # which list, and (for the directory) what to look for in it
+        self.view = TouchCombo()
+        self.view.addItem("MY LIST: FOUND BY LISTENING", MINE)
+        self.view.addItem("DIRECTORY: IMPORTED LISTS", DIRECTORY)
+        self.view.activated.connect(lambda _: self._view_changed())
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("CALLSIGN, TOWN OR FREQUENCY")
+        self.search.textChanged.connect(lambda _: self._fill())
+        self.dir_band = TouchCombo()
+        self.dir_band.addItem("ALL BANDS", "")
+        for name, _lo, _hi in rptdir.BANDS:
+            self.dir_band.addItem(name, name)
+        self.dir_band.setFixedWidth(120)
+        self.dir_band.activated.connect(lambda _: self._fill())
+        find = QHBoxLayout()
+        find.setSpacing(6)
+        find.addWidget(self.view, 3)
+        find.addWidget(self.search, 3)
+        find.addWidget(self.dir_band)
+        self.web_btn = button("REPEATERBOOK", on_click=self._website)
+        self.import_btn = button("IMPORT A FILE", on_click=self._import)
         self.status = label("", "status")
         self.status.setWordWrap(True)
         self.status.setMinimumHeight(54)
@@ -65,6 +101,11 @@ class RepeatersPage(QWidget):
         side.addWidget(self.status, 1)
         row = QHBoxLayout()
         row.setSpacing(6)
+        row.addWidget(self.web_btn)
+        row.addWidget(self.import_btn)
+        side.addLayout(row)
+        row = QHBoxLayout()
+        row.setSpacing(6)
         row.addWidget(self.tune_btn)
         row.addWidget(self.name_btn)
         side.addLayout(row)
@@ -81,26 +122,117 @@ class RepeatersPage(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        lay.addWidget(self.list, 1)
+        left = QVBoxLayout()
+        left.setSpacing(6)
+        left.addLayout(find)
+        left.addWidget(self.list, 1)
+        lay.addLayout(left, 1)
         lay.addWidget(sw)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
-        self._fill()
+        self._view_changed()
         self.status.setText("Connect an SDR receiver on the RIG page, then FIND REPEATERS: it watches the repeater "
                             "parts of the bands and measures the tone of each one that comes up. Leave it running: "
                             "a repeater is only found while it is transmitting.")
 
     # ---- the list ------------------------------------------------------------------------------------
+    def in_directory(self) -> bool:
+        return self.view.currentData() == DIRECTORY
+
+    def _home(self):
+        """Where this station is, for "the nearest first": the GPS receiver, else the grid square."""
+        fix = getattr(self.ctx.time, "gps_fix", None)
+        if fix is not None:
+            return fix
+        obs = self.ctx.observer()
+        return (obs.lat, obs.lon) if obs else None
+
+    def _view_changed(self) -> None:
+        d = self.in_directory()
+        self.search.setVisible(d)
+        self.dir_band.setVisible(d)
+        # the same buttons, acting on the list that is showing
+        self.name_btn.setText("KEEP IN MY LIST" if d else "NAME")
+        self.del_btn.setEnabled(not d)
+        self.clear_btn.setText("EMPTY IT" if d else "FORGET ALL")
+        self._fill()
+        if d:
+            n = len(self.directory.items)
+            files = ", ".join(f"{name} ({count})" for name, count in self.directory.sources().items())
+            self.status.setText(f"{n} repeaters from {files}. Type part of a callsign, a town or a frequency; the "
+                                f"nearest are first. {rptdir.CREDIT}." if n else HOW_TO)
+
     def _fill(self) -> None:
         keep = self.list.currentRow()
+        self.list.blockSignals(True)
         self.list.clear()
-        self.list.addItems([r.line() for r in self.book.items])
+        if self.in_directory():
+            home = self._home()
+            self.shown = self.directory.search(home=home, band=self.dir_band.currentData() or "",
+                                               text=self.search.text().strip(), limit=300)
+            self.list.addItems([e.line(home) for e in self.shown])
+        else:
+            self.shown = []
+            self.list.addItems([r.line() for r in self.book.items])
+        self.list.blockSignals(False)
         if 0 <= keep < self.list.count():
             self.list.setCurrentRow(keep)
 
     def _chosen(self):
+        """The repeater chosen, as an entry of MY LIST (one from the directory is turned into that)."""
         row = self.list.currentRow()
+        if self.in_directory():
+            return rptdir.to_found(self.shown[row]) if 0 <= row < len(self.shown) else None
         return self.book.items[row] if 0 <= row < len(self.book.items) else None
+
+    def _row(self, row: int) -> None:
+        """A directory entry chosen: everything the file says about it."""
+        if not self.in_directory() or not 0 <= row < len(self.shown):
+            return
+        e, home = self.shown[row], self._home()
+        shift = f"{e.offset / 1e6:+.3f} MHz".replace("+0.000 MHz", "simplex") if e.offset else "simplex"
+        parts = [f"{e.call or 'Repeater'} on {e.out / 1e6:.4f} MHz, shift {shift}"]
+        tone = (f"tone {e.tone:.1f} Hz" if e.tone else "") + (f", tone squelch {e.tsq:.1f}" if e.tsq else "") \
+            + (f" DCS {e.dcs}" if e.dcs else "")
+        parts.append(tone.strip(", ") or "no tone listed")
+        where = ", ".join(x for x in (e.place, e.county, e.state) if x)
+        if where:
+            parts.append(where)
+        if home is not None and e.lat is not None:
+            metres, bearing = foxhunt.distance_bearing(home[0], home[1], e.lat, e.lon)
+            parts.append(f"{rptdir.far_text(metres)} away toward {bearing:03.0f} degrees (the place given is "
+                         "approximate)")
+        parts.append(" ".join(x for x in (e.mode, e.use) if x))
+        if e.notes:
+            parts.append(e.notes[:120])
+        self.status.setText(". ".join(p for p in parts if p) + f". From {e.source}.")
+
+    # ---- RepeaterBook: the website, and a list exported from it ---------------------------------------------
+    def _website(self) -> None:
+        self.open_url(rptdir.website_url())
+        self.ctx.info("RepeaterBook is opening in your browser. " + HOW_TO)
+
+    def _import(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self.window(), "A repeater list you exported", str(Path.home()),
+                                              "Repeater lists (*.csv *.gpx *.txt *.tsv);;All files (*)")
+        if path:
+            self.import_file(path)
+
+    def import_file(self, path: str) -> bool:
+        try:
+            entries = rptdir.read(path)
+        except ValueError as e:
+            self.ctx.error(f"Not imported: {e}")
+            return False
+        added, updated = self.directory.add(entries, Path(path).name)
+        left = (f" {entries.skipped} rows had no usable frequency and were left out." if entries.skipped else "") \
+            + (" The file was longer than can be taken: the rest was left out." if entries.truncated else "")
+        self.view.select_data(DIRECTORY)
+        self._view_changed()
+        self.ctx.info(f"{added} repeaters added and {updated} brought up to date from {Path(path).name} "
+                      f"({entries.layout} layout).{left} They are kept on this computer for looking up offline. "
+                      f"{rptdir.CREDIT}: for your own use, not to be passed on.")
+        return True
 
     # ---- finding -----------------------------------------------------------------------------------------
     def hideEvent(self, e):
@@ -236,6 +368,12 @@ class RepeatersPage(QWidget):
         r = self._chosen()
         if r is None:
             return
+        if self.in_directory():                  # KEEP IN MY LIST: from there it can go to a radio or a file
+            kept = self.book.keep(r)
+            self.ctx.info(f"{kept.name or 'It'} on {kept.out / 1e6:.4f} MHz is in MY LIST now, with its shift"
+                          + (f" and tone {kept.tone:.1f} Hz" if kept.tone else "") + ". WRITE TO THE RADIO and "
+                          "SAVE AS A FILE work from MY LIST.")
+            return
         v = FormDialog.ask(self.window(), f"{r.out / 1e6:.4f} MHz", [
             ("name", "A NAME FOR IT (SIX LETTERS FIT A RADIO'S DISPLAY)", r.name, False),
             ("tone", "TONE, Hz (EMPTY = NONE; CHANGE IT IF YOU KNOW BETTER)", f"{r.tone:g}" if r.tone else "", False)],
@@ -260,6 +398,12 @@ class RepeatersPage(QWidget):
             self._fill()
 
     def _clear(self) -> None:
+        if self.in_directory():
+            if self.directory.items and confirm(self.window(), "Remove every imported list from this computer? "
+                                                "(The files you imported are not touched.)", "EMPTY IT"):
+                self.directory.clear()
+                self._view_changed()
+            return
         if self.book.items and confirm(self.window(), "Forget every repeater found so far?", "FORGET ALL"):
             self.book.clear()
             self._fill()

@@ -94,7 +94,7 @@ def near(hz, tol=3000):
 sp = win.scan_page
 win.show_page("SCAN")
 pump(0.4)
-assert "connect an SDR receiver on the RIG page" in sp.state.text(), sp.state.text()
+assert "connect a radio on the RIG page" in sp.state.text(), sp.state.text()
 hackrf = Preset("HACKRF", "sdr-receiver", ptt="none")
 ctx.presets.put(hackrf)
 ctx.presetsChanged.emit()
@@ -232,8 +232,10 @@ sp.run_btn.click()
 until(lambda: not ctx.sdr.running and sp.run_btn.text() == "START", 4, "stopped")
 sp.run_btn.click()
 until(lambda: ctx.sdr.running, 4, "started again")
-win.show_page("RIG")
+win.show_page("LOG")
 until(lambda: not ctx.sdr.running and not sp.sweep.running, 4, "let go on leaving the page")
+win.show_page("RIG")                                 # the RIG page takes the receiver for its own waterfall
+until(lambda: ctx.sdr.running, 4, "the RIG page shows the band")
 
 # ---- a receiver does not transmit, whatever is pressed ---------------------------------------------------------------
 notes.clear()

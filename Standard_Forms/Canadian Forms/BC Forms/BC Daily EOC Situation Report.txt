@@ -1,0 +1,60 @@
+Form:BC EOC_SitRep_Winlink.html,BC EOC_SitRep_viewer.html
+To:
+Subject:<var community> EOC ESS Sitrep <var submission_datetime>
+Readonly:True
+Msg:
+Daily EOC Situation Report - ESS
+ESS Contact Information
+
+Community: <var community>
+Primary ESS Contact, Email & Phone: <var primary_ess_contact>
+Secondary ESS Contact, Email & Phone: <var secondary_ess_contact>
+Public ESS Contact #: <var public_ess_contact>
+Time and date of submission: <var submission_datetime>
+
+ESS Operations Information
+Report By (if different than above): <var report_by>
+Communities supported:	<var communities_supported>
+Use of ERA, Paper, both, Direct Purchase: <var support_era> <var support_paper> <var support_both> <var support_direct_purchase>
+If using paper or Direct Purchase
+
+Total number of evacuees supported: <var evacuees_supported>
+Total number of evacuees registered: <var evacuees_registered>
+
+Reception Centre
+Reception Centre listed in Emergency Info BC: <var rc_listed_emergency_info_bc>
+If RC not listed in Emergency Info BC - RC Location & Address: <var rc_location_address>
+RC Open?:	<var rc_open>
+RC Hours of Operation: <var rc_hours_operation>
+
+Group Lodging
+Group Lodging Site Location: <var group_lodging_location>
+Group Lodging Hours of Operation: <var group_lodging_hours>
+Evacuees staying at Group Lodging (current): <var group_lodging_evacuees_current>
+Responder & Volunteer Information
+
+Total ESS team capacity:	
+<var ess_team_capacity>
+# of Staff:	
+<var staff_count>
+# of ESS Responders attending RC:	
+<var ess_responders_rc>
+# of mutual aid ESS Responders:	
+<var mutual_aid_ess_responders>
+# of Convergent Volunteers:	
+<var convergent_volunteers>
+
+Other Responders onsite:
+(Disaster Psychosocial, Community Navigator, Service BC, etc.)	<var other_responders_onsite>
+
+Capacity Information
+# of Available Hotel Rooms: <var available_hotel_rooms>
+# of Available Campsites: <var available_campsites>
+Notes/Comments:
+[Please add any additional notes or comments here]	
+<var notes_comments>
+
+
+---------
+<var Templateversion>
+[No changes or editing of this message are allowed]

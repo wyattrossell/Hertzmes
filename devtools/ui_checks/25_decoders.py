@@ -156,8 +156,9 @@ sp.where.activated.emit(sp.where.currentIndex())
 pump(0.3)
 assert told("Aircraft positions need a HackRF", "error") and not sp.air.running and sp.run_btn.text() == "START"
 
-win.show_page("RIG")
+win.show_page("LOG")                                 # (the RIG page keeps the receiver, for its own waterfall)
 until(lambda: not ctx.sdr.running, 4, "receiver let go")
+win.show_page("RIG")
 
 # ---- a radio's own sound card (here the simulator, in USB): NAVTEX and a weather fax chart ----------------------
 from hertzmes import config, navtex, wefax

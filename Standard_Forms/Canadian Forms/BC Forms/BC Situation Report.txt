@@ -1,0 +1,178 @@
+Form:BC Situation_report.html,BC Situation_report_viewer.html
+To:
+Subject:BC Situation Report  <var jurisdiction_agency>, <var city_province>  <var report_date>
+
+Readonly:True
+Msg:
+Situation Report - Part 1: Summary
+Jurisdiction/Agency: <var jurisdiction_agency>
+City, Province: <var city_province>
+Date of Report:	 <var report_date>
+Time of Report:	 <var report_time>
+Report Number:	
+<var report_number> Final Report: <var final_report>
+
+Primary Contact Information
+Name: <var contact_name>
+Function/Title:	 <var contact_title>
+Phone:	 <var contact_phone>
+Satellite/Other Phone:	<var satellite_phone>
+Email:	<var contact_email>
+Frequency/Call Sign:	<var frequency_call_sign>
+
+Site-Support Facility
+EOC/ECC Activated:	<var eoc_activated>	Activation Level: <var activation_level>	
+Hours of Operation:	<var hours_operation>
+
+General Incident/Event Information
+Event Name:	<var event_name>
+Task No.:	<var task_number>
+Overall Status: <var overall_status>	
+Incident Prognosis: <var incident_prognosis>
+
+Overall Severity: <var overall_severity>
+
+Initial Situation Summary (What has happened and/or changed since the last Situation Report? Bold new information.)
+<var initial_situation_summary>
+
+Current Objectives/Priorities:	<var current_objectives_priorities>
+Future Objectives/Priorities:	<var future_objectives_priorities>
+Concerns/Problems:	<var concerns_problems>
+Prepared by:	Name: <var prepared_name>   Function/Title: <var prepared_title>	Date & Time: <var prepared_datetime>
+Approved by:	Planning Chief: <var approved_planning_chief>   EOC Director: <var approved_eoc_director>   Date & Time: <var approved_datetime>
+Distribution:	<var distribution_planningVal>         <var EOCDVal>     Other: <var distribution_other>
+JIBC 10/16
+Page 1 of 3
+Situation Report - Part 2: Details (Local Authority)
+Jurisdiction/
+Agency:	
+<var jurisdiction_agency_p2>
+City,
+Province: <var city_province_p2>
+Date of Report:	 <var report_date_p2>
+Time of Report:	 <var report_time_p2>
+Report Number:	<var report_number_p2>
+
+Site-Support Activities
+Declaration
+Issued:	<var declaration_issued>	Effective Date:	<var declaration_effective_date>
+Anticipated Cancellation Date:	 <var anticipated_cancellation_date>
+
+Protective Measures in EFFECT: 
+Shelter-in-Place: <var shelter_in_place>	
+Coverage Area(s):	<var shelter_coverage>
+# Persons Impacted:	<var shelter_persons_impacted>
+Evacuation ALERTs:	<var evacuation_alerts>	
+Coverage Area(s):	<var evacuation_alert_coverage>
+# Persons Alerted:	<var evacuation_alert_persons>
+Evacuation ORDERs:	<var evacuation_orders>
+
+Coverage
+Area(s):	<var evacuation_order_coverage>
+# Persons Evacuated:	<var evacuation_order_persons>
+Reception Centre(s)/Group Lodging Facilities ACTIVATED: <var reception_centres_activated>
+# Facility Name	Address	Capacity	Total Registered	Comments
+(Hours of Operations)
+	
+<var reception_1_name>
+<var reception_1_address>
+<var reception_1_capacity>
+<var reception_1_registered>
+<var reception_1_comments>
+
+2	
+<var reception_2_name>
+<var reception_2_address>
+<var reception_2_capacity>
+<var reception_2_registered>
+<var reception_2_comments>
+
+3	
+<var reception_3_name>
+<var reception_3_address>
+<var reception_3_capacity>
+<var reception_3_registered>
+<var reception_3_comments>
+
+Disaster Response Routes ACTIVATED: <var response_routes_activated>
+Details/Routes Activated: <var response_routes_details>
+
+Major Impacts
+People Impacts: <var people_impacts_noneVal>
+Under Alert	Evacuated	Homeless	Injured	Fatalities	Missing
+Confirmed	<var people_confirmed_alert>	<var people_confirmed_evacuated>	<var people_confirmed_homeless>	<var people_confirmed_injured>	<var people_confirmed_fatalities>	<var people_confirmed_missing>
+
+Unconfirmed (In addition to confirmed)	
+<var people_unconfirmed_alert>	<var people_unconfirmed_evacuated>	<var people_unconfirmed_homeless>	<var people_unconfirmed_injured>	<var people_unconfirmed_fatalities>	<var people_unconfirmed_missing>
+
+Details/Comments:	<var people_impacts_comments>
+
+Livestock/Animal Impacts: <var animal_impacts_noneVal>
+Animal Type	Under Alert	Evacuated	Homeless	Injured	Fatalities	Disposed
+<var animal_1_type> <var animal_1_alert>	<var animal_1_evacuated>	<var animal_1_homeless>	<var animal_1_injured>	<var animal_1_fatalities>	<var animal_1_disposed>
+
+<var animal_2_type>	<var animal_2_alert>	<var animal_2_evacuated>	<var animal_2_homeless>	<var animal_2_injured>	<var animal_2_fatalities>	<var animal_2_disposed>
+
+<var animal_3_type>	<var animal_3_alert>	<var animal_3_evacuated>	<var animal_3_homeless>	<var animal_3_injured>	<var animal_3_fatalities>	<var animal_3_disposed>
+Details/Comments:	<var animal_impacts_comments>
+
+Transportation Impacts: <var transport_impacts_noneVal>
+Area(s)/Location(s) of Impact	Nature of Impact (closure, shutdown, blockage, reduced service...)	Details/Comments (length of closure, anticipated opening...)
+Roads/Highways		<var transport_roads_area>	<var transport_roads_nature>	<var transport_roads_details>
+Bridges/Tunnels		<var transport_bridges_area>	<var transport_bridges_nature>	<var transport_bridges_details>
+Railways		<var transport_railways_area>	<var transport_railways_nature>	<var transport_railways_details>
+Waterways		<var transport_waterways_area>	<var transport_waterways_nature>	<var transport_waterways_details>
+Public Transit		<var transport_transit_area>	<var transport_transit_nature>	<var transport_transit_details>
+
+Utility Impacts:
+Water	Sewer	Electricity	Gas	Telephone	Cellular
+<var utility_water>	<var utility_sewer>	<var utility_electricity>	<var utility_gas>	<var utility_telephone>	<var utility_cellular>
+JIBC 10/16
+
+Page 2 of 3
+Situation Report - Part 2: Details (continued)
+Utility Impacts - continued:<var utility_impacts_noneVal>
+# Without Service	% of Community Without Service	Details/Comments
+Water	<var utility_water_without_count>	<var utility_water_without_percent>	<var utility_water_details>
+Sewer	<var utility_sewer_without_count>	<var utility_sewer_without_percent>	<var utility_sewer_details>
+Electricity	<var utility_electricity_without_count>	<var utility_electricity_without_percent>	<var utility_electricity_details>
+Gas		<var utility_gas_without_count>	<var utility_gas_without_percent>	<var utility_gas_details>
+Telephone/Cellular		<var utility_telecom_without_count>	<var utility_telecom_without_percent>	<var utility_telecom_details>
+Details/Comments:	<var utility_impacts_comments>
+
+Structure Impacts
+<var structure_impacts_noneVal>
+% Minor Damage	% Moderate Damage (Limited Use)	% Severe Damage (Unusable)	Details/Comments
+Residential	<var structure_residential_minor>	<var structure_residential_moderate>	<var structure_residential_severe>
+	<var structure_residential_details>
+Commercial	<var structure_commercial_minor>	<var structure_commercial_moderate>	<var structure_commercial_severe>	<var structure_commercial_details>
+Industrial	<var structure_industrial_minor>	<var structure_industrial_moderate>	<var structure_industrial_severe>	<var structure_industrial_details>
+Institutional	<var structure_institutional_minor>	<var structure_institutional_moderate>	<var structure_institutional_severe>	<var structure_institutional_details>
+
+Rapid Damage Assessment CONDUCTED: <var rapid_assessment>
+# of Buildings Inspected/Tagged	Red (Unsafe): <var assessment_red>
+Yellow (Restricted Use): <var assessment_yellow>
+Green (Inspected): <var assessment_green>
+Details/Comments: <var assessment_comments>
+
+Resource Information
+Surplus/Available Resources: <var surplus_resources_noneVal>
+Resource Type/Name	Location	Details/Comments
+<var resource_1_type>	<var resource_1_location>	<var resource_1_details>
+<var resource_2_type>	<var resource_2_location>	<var resource_2_details>
+<var resource_3_type>	<var resource_3_location>	<var resource_3_details>
+<var resource_4_type>	<var resource_4_location>	<var resource_4_details>
+
+Critical Resources DESIGNATED: <var critical_resources_designated>
+Name of Critical
+Resource(s)/Details:	<var critical_resources_details>
+Public Information and Media Issues: <var public_information_media_issues>
+Other Comments <var other_comments>
+
+Attachments:	<var attachments>
+Distribution:	<var distribution_p3>
+
+
+---------
+<var Templateversion>
+[No changes or editing of this message are allowed]

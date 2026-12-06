@@ -179,6 +179,17 @@ class FreqDisplay(QWidget):
         self.update()
         self.freqRequested.emit(new)
 
+    def step_by(self, hz: int) -> None:
+        """Tune by `hz` from what is shown (the waterfall's wheel): several notches in a row add up
+        even before the radio has answered the first."""
+        if self._active:
+            self._apply(hz)
+
+    def go(self, hz: int) -> None:
+        """Tune to a frequency (a tap on the waterfall)."""
+        if self._active and 0 <= hz <= 9_999_999_999:
+            self._apply(int(hz) - self._freq)
+
     def mousePressEvent(self, e):
         if not self._active:
             return

@@ -29,6 +29,8 @@ def main(argv=None) -> int:
     ctx.apply_wsjtx()                         # listen for WSJT-X's reports if that is switched on
     ctx.apply_gateway()                       # the mail gateway, if it is switched on (SETUP > GATEWAY)
     ctx.apply_direct()                        # answering direct-mail calls, if that is switched on (MSG page)
+    ctx.apply_sound_guard()                   # Windows' default speaker and microphone kept off the radio
+    ctx.apply_aprsis()                        # the APRS internet feed, only if it was switched on (MAP > MY APRS)
     if ctx.lotw_in_use():                    # an operator who uses LoTW gets its user list kept fresh (weekly)
         ctx.fetch_lotw_users(only_if_stale=True)
     rotor_cfg = ctx.settings.get("rotor")

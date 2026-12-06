@@ -27,8 +27,12 @@ def _hook(*a):
 sys.excepthook = _hook
 
 from hertzmes import audio, sat, sdr
-from hertzmes.rig import Mode
+from hertzmes import winsound
+from hertzmes.rig import Mode, cm108
 from hertzmes.rig import manager as mgr_mod
+
+cm108.backend = cm108._Nowhere()       # a Digirig Lite left plugged in must not change what the form offers
+winsound.backend = winsound._Nowhere()
 from hertzmes.rig.other import ManualRig
 from hertzmes.rig.presets import Preset
 from hertzmes.ui.context import Ctx
@@ -153,7 +157,7 @@ assert [mode.value for mode, b in rp.mode_btns.items() if b.isEnabled()] == ["FM
 for band, hz in (("10m", 29_600_000), ("6m", 52_525_000), ("70cm", 446_000_000), ("2m", 146_520_000)):
     QTest.mouseClick(rp.band_btns[band], Qt.LeftButton)
     until(lambda: ctx.rig.state.freq == hz and ctx.rig.state.mode == Mode.FM, 2, band + " noted")
-assert ctx.sdr_rx() and not ctx.sdr.running           # nothing listens yet, so the SDR is left alone
+assert ctx.sdr_rx()                                   # (the RIG page's waterfall has the SDR running: December 2026)
 win.grab().save(os.path.join(out, "rig_th9800.png"))
 
 # VOICE: the SDR is heard on the laptop's speaker, tuned where the radio is
@@ -176,7 +180,9 @@ print(tab.state.text(), flush=True)
 assert "Receiving 146.5200 MHz FM. Tuner R820T" in tab.state.text() and "squelch OPEN" in tab.state.text()
 win.show_page("RIG")
 rp.voice_btn.click()
-until(lambda: not ctx.voice.running and not ctx.sdr.running, 3, "SDR let go with the voice link")
+until(lambda: not ctx.voice.running, 3, "voice link off")
+win.show_page("LOG")                                 # (the RIG page itself keeps the SDR, for its waterfall)
+until(lambda: not ctx.sdr.running, 3, "SDR let go with the voice link")
 
 # ---- DIGI: the decoders and the waterfall take their audio from the SDR ---------------------------------------------
 rows = []
@@ -190,7 +196,7 @@ assert dp.status.text() == "Audio: SDR receiver"
 peak_hz = int(np.argmax(rows[-1])) * 12000 / 4096
 assert abs(peak_hz - 1000) < 15, peak_hz                         # the station's tone, at 1 kHz on the waterfall
 win.grab().save(os.path.join(out, "digi_sdr.png"))
-win.show_page("RIG")
+win.show_page("LOG")
 until(lambda: not ctx.audio.running and not ctx.sdr.running, 3, "SDR let go with the DIGI page")
 
 # ---- a satellite pass: the SDR follows the downlink exactly, the operator only sets the transmitter ----------------------
@@ -264,6 +270,10 @@ ctx.sdr._make = lambda: sdr.HackRf(FAKE)             # the receiver starts the s
 win.show_page("RIG")
 QTest.mouseClick(rp.band_btns["2m"], Qt.LeftButton)
 until(lambda: ctx.rig.state.freq == 146_520_000, 2, "on 2 m")
+# the RIG page's waterfall has the HackRF running already (December 2026): once it is on 2 m...
+until(lambda: ctx.sdr.connected and ctx.sdr.freq == 146_520_000, 10, "the RIG page shows the band through the HackRF")
+pump(0.5)
+n0 = len(open(hack_log).read().splitlines())
 rp.voice_btn.click()
 until(lambda: ctx.voice.running and ctx.sdr.connected and ctx.sdr.squelch_open, 10, "hearing through the HackRF")
 assert ctx.sdr.tuner == "HackRF One"
@@ -275,10 +285,11 @@ ctx.rig.set_freq(146_520_000)
 until(lambda: ctx.sdr.squelch_open, 3, "and back on it")
 starts = open(hack_log).read().splitlines()
 print("hackrf_transfer was started with:", starts, flush=True)
-assert len(starts) == 1 and starts[0].startswith("-r - -f 145860000 -s 2400000 -a 0 -l 32 ")
+assert len(starts) == n0 and starts[-1].startswith("-r - -f 145860000 -s 2400000 -a 0 -l 32 ")      # no restart
 QTest.mouseClick(rp.band_btns["70cm"], Qt.LeftButton)            # another band: the program is started again there
-until(lambda: len(open(hack_log).read().splitlines()) == 2, 5, "restarted for 70 cm")
+until(lambda: len(open(hack_log).read().splitlines()) == n0 + 1, 5, "restarted for 70 cm")
 rp.voice_btn.click()
+win.show_page("LOG")                                 # (the RIG page itself keeps it, for its waterfall)
 until(lambda: not ctx.sdr.running, 4, "HackRF let go")
 assert all(" -t" not in ln and "-x" not in ln and "-a 1" not in ln for ln in open(hack_log).read().splitlines())
 

@@ -22,7 +22,91 @@ THEMES: dict[str, dict[str, str]] = {
                 text="#10140f", dim="#566052", accent="#0b5c1e", sel="#cfe3c4",
                 ok="#0b7a24", tx="#c4140a", txbg="#f6c9c5",
                 enc="#6a1b9a", encfg="#ffffff"),
+    # a light theme without the glare: cream paper, brown ink
+    "paper": dict(bg="#ece5d5", panel="#f6f1e4", panel2="#e0d7c3", line="#a89c82",
+                  text="#2b2620", dim="#655c4d", accent="#8a4b0f", sel="#e3d2a8",
+                  ok="#2f6b2f", tx="#b3261e", txbg="#f0cfc8",
+                  enc="#6a1b9a", encfg="#ffffff"),
+    # a cool light theme: pale blue-grey
+    "arctic": dict(bg="#e6edf3", panel="#f5f8fb", panel2="#d5e0ea", line="#8fa3b5",
+                   text="#14212c", dim="#4d6176", accent="#0b5cab", sel="#c5dcf2",
+                   ok="#0f6f5c", tx="#c4140a", txbg="#f6c9c5",
+                   enc="#6a1b9a", encfg="#ffffff"),
+    # deep navy, sky-blue lettering
+    "navy": dict(bg="#07101d", panel="#0d1a2e", panel2="#14253f", line="#2a4265",
+                 text="#d3e2f4", dim="#7c93b0", accent="#4fc3ff", sel="#12335a",
+                 ok="#5fd38a", tx="#ff4d4d", txbg="#4a1014",
+                 enc="#c77dff", encfg="#000000"),
+    # neutral dark grey
+    "slate": dict(bg="#15171a", panel="#1d2024", panel2="#272b31", line="#3d434c",
+                  text="#e4e7eb", dim="#8d959f", accent="#6cb6ff", sel="#243447",
+                  ok="#57d38c", tx="#ff5c5c", txbg="#4a1414",
+                  enc="#c77dff", encfg="#000000"),
+    # hot pink and teal over a purple dusk: the look of a neon coast city at sunset
+    "sunset": dict(bg="#140a24", panel="#1d0f33", panel2="#2a1547", line="#5a2d82",
+                   text="#f6e3ff", dim="#a788c7", accent="#ff5fae", sel="#3a1a5e",
+                   ok="#2ee6d6", tx="#ff8a3c", txbg="#5a2410",
+                   enc="#ffd84f", encfg="#000000"),
+    # a green-screen terminal
+    "retro": dict(bg="#020a02", panel="#061206", panel2="#0b1d0b", line="#1f4d1f",
+                  text="#33e05c", dim="#22963f", accent="#b6ff3c", sel="#0f2e12",
+                  ok="#33e05c", tx="#ff5a36", txbg="#4a1408",
+                  enc="#c77dff", encfg="#000000"),
+    # a valve radio: dark bakelite, cream lettering, the orange glow of the dial
+    "vintage": dict(bg="#1c120b", panel="#261910", panel2="#342216", line="#5c3f28",
+                    text="#f1dfc0", dim="#a88d6a", accent="#ff9a2e", sel="#4a2c14",
+                    ok="#9bd35f", tx="#ff4a36", txbg="#55140c",
+                    enc="#c77dff", encfg="#000000"),
+    # white and yellow on black, for weak eyes
+    "contrast": dict(bg="#000000", panel="#000000", panel2="#1c1c1c", line="#9a9a9a",
+                     text="#ffffff", dim="#c8c8c8", accent="#ffff00", sel="#2e2e00",
+                     ok="#00ff66", tx="#ff5050", txbg="#660000",
+                     enc="#ff66ff", encfg="#000000"),
+    # colours that stay apart for the common kinds of colour blindness (the Okabe-Ito set):
+    # "good" is blue and "transmitting" is vermilion, never green against red
+    "cb_dark": dict(bg="#0e1116", panel="#161b22", panel2="#1f2630", line="#3b4656",
+                    text="#e6e9ee", dim="#8b96a5", accent="#f0e442", sel="#2b3340",
+                    ok="#56b4e9", tx="#e8702a", txbg="#4a2100",
+                    enc="#cc79a7", encfg="#000000"),
+    "cb_light": dict(bg="#f2f2ee", panel="#ffffff", panel2="#e2e2dc", line="#8a8a84",
+                     text="#111111", dim="#55554f", accent="#005a8e", sel="#cfe4f2",
+                     ok="#0072b2", tx="#b34700", txbg="#f7d9c4",
+                     enc="#8c3a6e", encfg="#ffffff"),
 }
+
+# what each is called in SETUP > STATION, in the order offered
+LABELS: dict[str, str] = {
+    "tactical": "TACTICAL", "night": "NIGHT (RED)", "day": "DAY (SUNLIGHT)", "paper": "PAPER (SOFT DAY)",
+    "arctic": "ARCTIC (COOL DAY)", "navy": "BLUE", "slate": "SLATE", "sunset": "NEON SUNSET",
+    "retro": "RETRO (GREEN SCREEN)", "vintage": "VINTAGE RADIO", "contrast": "HIGH CONTRAST",
+    "cb_dark": "COLOR-BLIND SAFE (DARK)", "cb_light": "COLOR-BLIND SAFE (DAY)",
+}
+
+# the waterfall's colours, weakest to strongest. A theme not listed uses the tactical ones
+# (a waterfall is dark whatever the theme: it is the signals that have to stand out).
+FALLS: dict[str, list] = {
+    "tactical": [(0.0, "#020403"), (0.3, "#0b3d22"), (0.6, "#3fae4a"), (0.82, "#ffb000"), (1.0, "#ffffff")],
+    "night": [(0.0, "#000000"), (0.5, "#6a0b07"), (0.85, "#ff3b30"), (1.0, "#ffc7c0")],
+    "navy": [(0.0, "#00040a"), (0.3, "#062a5c"), (0.6, "#1f8fd6"), (0.85, "#9be7ff"), (1.0, "#ffffff")],
+    "slate": [(0.0, "#000000"), (0.3, "#10305a"), (0.6, "#2f9e8f"), (0.85, "#f2d74e"), (1.0, "#ffffff")],
+    "sunset": [(0.0, "#070212"), (0.3, "#3b0f70"), (0.55, "#c2267a"), (0.8, "#ff8a3c"), (1.0, "#fff3b0")],
+    "retro": [(0.0, "#000000"), (0.5, "#0b5a1e"), (0.85, "#33e05c"), (1.0, "#eaffea")],
+    "vintage": [(0.0, "#050201"), (0.4, "#5a2a08"), (0.75, "#ff9a2e"), (1.0, "#fff1d0")],
+    "contrast": [(0.0, "#000000"), (0.6, "#808080"), (0.9, "#ffff00"), (1.0, "#ffffff")],
+    # dark blue to yellow, even steps of brightness: readable without telling red from green
+    "cb_dark": [(0.0, "#00204d"), (0.2, "#31446b"), (0.4, "#666970"), (0.6, "#958f78"), (0.8, "#cbba69"),
+                (1.0, "#ffea46")],
+}
+FALLS["cb_light"] = FALLS["cb_dark"]
+
+
+def fall(name: str) -> list:
+    return FALLS.get(name, FALLS["tactical"])
+
+
+def label_of(name: str) -> str:
+    return LABELS.get(name, name.upper())
+
 
 MONO = '"Consolas", "Cascadia Mono", "Courier New", monospace'
 SANS = '"Bahnschrift", "Segoe UI", "Arial", sans-serif'
@@ -30,6 +114,25 @@ SANS = '"Bahnschrift", "Segoe UI", "Arial", sans-serif'
 
 def colors(name: str) -> dict[str, str]:
     return THEMES.get(name, THEMES["tactical"])
+
+
+def luminance(colour: str) -> float:
+    """How bright "#rrggbb" is, 0 to 1, the way contrast is reckoned (WCAG)."""
+    def lin(v: int) -> float:
+        c = v / 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(colour[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast(a: str, b: str) -> float:
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def ink(on: str) -> str:
+    """Black or white, whichever is easier to read on that colour."""
+    return "#000000" if contrast("#000000", on) >= contrast("#ffffff", on) else "#ffffff"
 
 
 def stylesheet(c: dict[str, str]) -> str:
@@ -80,7 +183,7 @@ QLabel[kind="siglamp"] {{
 }}
 QWidget#osk {{ background: {c['bg']}; border: 2px solid {c['accent']}; }}
 QPushButton[kind="ptt"] {{ font-size: 20px; font-weight: 700; border: 2px solid {c['line']}; }}
-QPushButton[kind="ptt"][tx="true"] {{ background: {c['tx']}; border: 2px solid {c['tx']}; color: #000000; }}
+QPushButton[kind="ptt"][tx="true"] {{ background: {c['tx']}; border: 2px solid {c['tx']}; color: {ink(c['tx'])}; }}
 
 QLineEdit, QPlainTextEdit, QComboBox {{
     background: {c['panel']}; border: 1px solid {c['line']}; border-radius: 3px;

@@ -267,32 +267,54 @@ def test_a_caller_with_no_callsign_or_this_station_s_own_is_turned_away(pair):
     assert a.said("was turned away")
 
 
-def test_a_plain_winlink_style_station_is_not_mistaken_for_one_of_ours(pair):
+def test_another_winlink_program_is_worked_in_clear_but_never_in_place_of_a_station_whose_key_is_kept(pair):
     a, b = pair
     t = telnet.connect_cms("N0ABC", "", "127.0.0.1", a.d.port, 5, telnet_password="x")
     res = Session(t, "N0ABC", "W1AW", "EM77", timeout=5).run()             # it sends no key lines at all
     t.close()
     assert res.ok and a.d.book.get("N0ABC") is None                         # served as a stranger, no key kept
-    # and calling something that is not a Hertzmes direct-mail station is given up before any mail is offered
-    b.write("W1AW", "Hello", "x\n")
-    srv = socket.create_server(("127.0.0.1", 0))
+    assert a.said("N0ABC is not a Hertzmes station")
 
-    def plain():
+    # calling a station that runs another Winlink program: plain peer-to-peer, the mail goes in clear
+    b.write("W1AW", "Hello", "x\n")
+    got = []
+
+    def plain_station(srv):
         sock, _ = srv.accept()
         sock.sendall(b"\rCallsign :\r")
         st = SocketTransport(sock)
         st.read_some(2.0)
         sock.sendall(b"Password :\r")
-        Session(st, "W1AW", "N0ABC", "FN31", master=True, timeout=5).run()
+        Session(st, "W1AW", "N0ABC", "FN31", master=True, timeout=5, on_received=got.append).run()
         sock.close()
 
     import threading
-    threading.Thread(target=plain, daemon=True).start()
+    srv = socket.create_server(("127.0.0.1", 0))
+    threading.Thread(target=plain_station, args=(srv,), daemon=True).start()
     t = b.d.connect_net("W1AW", f"127.0.0.1:{srv.getsockname()[1]}")
     res = b.d.call(t, "W1AW", timeout=5)
     srv.close()
-    assert not res.ok and "did not answer as a Hertzmes direct-mail station" in res.errors[0]
-    assert b.folder("outbox") == [("N0ABC", "Hello")]
+    assert res.ok and res.plain and not res.proved, res.errors
+    assert [m.subject for m in got] == ["Hello"] and b.folder("outbox") == [] and b.folder("sent") == [("N0ABC", "Hello")]
+    assert b.said("W1AW is not a Hertzmes station") and b.d.book.get("W1AW") is None
+
+    # but once a key is kept for W1AW, something answering as W1AW without it gets nothing
+    b.ring(a)                                                               # the real W1AW: keys exchanged
+    assert b.d.book.get("W1AW") is not None
+    b.write("W1AW", "Private", "y\n")
+    got.clear()
+    srv = socket.create_server(("127.0.0.1", 0))
+    threading.Thread(target=plain_station, args=(srv,), daemon=True).start()
+    t = b.d.connect_net("W1AW", f"127.0.0.1:{srv.getsockname()[1]}")
+    res = b.d.call(t, "W1AW", timeout=5)
+    srv.close()
+    assert not res.ok and "answered without naming its key" in res.errors[0] and got == []
+    assert b.folder("outbox") == [("N0ABC", "Private")]
+    # and the same the other way: a caller under N0ABC's callsign with no key is turned away by W1AW
+    t = telnet.connect_cms("N0ABC", "", "127.0.0.1", a.d.port, 5, telnet_password="x")
+    res = Session(t, "N0ABC", "W1AW", "EM77", timeout=5).run()
+    t.close()
+    assert not res.ok and "proof of N0ABC's key failed" in " ".join(res.errors)
 
 
 # ---- encryption ------------------------------------------------------------------------------------

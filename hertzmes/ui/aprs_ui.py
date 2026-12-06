@@ -1,0 +1,251 @@
+"""The MAP page's APRS windows (MY APRS, MESSAGES) and the little pictures stations are drawn with."""
+
+from __future__ import annotations
+
+import time
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QVBoxLayout
+
+from .. import aprs_symbols
+from .widgets import FormDialog, TouchCombo, button, confirm, field, label, touch_scroll
+
+SSIDS = (("", "NONE (A STATION AT HOME)"), ("-9", "-9  A CAR OR TRUCK"), ("-7", "-7  A HANDHELD"),
+         ("-5", "-5  A PHONE OR TABLET"), ("-8", "-8  A BOAT OR CAMPER"), ("-1", "-1  A SECOND STATION"))
+PATHS = (("WIDE1-1,WIDE2-1", "WIDE1-1,WIDE2-1  (MOBILE, USUAL)"), ("WIDE2-1", "WIDE2-1  (A STATION AT HOME)"),
+         ("WIDE1-1", "WIDE1-1  (ONE HOP)"), ("", "NONE  (DIRECT ONLY)"), ("ARISS", "ARISS  (THE SPACE STATION)"))
+FEED_NOTE = ("The internet feed logs in to the APRS network's servers with your callsign and asks for the stations "
+             "round your place, rounded to about ten kilometres. It only receives: nothing you do here is sent to "
+             "it. Switch it on?")
+
+
+def draw_symbol(p: QPainter, mid: QPointF, shape: str, colour: QColor, ring: QPen) -> None:
+    """A station on the map, as the kind of thing its APRS symbol says it is."""
+    x, y = mid.x(), mid.y()
+    p.setPen(ring)
+    p.setBrush(colour)
+    if shape == "car":
+        p.drawRoundedRect(QRectF(x - 8, y - 4, 16, 8), 3, 3)
+        p.setBrush(QColor(ring.color()))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(x - 4.5, y + 4.5), 2.2, 2.2)
+        p.drawEllipse(QPointF(x + 4.5, y + 4.5), 2.2, 2.2)
+    elif shape == "house":
+        p.drawPolygon(QPolygonF([QPointF(x - 7, y - 1), QPointF(x, y - 8), QPointF(x + 7, y - 1), QPointF(x + 5, y - 1),
+                                 QPointF(x + 5, y + 6), QPointF(x - 5, y + 6), QPointF(x - 5, y - 1)]))
+    elif shape == "person":
+        p.drawEllipse(QPointF(x, y - 5), 3.2, 3.2)
+        p.drawPolygon(QPolygonF([QPointF(x - 4, y - 1), QPointF(x + 4, y - 1), QPointF(x + 2.5, y + 8),
+                                 QPointF(x - 2.5, y + 8)]))
+    elif shape == "digi":                        # a star: it passes others on
+        p.drawPolygon(QPolygonF([QPointF(x, y - 8), QPointF(x + 2.4, y - 2.4), QPointF(x + 8, y), QPointF(x + 2.4, y + 2.4),
+                                 QPointF(x, y + 8), QPointF(x - 2.4, y + 2.4), QPointF(x - 8, y),
+                                 QPointF(x - 2.4, y - 2.4)]))
+    elif shape == "weather":
+        p.drawEllipse(mid, 6.0, 6.0)
+        p.setPen(QPen(ring.color(), 1.6))
+        p.drawLine(QPointF(x, y - 6), QPointF(x, y + 6))
+        p.drawLine(QPointF(x - 6, y), QPointF(x + 6, y))
+    elif shape == "boat":
+        p.drawPolygon(QPolygonF([QPointF(x - 8, y), QPointF(x + 8, y), QPointF(x + 5, y + 6), QPointF(x - 5, y + 6)]))
+        p.drawPolygon(QPolygonF([QPointF(x, y - 9), QPointF(x + 6, y - 1), QPointF(x, y - 1)]))
+    elif shape == "air":
+        p.drawPolygon(QPolygonF([QPointF(x, y - 9), QPointF(x + 2, y - 2), QPointF(x + 9, y + 2), QPointF(x + 2, y + 2),
+                                 QPointF(x + 3, y + 8), QPointF(x - 3, y + 8), QPointF(x - 2, y + 2),
+                                 QPointF(x - 9, y + 2), QPointF(x - 2, y - 2)]))
+    elif shape == "balloon":
+        p.drawEllipse(QPointF(x, y - 3), 5.5, 6.5)
+        p.setPen(QPen(ring.color(), 1.4))
+        p.drawLine(QPointF(x, y + 3.5), QPointF(x, y + 9))
+    else:
+        p.drawEllipse(mid, 5.5, 5.5)
+
+
+class AprsDialog(QDialog):
+    """MY APRS: how this station appears on other people's maps, where its packets go, and the
+    internet feed. Two of its buttons close it and wait for a tap on the map."""
+
+    def __init__(self, parent, page):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.page, self.ctx = page, page.ctx
+        self.arm = ""                            # "spot" or "object": what the next tap on the map is for
+        s = self.ctx.settings
+        self.ssid = TouchCombo()
+        for value, text in SSIDS:
+            self.ssid.addItem(text, value)
+        self.ssid.select_data(s.get("aprs_ssid") or "")
+        self.symbol = TouchCombo()
+        for sym, name in aprs_symbols.CHOICES:
+            self.symbol.addItem(name.upper(), sym)
+        if not self.symbol.select_data(s.get("aprs_symbol") or "/-"):
+            self.symbol.addItem(aprs_symbols.describe(s.get("aprs_symbol")) or str(s.get("aprs_symbol")),
+                                s.get("aprs_symbol"))
+            self.symbol.select_data(s.get("aprs_symbol"))
+        self.path = TouchCombo()
+        for value, text in PATHS:
+            self.path.addItem(text, value)
+        if not self.path.select_data(s.get("aprs_path")):
+            self.path.addItem(str(s.get("aprs_path")), s.get("aprs_path"))
+            self.path.select_data(s.get("aprs_path"))
+        self.comment = QLineEdit(s.get("aprs_comment") or "")
+        self.comment.setMaxLength(43)
+        self.every = TouchCombo()
+        for minutes in (2, 5, 10, 30):
+            self.every.addItem(f"{minutes} MINUTES", minutes)
+        self.every.select_data(int(s.get("aprs_beacon_min") or 10))
+        self.freq = QLineEdit(f"{int(s.get('aprs_freq') or 144_390_000) / 1e6:.3f}")
+        self.tune_btn = button("TUNE THE RADIO TO IT", on_click=self._tune)
+        self.spot_btn = button("MY SPOT: TAP THE MAP", on_click=lambda: self._arm("spot"))
+        self.object_btn = button("PUT AN OBJECT ON THE MAP", on_click=lambda: self._arm("object"))
+        self.feed = button("INTERNET FEED", checkable=True)
+        self.feed.setChecked(bool(s.get("aprsis")))
+        self.feed.clicked.connect(self._feed)
+        self.km = TouchCombo()
+        for km in (50, 100, 150, 300, 500):
+            self.km.addItem(f"{km} km ROUND ME", km)
+        self.km.select_data(int(s.get("aprsis_km") or 150))
+        g = QGridLayout()
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(8)
+        g.addLayout(field(f"SENT AS {self.ctx.settings.get('callsign') or '(NO CALLSIGN)'} +", self.ssid), 0, 0)
+        g.addLayout(field("MY SYMBOL ON THE MAP", self.symbol), 0, 1)
+        g.addLayout(field("PATH (WHO REPEATS IT)", self.path), 0, 2)
+        g.addLayout(field("WORDS SENT WITH MY POSITION", self.comment), 1, 0, 1, 2)
+        g.addLayout(field("BEACON WITHOUT GPS: EVERY", self.every), 1, 2)
+        g.addLayout(field("APRS FREQUENCY, MHz", self.freq), 2, 0)
+        g.addLayout(field("THE RADIO", self.tune_btn), 2, 1)
+        g.addLayout(field("WHERE I AM, WITHOUT GPS", self.spot_btn), 2, 2)
+        g.addLayout(field("STATIONS BEYOND RADIO RANGE", self.feed), 3, 0)
+        g.addLayout(field("HOW FAR", self.km), 3, 1)
+        g.addLayout(field("FOR AN EVENT (CHECKPOINT, AID STATION)", self.object_btn), 3, 2)
+        for col in range(3):                     # three equal columns, whatever the longest entry of a box is
+            g.setColumnStretch(col, 1)
+            g.setColumnMinimumWidth(col, 150)
+        self.note = label("", "note")
+        self.note.setWordWrap(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(6)
+        lay.addWidget(label("MY APRS", "title"))
+        lay.addLayout(g)
+        lay.addWidget(self.note)
+        lay.addWidget(button("CLOSE", "primary", on_click=self.accept))
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(820, win.width() - 30) if win else 820)
+        self._say()
+
+    def _say(self) -> None:
+        place = self.page.my_place()
+        where = f"Your position is taken from {place[2]}." if place else \
+            "Where you are is not known: set your grid in SETUP > STATION, or tap MY SPOT."
+        self.note.setText(f"{where} Internet feed: {self.ctx.aprs_feed_state}. APRS is 144.390 MHz in North America "
+                          "and 144.800 MHz in Europe.")
+
+    def keep(self) -> bool:
+        """Store what the boxes say. False (with a banner) if the frequency is not one."""
+        s = self.ctx.settings
+        try:
+            hz = int(round(float(self.freq.text().replace(",", ".")) * 1e6))
+            if not 28_000_000 <= hz <= 1_300_000_000:
+                raise ValueError
+        except ValueError:
+            self.ctx.error("The APRS frequency in megahertz, such as 144.390.")
+            return False
+        s.set("aprs_freq", hz)
+        s.set("aprs_ssid", self.ssid.currentData() or "")
+        s.set("aprs_symbol", self.symbol.currentData() or "/-")
+        s.set("aprs_path", self.path.currentData() or "")
+        s.set("aprs_comment", self.comment.text().strip())
+        s.set("aprs_beacon_min", int(self.every.currentData() or 10))
+        if int(self.km.currentData() or 150) != int(s.get("aprsis_km") or 150):
+            s.set("aprsis_km", int(self.km.currentData()))
+            if s.get("aprsis"):
+                self.ctx.apply_aprsis()
+        return True
+
+    def accept(self) -> None:
+        if self.keep():
+            super().accept()
+
+    def _arm(self, what: str) -> None:
+        if self.keep():
+            self.arm = what
+            super().accept()
+
+    def _tune(self) -> None:
+        if self.keep():
+            self.page.tune_aprs()
+
+    def _feed(self) -> None:
+        on = self.feed.isChecked()
+        if on and not confirm(self, FEED_NOTE, "SWITCH ON", danger=False):
+            self.feed.setChecked(False)
+            return
+        self.ctx.settings.set("aprsis", bool(on))
+        self.ctx.apply_aprsis()
+        self._say()
+
+
+class AprsMessages(QDialog):
+    """Messages to and from this station by APRS."""
+
+    def __init__(self, parent, page, to: str = ""):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.page, self.ctx, self.to = page, page.ctx, to
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(8)
+        lay.addWidget(label("APRS MESSAGES", "title"))
+        self.list = QListWidget()
+        touch_scroll(self.list)
+        self.list.setMinimumHeight(180)
+        lay.addWidget(self.list, 1)
+        note = label("Sent through the radio on the RIG page, on the APRS frequency: anyone can read them. A "
+                     "message is marked when the other station says it has it.", "note")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(button("CLOSE", on_click=self.accept))
+        self.reply_btn = button("REPLY", on_click=self._reply)
+        self.new_btn = button(f"MESSAGE TO {to}" if to else "NEW MESSAGE", "primary", on_click=self._new)
+        row.addWidget(self.reply_btn)
+        row.addWidget(self.new_btn)
+        lay.addLayout(row)
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(700, win.width() - 60) if win else 700)
+        self.ctx.aprsInbox.connect(self._fill)
+        self._fill()
+
+    def _fill(self) -> None:
+        try:
+            self.list.clear()
+        except RuntimeError:                     # the window has gone
+            return
+        self.rows = list(reversed(self.ctx.aprs_mail))
+        for m in self.rows:
+            when = time.strftime("%H:%M", time.gmtime(m["when"]))
+            if m["dir"] == "in":
+                text = f"{when}  FROM {m['call']}: {m['text']}" + ("  (internet)" if m["via"] != "radio" else "")
+            else:
+                text = f"{when}  TO {m['call']}: {m['text']}  " + ("(THEY HAVE IT)" if m["acked"] else "(not acknowledged yet)")
+            self.list.addItem(text)
+        self.reply_btn.setEnabled(any(m["dir"] == "in" for m in self.rows))
+
+    def _ask(self, to: str) -> None:
+        fields = [("to", "TO (CALLSIGN)", to, False), ("text", "MESSAGE (67 LETTERS AT MOST)", "", False)]
+        v = FormDialog.ask(self.window(), "AN APRS MESSAGE", fields, "SEND")
+        if v is not None and self.page.send_message(v["to"], v["text"]):
+            self._fill()
+
+    def _new(self) -> None:
+        self._ask(self.to)
+
+    def _reply(self) -> None:
+        row = self.list.currentRow()
+        m = self.rows[row] if 0 <= row < len(self.rows) else next((m for m in self.rows if m["dir"] == "in"), None)
+        if m is not None:
+            self._ask(m["call"])

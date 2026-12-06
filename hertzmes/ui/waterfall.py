@@ -8,20 +8,14 @@ from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from ..audio import SPAN_BINS, SPAN_HZ
+from .theme import fall
 
 ROWS = 200
 SCALE_H = 16
 RANGE_DB = 50.0
 
-_GRADIENTS = {
-    "tactical": [(0.0, "#020403"), (0.3, "#0b3d22"), (0.6, "#3fae4a"), (0.82, "#ffb000"),
-                 (1.0, "#ffffff")],
-    "night": [(0.0, "#000000"), (0.5, "#6a0b07"), (0.85, "#ff3b30"), (1.0, "#ffc7c0")],
-}
-
-
 def _lut(theme: str) -> list[int]:
-    stops = _GRADIENTS.get(theme, _GRADIENTS["tactical"])
+    stops = fall(theme)
     table = []
     for i in range(256):
         t = i / 255

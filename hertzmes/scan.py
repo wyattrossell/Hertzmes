@@ -353,3 +353,128 @@ def sweep_program(transfer_path: str) -> str:
     folder, name = os.path.split(transfer_path or "")
     full = os.path.join(folder, name.replace("hackrf_transfer", "hackrf_sweep"))
     return full if transfer_path and os.path.isfile(full) else ""
+
+
+# ---- a transceiver stepped across a band ------------------------------------------------------------
+# A radio heard through a sound card delivers about 3 kHz at a time. To see more of a band with
+# it, it is tuned step by step, a moment on each, and what was heard on each step is put side by
+# side. Slow beside an SDR (a hundred kilohertz takes about twenty seconds) and the radio cannot
+# be listened to meanwhile, but it needs nothing the station does not already have.
+STEP_TRUST = (300.0, 2700.0)    # Hz of each step's sound that is used (inside any SSB filter)
+STEP_BIN = 50.0                 # Hz per point of the picture put together
+
+
+class Stepper:
+    """Steps an SSB radio (in upper sideband) from `lo` to `hi` Hz and builds one spectrum of
+    the whole stretch from the sound of each step. Feed it every spectrum row of the sound;
+    it says where to tune next. Each step is levelled to its own noise, because the radio's
+    automatic gain makes every step differently loud: what comes out is dB over the noise."""
+
+    def __init__(self, lo: float, hi: float, span_hz: float, bins: int, settle_s: float = 0.3, rows: int = 2):
+        self.lo, self.hi = float(lo), float(hi)
+        self._bin_in = span_hz / bins            # the sound's spectrum: Hz per point
+        self._use = slice(int(STEP_TRUST[0] / self._bin_in), int(STEP_TRUST[1] / self._bin_in))
+        width = STEP_TRUST[1] - STEP_TRUST[0]
+        n = max(1, int(np.ceil((self.hi - self.lo) / width)))
+        self.dials = [int(round(self.lo - STEP_TRUST[0] + k * width)) for k in range(n)]
+        self.db = np.full(int(np.ceil(n * width / STEP_BIN)), np.nan)
+        self.settle_s, self.rows = settle_s, rows
+        self.i, self.passes = 0, 0
+        self._ready_at: float | None = None      # when the radio will have settled on this step
+        self._got: list = []
+
+    @property
+    def dial(self) -> int:
+        return self.dials[self.i]
+
+    @property
+    def pass_s(self) -> float:
+        """About how long one pass takes (a sound row is about a twelfth of a second)."""
+        return len(self.dials) * (self.settle_s + self.rows * 0.085 + 0.1)
+
+    def feed(self, row: np.ndarray, now: float, tuned: int) -> int | None:
+        """One spectrum row of the radio's sound. `tuned` is where the radio says it is. Returns
+        the dial frequency to go to next when this step is done, otherwise None."""
+        if tuned != self.dial:
+            self._ready_at, self._got = None, []         # not there yet
+            return None
+        if self._ready_at is None:
+            self._ready_at = now + self.settle_s
+            return None
+        if now < self._ready_at:
+            return None
+        self._got.append(np.asarray(row, dtype=np.float64)[self._use])
+        if len(self._got) < self.rows:
+            return None
+        heard = np.mean(self._got, axis=0)
+        heard = heard - np.median(heard)                 # dB over this step's own noise
+        per = int(round(STEP_BIN / self._bin_in))
+        pts = np.maximum.reduceat(heard, np.arange(0, len(heard) - per + 1, per))
+        a = int(round(self.i * (STEP_TRUST[1] - STEP_TRUST[0]) / STEP_BIN))
+        pts = pts[:len(self.db) - a]
+        self.db[a:a + len(pts)] = pts
+        self._ready_at, self._got = None, []
+        self.i += 1
+        if self.i >= len(self.dials):
+            self.i, self.passes = 0, self.passes + 1
+        return self.dial
+
+    def spectrum(self) -> tuple[np.ndarray, float, float]:
+        """(dB over the noise, lowest Hz, Hz per point) of the stretch so far; steps not yet
+        visited are flat noise."""
+        return np.where(np.isnan(self.db), 0.0, self.db), self.lo, STEP_BIN
+
+
+class MeterStepper:
+    """Steps a radio channel by channel and keeps the reading of its signal meter (or of its
+    squelch: open or shut) on each: for FM radios, whose sound says nothing about the band."""
+
+    def __init__(self, lo: float, hi: float, step_hz: int, settle_s: float = 0.3):
+        self.lo, self.step = float(lo), int(step_hz)
+        self.dials = [int(lo + k * step_hz) for k in range(max(1, int((hi - lo) // step_hz) + 1))]
+        self.db = np.full(len(self.dials), np.nan)
+        self.settle_s = settle_s
+        self.i, self.passes = 0, 0
+        self._ready_at: float | None = None
+
+    @property
+    def dial(self) -> int:
+        return self.dials[self.i]
+
+    @property
+    def pass_s(self) -> float:
+        return len(self.dials) * (self.settle_s + 0.35)
+
+    def feed(self, level_db: float | None, now: float, tuned: int) -> int | None:
+        if tuned != self.dial or level_db is None:
+            self._ready_at = None
+            return None
+        if self._ready_at is None:
+            self._ready_at = now + self.settle_s
+            return None
+        if now < self._ready_at:
+            return None
+        self.db[self.i] = level_db
+        self._ready_at = None
+        self.i += 1
+        if self.i >= len(self.dials):
+            self.i, self.passes = 0, self.passes + 1
+        return self.dial
+
+    def spectrum(self) -> tuple[np.ndarray, float, float]:
+        seen = self.db[~np.isnan(self.db)]
+        floor = float(np.min(seen)) if len(seen) else 0.0
+        return np.where(np.isnan(self.db), floor, self.db) - floor, self.lo - self.step / 2, float(self.step)
+
+
+def step_range(freq: float, what: str, bands) -> tuple[float, float]:
+    """The stretch to step across: `what` is a width in Hz around the frequency, or "band" for
+    the whole amateur band it is in (`bands` is (name, low Hz, high Hz) of each); outside every
+    band that means 500 kHz around it."""
+    if what == "band":
+        for _name, lo, hi in bands:
+            if lo <= freq <= hi:
+                return float(lo), float(hi)
+        what = 500_000
+    half = float(what) / 2
+    return max(100_000.0, freq - half), freq + half

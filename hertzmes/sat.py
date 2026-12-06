@@ -187,6 +187,24 @@ def retune(sent: tuple, rx: int, tx: int, slack: int, may_move_tx: bool = True) 
     return new_rx, new_tx, (last_rx if new_rx is None else new_rx, last_tx if new_tx is None else new_tx)
 
 
+def compare(want: int, have: int | None, slack: int) -> str:
+    """Is the radio where the satellite needs it? "" when nothing is wanted (no uplink, say),
+    "unknown" when the radio does not say where it is, "match" when it is within `slack` Hz,
+    otherwise "off"."""
+    if not want:
+        return ""
+    if not have:
+        return "unknown"
+    return "match" if abs(int(have) - int(want)) <= slack else "off"
+
+
+def off_text(want: int, have: int) -> str:
+    """How far the radio is from where it should be, for a caption: "2.5 kHz HIGH"."""
+    d = int(have) - int(want)
+    size = f"{abs(d) / 1e6:.3f} MHz" if abs(d) >= 1e6 else f"{abs(d) / 1e3:.1f} kHz" if abs(d) >= 1000 else f"{abs(d)} Hz"
+    return f"{size} {'HIGH' if d > 0 else 'LOW'}"
+
+
 HAND_TX_BELOW = 160_000_000       # Hz: FM uplinks under this are left alone on a hand-tuned radio
 
 

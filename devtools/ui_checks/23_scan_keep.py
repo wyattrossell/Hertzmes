@@ -210,7 +210,7 @@ show("heard")
 answer(sp.save_btn.click)
 assert texts() == [] and not ctx.activity.items
 
-win.show_page("RIG")
+win.show_page("LOG")                                     # (the RIG page keeps the receiver, for its own waterfall)
 until(lambda: not ctx.sdr.running, 4, "receiver let go")
 ctx.shutdown()
 print("ERRORS", len(errors))

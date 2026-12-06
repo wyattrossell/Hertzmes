@@ -317,4 +317,3 @@ win.grab().save(os.path.join(out, "nicknames_msg.png"))
 
 assert not errors
 print("OK", flush=True)
-os._exit(0)

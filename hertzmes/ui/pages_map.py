@@ -1,20 +1,32 @@
 """MAP page: everything heard that says where it is, on a street map in colour that needs no
 internet (towns, counties, highways, rivers and lakes come with the program). APRS stations
-and objects (heard by an FM radio on the PKT mode or by the SDR), ships (AIS) and aircraft
-(ADS-B), each with the last few places it was seen, and this station."""
+and objects (heard by the FM radio connected, by the SDR, or from the APRS internet feed if
+that is switched on), ships (AIS) and aircraft (ADS-B), each with the last few places it was
+seen, and this station.
+
+This station takes part in APRS from here too, through the mobile or handheld on the RIG page:
+SEND POSITION, a BEACON that paces itself (by speed and turns with a GPS receiver, by the
+clock without), messages to and from the stations on the map, and objects put on the map for
+an event. Every transmission goes through the DIGI page's transmit routine, so the radio's
+PTT, the TX watchdog and the band guard all apply."""
 
 from __future__ import annotations
 
 import math
+import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QHBoxLayout, QListWidget, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import adsb, timesync, tracks
+from .. import adsb, aprs_symbols, ax25, secure, smartbeacon, timesync, tracks
+from ..rig import Mode
+from .aprs_ui import AprsDialog, AprsMessages, draw_symbol
 from .pages_scan import geo_bearing
 from .streetmap import StreetMap
-from .widgets import button, grid_of, label, touch_scroll
+from .widgets import FormDialog, button, grid_of, label, touch_scroll
+
+OBJECT_AGAIN_S = 600.0       # an object is sent again this often while BEACON is on, so it stays on others' maps
 
 # their colours in a map palette
 KIND_KEYS = {tracks.APRS: "aprs", tracks.SHIP: "ship", tracks.PLANE: "plane", tracks.BALLOON: "balloon"}
@@ -22,6 +34,15 @@ KIND_KEYS = {tracks.APRS: "aprs", tracks.SHIP: "ship", tracks.PLANE: "plane", tr
 
 class TrackMap(StreetMap):
     """The street map, with what has been heard drawn over it."""
+
+    on_tap = None                # fn(lat, lon) -> True if the tap was for it (a place being set), else the tap picks
+
+    def mouseReleaseEvent(self, e):
+        tapped = self._press is not None and not self._dragged
+        if tapped and self.on_tap is not None and self.on_tap(*self.latlon(e.position().x(), e.position().y())):
+            self._press = None
+            return
+        super().mouseReleaseEvent(e)
 
     def _overlay(self, p: QPainter) -> None:
         super()._overlay(p)                      # the scale, and this station
@@ -67,6 +88,8 @@ class TrackMap(StreetMap):
                 p.drawPolygon(QPolygonF([tip, left, mid, right]))
             elif t.kind == tracks.SHIP:
                 p.drawRect(QRectF(mid.x() - 5, mid.y() - 5, 10, 10))
+            elif t.kind == tracks.APRS:          # what its symbol says it is: a car, a house, a digipeater...
+                draw_symbol(p, mid, aprs_symbols.shape(t.symbol), colour, ring)
             else:
                 p.drawEllipse(mid, 5.5, 5.5)
             if labels or t.key == self.chosen:
@@ -133,11 +156,38 @@ class MapPage(QWidget):
         both.setSpacing(4)
         both.addWidget(self.point_btn)
         both.addWidget(self.air_btn)
+        # this station's own APRS, through the radio connected on the RIG page
+        self.send_btn = button("SEND POSITION", "primary", on_click=lambda: self.send_position())
+        self.beacon_btn = button("BEACON", checkable=True)      # off at every start: a transmission is switched on
+        self.beacon_btn.toggled.connect(self._beacon_toggled)
+        self.msg_btn = button("MESSAGES", on_click=self._messages)
+        self.aprs_btn = button("MY APRS", on_click=self._my_aprs)
+        mine = QHBoxLayout()
+        mine.setSpacing(4)
+        mine.addWidget(self.send_btn, 3)
+        mine.addWidget(self.beacon_btn, 2)
+        more = QHBoxLayout()
+        more.setSpacing(4)
+        more.addWidget(self.msg_btn)
+        more.addWidget(self.aprs_btn)
         right.addWidget(self.info)
+        right.addLayout(mine)
+        right.addLayout(more)
         right.addLayout(both)
         rw = QWidget()
         rw.setLayout(right)
-        rw.setFixedWidth(250)
+        rw.setFixedWidth(270)
+        self.sb = smartbeacon.SmartBeacon()
+        self._last_course: float | None = None
+        self._arm = ""                           # "spot" or "object": what the next tap on the map is for
+        self._objects: dict = {}                 # the objects this station put on the map: name -> [lat, lon, symbol, comment, sent]
+        self._sound_on = False
+        self._unread = 0
+        self.map.on_tap = self._tapped
+        self.beat = QTimer(self)                 # once a second: is a beacon due?
+        self.beat.timeout.connect(self._beat)
+        ctx.aprsInbox.connect(self._inbox)
+        ctx.rig.connectionChanged.connect(lambda *_: QTimer.singleShot(0, self._sync_sound))
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -159,6 +209,10 @@ class MapPage(QWidget):
         self.map.home = self._home_place()
         self.map.home_label = (self.ctx.settings.get("callsign") or "").upper()
         self.timer.start(5000)
+        self.beat.start(1000)
+        self._unread = 0
+        self._show_msg_btn()
+        QTimer.singleShot(0, self._sync_sound)   # after the page being left has let go of the sound
         if self.air_btn.isChecked():
             self._air_toggled(True)
         self.refresh()
@@ -168,6 +222,11 @@ class MapPage(QWidget):
 
     def hideEvent(self, e):
         self.timer.stop()
+        self.beat.stop()
+        if self.beacon_btn.isChecked():          # the beacon belongs to this page: it stops with it, and says so
+            self.beacon_btn.setChecked(False)
+            self.ctx.info("The APRS beacon is off: it runs only while the MAP page is showing.")
+        QTimer.singleShot(0, self._sync_sound)
         if self.air_btn.isChecked():
             self.ctx.air.stop()                  # the HackRF is free for the other pages again
         super().hideEvent(e)
@@ -175,7 +234,7 @@ class MapPage(QWidget):
     def _setting(self, key: str) -> None:
         if key == "theme":
             self.map.set_colors(self.ctx.colors, self.ctx.settings.get("theme"))
-        elif key == "grid":
+        elif key in ("grid", "aprs_spot"):
             self.map.home = self._home_place()
             self.map.update()
 
@@ -184,8 +243,275 @@ class MapPage(QWidget):
         self.map.set_style("dark" if on else "day")
 
     def _home_place(self):
+        place = self.my_place()
+        return (place[0], place[1]) if place else None
+
+    # ---- this station's own APRS ---------------------------------------------------------------------
+    def my_place(self):
+        """(lat, lon, where that came from) of this station: the GPS receiver, else a spot tapped
+        on the map, else the middle of the grid square. None if none of them is known."""
+        fix = getattr(self.ctx.time, "gps_fix", None)
+        if fix is not None:
+            return fix[0], fix[1], "the GPS receiver"
+        spot = self.ctx.settings.get("aprs_spot")
+        if isinstance(spot, (list, tuple)) and len(spot) == 2:
+            return float(spot[0]), float(spot[1]), "the spot you tapped on the map"
         obs = self.ctx.observer()
-        return (obs.lat, obs.lon) if obs else None
+        if obs is not None:
+            return obs.lat, obs.lon, "the middle of your grid square (kilometres wide: tap MY SPOT for better)"
+        return None
+
+    def _sync_sound(self) -> None:
+        """While this page shows, the connected radio's sound runs: that is what hears other
+        stations' packets, and what a packet of ours is played into."""
+        ctx, rig = self.ctx, self.ctx.rig
+        p = rig.preset if rig.connected else None
+        want = self.isVisible() and p is not None and not rig.receive_only and \
+            (p.model.protocol == "sim" or bool(p.rx_in))     # never "whatever Windows' microphone is"
+        if want and (not self._sound_on or not ctx.audio.running):
+            ctx.hold_audio("map")
+            ctx.audio.scene = None
+            ctx.audio.start(p.rx_in, p.audio_out, sim=p.model.protocol == "sim")
+        elif not want and self._sound_on:
+            ctx.release_audio("map")
+        self._sound_on = bool(want)
+
+    def can_send(self) -> str:
+        """"" when a packet can go out now, otherwise why not, in words for the operator."""
+        ctx, rig = self.ctx, self.ctx.rig
+        if not rig.connected:
+            return "Connect the mobile or handheld on the RIG page first: APRS goes out through it."
+        if rig.receive_only:
+            return "This is a receiver: it shows other stations, but nothing can be sent with it."
+        if not ctx.aprs_call():
+            return "Set your callsign in SETUP > STATION first."
+        st = rig.state
+        mode = st.mode.value if st.mode else ""
+        want = int(ctx.settings.get("aprs_freq") or 144_390_000)
+        if rig.cat and mode not in ("FM", "DATA-FM"):
+            return f"APRS is sent in FM, and the radio is in {mode or 'another mode'}: MY APRS > TUNE THE RADIO."
+        if rig.cat and abs(int(st.freq) - want) > 1500:
+            return (f"The radio is on {st.freq / 1e6:.4f} MHz, not on the APRS frequency {want / 1e6:.3f}: "
+                    "MY APRS > TUNE THE RADIO puts it there.")
+        if not ctx.audio.running:
+            return "The radio's sound is not running: check its two sound devices in SETUP > RADIOS."
+        return ""
+
+    def tune_aprs(self) -> None:
+        rig = self.ctx.rig
+        hz = int(self.ctx.settings.get("aprs_freq") or 144_390_000)
+        if not rig.connected:
+            self.ctx.error("Connect the radio on the RIG page first.")
+        elif not rig.cat:
+            rig.set_freq(hz)
+            rig.set_mode(Mode.FM)
+            self.ctx.info(f"Set the radio to {hz / 1e6:.3f} MHz FM yourself: the computer cannot tune this one.")
+        else:
+            rig.set_freq(hz)
+            rig.set_mode(Mode.FM)
+            self.ctx.info(f"The radio is going to {hz / 1e6:.3f} MHz FM, the APRS frequency.")
+
+    def _transmit(self, info: bytes, quiet: bool = False) -> bool:
+        why = self.can_send()
+        if why:
+            if not quiet:
+                self.ctx.error(why)
+            return False
+        path = [x for x in (self.ctx.settings.get("aprs_path") or "").split(",") if x]
+        digi = self.window().digi_page
+        try:
+            frame = ax25.aprs_frame(self.ctx.aprs_call(), info, path)
+            sound = ax25.modulate(frame, amplitude=digi.amplitude())
+        except ValueError as e:
+            self.ctx.error(f"That cannot be sent as a packet: {e}")
+            return False
+        return bool(digi.transmit(sound))
+
+    def send_position(self, quiet: bool = False) -> bool:
+        """Send where this station is, once."""
+        place = self.my_place()
+        if place is None:
+            if not quiet:
+                self.ctx.error("Where you are is not known: set your grid in SETUP > STATION, or MY APRS > MY SPOT.")
+            return False
+        lat, lon, source = place
+        s = self.ctx.settings
+        try:
+            info = ax25.position_info(lat, lon, s.get("aprs_symbol") or "/-", (s.get("aprs_comment") or "")[:43])
+        except ValueError as e:
+            self.ctx.error(f"The position cannot be sent: {e}")
+            return False
+        if not self._transmit(info, quiet):
+            return False
+        self.map.home = (lat, lon)
+        self.map.update()
+        if not quiet:
+            self.ctx.info(f"Position sent as {self.ctx.aprs_call()}: {abs(lat):.4f}{'N' if lat >= 0 else 'S'} "
+                          f"{abs(lon):.4f}{'E' if lon >= 0 else 'W'}, from {source}.")
+        return True
+
+    def _beacon_toggled(self, on: bool) -> None:
+        if not on:
+            return
+        why = self.can_send() or ("" if self.my_place() else "Where you are is not known: MY APRS > MY SPOT.")
+        if why:
+            self.ctx.error(why)
+            self.beacon_btn.setChecked(False)
+            return
+        s = self.ctx.settings
+        self.sb = smartbeacon.SmartBeacon(plain_s=60.0 * int(s.get("aprs_beacon_min") or 10))
+        gps = getattr(self.ctx.time, "gps_fix", None) is not None
+        self.ctx.info("BEACON is on: your position goes out now, then " +
+                      ("as you move (often when fast or turning, every half hour when parked)." if gps else
+                       f"every {int(s.get('aprs_beacon_min') or 10)} minutes (no GPS to pace it).")
+                      + " It stops when you leave this page.")
+        self._beat()
+
+    def _beat(self) -> None:
+        """Once a second while the page shows: send the position if the beacon says it is time,
+        and the objects again when they are due."""
+        if not self.beacon_btn.isChecked() or not self.isVisible():
+            return
+        rig, digi = self.ctx.rig, self.window().digi_page
+        if self.ctx.audio.tx_active or digi.tx_pending or (rig.connected and rig.state.ptt):
+            return                               # something is going out: next second
+        now = time.monotonic()
+        t = self.ctx.time
+        speed = course = None
+        if getattr(t, "gps_fix", None) is not None and getattr(t, "gps_speed", None) is not None:
+            speed = t.gps_speed
+            course = t.gps_course if t.gps_course is not None else (self._last_course or 0.0)
+        if self.sb.due(now, speed, course):
+            if self.send_position(quiet=True):
+                self.sb.sent(now, course)
+                self._last_course = course
+            else:
+                self.beacon_btn.setChecked(False)
+                self.ctx.error("BEACON switched off: " + (self.can_send() or "the position could not be sent."))
+            return
+        for name, obj in self._objects.items():
+            if now - obj[4] >= OBJECT_AGAIN_S:
+                obj[4] = now
+                self._send_object(name, obj, alive=True, quiet=True)
+                return
+
+    # ---- a tap on the map that sets a place ------------------------------------------------------------
+    def _tapped(self, lat: float, lon: float) -> bool:
+        what, self._arm = self._arm, ""
+        if what == "spot":
+            self.ctx.settings.set("aprs_spot", [round(lat, 5), round(lon, 5)])
+            self.map.home = self._home_place()
+            self.map.update()
+            self.ctx.info("That is where your position is sent from now (until a GPS receiver says otherwise).")
+            return True
+        if what == "object":
+            v = FormDialog.ask(self.window(), "AN OBJECT FOR EVERYONE'S MAP", [
+                ("name", "ITS NAME (9 LETTERS AT MOST: CHECKPT 1, AID STN, START)", "", False),
+                ("text", "WORDS WITH IT (OPTIONAL)", "", False)], "SEND IT",
+                "It is transmitted so that every APRS radio and map at the event shows it there.")
+            if v is None or not v["name"].strip():
+                return True
+            name = v["name"].strip()[:9]
+            obj = [lat, lon, "//", v["text"].strip()[:43], time.monotonic()]
+            if self._send_object(name, obj, alive=True):
+                self._objects[name] = obj
+            return True
+        return False
+
+    def _send_object(self, name: str, obj: list, alive: bool, quiet: bool = False) -> bool:
+        try:
+            info = ax25.object_info(name, obj[0], obj[1], obj[2], obj[3], alive=alive, when=timesync.now())
+        except ValueError as e:
+            self.ctx.error(f"That object cannot be sent: {e}")
+            return False
+        if not self._transmit(info, quiet):
+            return False
+        frame = ax25.aprs_frame(self.ctx.aprs_call(), info, [])
+        self.ctx.tracks.aprs(ax25.parse_aprs(frame), timesync.now())     # on this map at once (or off it)
+        if not quiet:
+            self.ctx.info(f"Object {name} sent." if alive else f"Object {name} taken off the map.")
+        self.refresh()
+        return True
+
+    def _my_object(self) -> str:
+        """The name of the object chosen on the map, if it is one this station put there."""
+        key = self.map.chosen or ""
+        name = key.split(":", 1)[1] if key.startswith(tracks.APRS + ":") else ""
+        return name if name in self._objects else ""
+
+    # ---- messages ------------------------------------------------------------------------------------------
+    def send_message(self, to: str, text: str) -> bool:
+        to, text = to.upper().strip(), text.strip()
+        if not to or not text:
+            self.ctx.error("A message needs a callsign to go to, and some text.")
+            return False
+        try:
+            payload = self.ctx.protect_text(text)
+        except secure.SecureError as e:
+            self.ctx.error(str(e))
+            return False
+        if len(payload.encode("utf-8")) > ax25.MESSAGE_MAX:
+            self.ctx.error(f"Too long for one APRS message ({len(payload)} characters; {ax25.MESSAGE_MAX} is the "
+                           "most). Shorten it.")
+            return False
+        n = int(self.ctx.settings.get("aprs_msgid") or 0) % 999 + 1
+        self.ctx.settings.set("aprs_msgid", n)
+        try:
+            info = ax25.message_info(to, payload, str(n))
+        except ValueError as e:
+            self.ctx.error(f"That cannot be sent as a message: {e}")
+            return False
+        if not self._transmit(info):
+            return False
+        self.ctx.aprs_sent(to, text, str(n))
+        self.ctx.info(f"Message {n} sent to {to}. It is marked in MESSAGES when they say they have it.")
+        return True
+
+    def _chosen_call(self) -> str:
+        key = self.map.chosen or ""
+        name = key.split(":", 1)[1] if key.startswith(tracks.APRS + ":") else ""
+        return "" if name in self._objects or " " in name else name
+
+    def _messages(self) -> None:
+        name = self._my_object()
+        if name:                                 # the button reads REMOVE OBJECT then
+            obj = self._objects.pop(name)
+            if not self._send_object(name, obj, alive=False):
+                self._objects[name] = obj
+            self._show_msg_btn()
+            return
+        self._unread = 0
+        self._show_msg_btn()
+        AprsMessages(self.window(), self, self._chosen_call()).exec()
+
+    def _show_msg_btn(self) -> None:
+        if self._my_object():
+            self.msg_btn.setText("REMOVE OBJECT")
+        else:
+            self.msg_btn.setText(f"MESSAGES ({self._unread})" if self._unread else "MESSAGES")
+
+    def _inbox(self) -> None:
+        """A message arrived (or one of ours was acknowledged)."""
+        mail = self.ctx.aprs_mail
+        if mail and mail[-1]["dir"] == "in" and not mail[-1].get("counted"):
+            mail[-1]["counted"] = True
+            self._unread += 1
+            m = mail[-1]
+            # say we have it, if the operator switched that on (it is a transmission)
+            if m["msgid"] and m["via"] == "radio" and self.ctx.settings.get("aprs_ack") and self.isVisible() \
+                    and not self.can_send():
+                QTimer.singleShot(1500, lambda: self._transmit(ax25.ack_info(m["call"], m["msgid"]), quiet=True))
+        self._show_msg_btn()
+
+    def _my_aprs(self) -> None:
+        dlg = AprsDialog(self.window(), self)
+        if dlg.exec() == QDialog.Accepted and dlg.arm:
+            self._arm = dlg.arm
+            self.ctx.info("Now tap the map where you are. Zoom in first to be exact." if dlg.arm == "spot" else
+                          "Now tap the map where the object goes.")
+        self.map.home = self._home_place()
+        self.map.update()
+        self.refresh()
 
     def _changed(self) -> None:
         if self.isVisible() and not self._pending:        # many reports can arrive at once: draw once
@@ -236,13 +562,15 @@ class MapPage(QWidget):
         n = {k: sum(1 for t in items if t.kind == k) for k in self.kind_btns}
         air = " Listening on 1090 MHz." if self.ctx.air.running else ""
         sondes = f"  {n[tracks.BALLOON]} sondes." if n[tracks.BALLOON] else ""
-        self.counts.setText(f"{n[tracks.APRS]} APRS  {n[tracks.SHIP]} ships  {n[tracks.PLANE]} planes.{sondes}{air}")
+        net = f" Internet feed: {self.ctx.aprs_feed_state}." if self.ctx.settings.get("aprsis") else ""
+        self.counts.setText(f"{n[tracks.APRS]} APRS  {n[tracks.SHIP]} ships  {n[tracks.PLANE]} planes.{sondes}{air}{net}")
+        self._show_msg_btn()
         if keep:
             self._describe(keep)
         elif not items:
-            self.info.setText("Nothing with a position heard yet. APRS comes from DIGI > PKT or the SDR on "
-                              "144.390 MHz; ships from the SDR on 161.975 or 162.025 MHz; aircraft from "
-                              "LISTEN 1090 with a HackRF; weather balloons from the SDR on 400 to 406 MHz.")
+            self.info.setText("Nothing with a position heard yet. APRS comes from the FM radio or the SDR on the "
+                              "APRS frequency (MY APRS tunes it); ships from the SDR on 161.975 or 162.025 MHz; "
+                              "aircraft from LISTEN 1090 with a HackRF; balloons from the SDR on 400 to 406 MHz.")
 
     # ---- choosing --------------------------------------------------------------------------------
     # ---- the rotator ----------------------------------------------------------------------------------
@@ -277,6 +605,7 @@ class MapPage(QWidget):
 
     def _picked(self, key: str) -> None:
         self.map.chosen = key
+        self._show_msg_btn()
         self._pointed = (None, None)
         self._point()
         self.map.update()
@@ -290,6 +619,7 @@ class MapPage(QWidget):
         if 0 <= row < len(self._rows):
             key = self._rows[row]
             self.map.chosen = key
+            self._show_msg_btn()
             t = next((t for t in self.map.tracks if t.key == key), None)
             if t is not None:
                 self.map.view(t.lat, t.lon)
@@ -310,7 +640,8 @@ class MapPage(QWidget):
             where += f", {km:.0f} km away, bearing {geo_bearing(home[0], home[1], t.lat, t.lon):03.0f}°"
         ago = timesync.now() - t.seen
         when = "just now" if ago < 60 else f"{ago / 60:.0f} minutes ago"
-        self.info.setText(f"{t.detail or t.label}\n{where}. Heard {when}.")
+        what = aprs_symbols.describe(t.symbol) if t.kind == tracks.APRS and t.symbol else ""
+        self.info.setText(f"{t.detail or t.label}\n{where}. Heard {when}." + (f" Symbol: {what}." if what else ""))
 
     # ---- moving the map --------------------------------------------------------------------------
     def _home(self) -> None:

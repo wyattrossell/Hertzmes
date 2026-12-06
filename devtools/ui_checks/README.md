@@ -65,6 +65,49 @@ data folder, never your real Hertzmes settings.
   its key, a message sealed with ENCRYPT once secured messaging is on, and a sealed message
   shown as it came when that is off; a few seconds.
 
+- `48_radio_to_radio.py` drives mail radio to radio by the built-in packet link: N0ABC (the real UI, the
+  simulated radio) and W1AW (the program's own code in a folder of its own), every frame through the modem
+  sound both ways. N0ABC calls and a filled-in form goes out with its data file; then N0ABC answers in the
+  background on another page and W1AW calls in. At the real speed of 1200 baud: about a minute. Run it by
+  itself.
+
+- `47_forms.py` drives the FORMS and CREATE FORM tabs of the MSG page: a form made line by line, tried, saved,
+  filled in and put in the outbox with its data file; a web-page form "filled in" by a stand-in for the
+  browser; a received form shown and answered with its reply form; edit, hide, show again, delete, add from
+  a file; every theme at 853 x 533. It uses a made-up tree of standard forms in the scratch data folder. About
+  15 seconds.
+
+- `46_map_aprs.py` drives this station's own APRS on the MAP page: SEND POSITION (refused until the radio
+  is on the APRS frequency in FM), MY APRS, a spot tapped on the map, the BEACON, messages, an object put on
+  the map and removed, and the internet feed against `tests/aprsis_server.py`. Every packet is decoded
+  again from the sound that went to the simulated radio. About 40 seconds.
+
+- `45_repeater_directory.py` drives the REPEATERS page's offline directory: the REPEATERBOOK button (no
+  browser is opened), importing made-up lists in RepeaterBook's field names and CHIRP's layout, searching,
+  KEEP IN MY LIST, EMPTY IT. A few seconds.
+
+- `44_fox_steps.py` drives the FOX page's numbered steps: the frequency window, WHERE AM I, the hand-held
+  window with its bar and tone (a stand-in: no sound device is opened). A few seconds. `35` still covers
+  the rotator sweep and the fix.
+
+- `43_scan_freeze_step.py` drives the SCAN page with an ordinary radio (LIVE, STEP across 100 kHz, which
+  takes two passes of about 25 s) and the freezing: LISTEN off, a tap that plays a transmission again from
+  what was kept, CLIPS and EXPORT, with the stand-in HackRF. About two minutes; run it by itself.
+
+- `42_rig_waterfall.py` drives the RIG page's waterfall: the simulated radio's band on its real
+  frequencies, tap to tune, the wheel, wider and narrower, lower sideband, FM, the sound handed between the
+  RIG and DIGI pages, then the stand-in HackRF. About 40 seconds.
+
+- `41_themes_log_sat.py` drives every theme on every main page (the window must stay 853 x 533), the maps
+  zooming where the pointer is and on a double tap, your own alert sounds, the radio's row on the LOG page
+  and the radio's own frequencies on the SAT page. About 40 seconds.
+
+- `40_sound_guard.py` drives Windows' default speaker and microphone being kept off the
+  radio: the computer's own devices remembered, the default put back, the window that asks,
+  the pickers and the switch in SETUP > STATION, and a radio's sound devices filled in by
+  AUTO-DETECT. Windows, the sound devices, the interface and the ports are stand-ins: nothing
+  on the computer is read or changed; a few seconds.
+
 - `39_digirig_lite.py` drives a handheld on a sound interface that keys by its own chip (a
   Digirig Lite): what SETUP > RADIOS offers for it, AUTO-DETECT finding it, the RIG page's
   PTT moving the interface's pin, never left keyed on disconnect. The interface, sound
@@ -164,10 +207,26 @@ before it presses any button: `16` once sent a made-up login to the real hamqth.
 
 A check that looks at the SETUP form for a radio with no CAT must put a stand-in in
 `cm108.backend` first (`20` and `39` do): otherwise a Digirig Lite left plugged in changes
-what the form offers. pytest does this for every test (`tests/conftest.py`).
+what the form offers. pytest does this for every test (`tests/conftest.py`). In the same way a
+check that presses the sound pickers in SETUP > STATION must first put a stand-in in
+`winsound.backend`, or it changes Windows' real default device. End a check by printing OK and
+falling off the end, and look at its exit code: `os._exit` crashed on the way out in `39`.
 
 No screen check touches a real radio. Checks of a connected radio are done by hand with
 `devtools/cat_check.py` (never keys).
 - `33_rotator_setup_tools.py` drives ROTATOR TOOLS (jog, measure, flips, settings) against a
   simulated rotator that is built wrong on purpose, and the firmware loader against a
   stand-in board. No serial port is opened; about 40 seconds.
+
+Since December 2026 the RIG and MAP pages run the radio's sound (and the RIG page an SDR receiver) while
+they are showing. A check that wants to see the sound or the receiver let go has to leave for a page that
+uses neither (LOG, say), not for the RIG page. A check that plays sound through `Ctx.play_sound` or
+`Ctx.play_alert` must put a stand-in in `alertsound.player` first, and one that opens the FOX page's
+hand-held window one in `foxtone.opener`; pytest does the first for every test (`tests/conftest.py`).
+A check that switches the APRS internet feed on must store the stand-in server's address in
+`aprsis_addr` BEFORE anything else, or it reaches for the real APRS servers.
+
+A check that opens a form must put a stand-in in `forms_ui.opener` first, or the computer's web browser is
+started; `47` shows one that fetches the page and posts the fields as a browser would. Forms are looked for
+in the scratch data folder (`forms\Standard_Forms`) before the real folder beside the program, so a check
+that makes its own tree there never reads the real one.

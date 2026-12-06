@@ -182,7 +182,8 @@ class CwPanel(QWidget):
         if self.page.isVisible() or not on:
             self.ctx.settings.set("cw_hear", bool(on))
         p = self.ctx.rig.preset if self.ctx.rig.connected else None
-        ok = self.ctx.voice.monitor(self.ctx.audio, on, radio_out=p.audio_out if p else "")
+        ok = self.ctx.voice.monitor(self.ctx.audio, on, radio_out=p.audio_out if p else "",
+                                    speaker=self.ctx.own_sound("out"))
         if on and not ok:
             self.hear_btn.setChecked(False)
 

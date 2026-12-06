@@ -297,3 +297,27 @@ def scene_for(mode: str, mycall: str = ""):
     if mode in codec.PROTOCOLS:
         return SlotScene(codec.PROTOCOLS[mode])
     return KeyboardScene(mode)
+
+
+class TuningScene:
+    """Steady carriers on fixed frequencies of the band, for the RIG page's waterfall on the
+    simulated radio: tuning moves them across the picture as it would on a real one. The page
+    keeps `dial` and `mode` up to date."""
+
+    def __init__(self, around: float = 14_074_000.0):
+        base = round(around / 1000.0) * 1000.0
+        self.stations = [base + off for off in (-7300.0, -2600.0, 400.0, 1100.0, 1900.0, 5200.0, 11_700.0)]
+        self.dial, self.mode = around, "USB"
+        self._phase = np.zeros(len(self.stations))
+
+    def render(self, n: int) -> np.ndarray:
+        out = np.zeros(n, dtype=np.float32)
+        t = np.arange(n) / FS
+        for i, rf in enumerate(self.stations):
+            pitch = (self.dial - rf) if self.mode in ("LSB", "DATA-L", "CW-R") else (rf - self.dial)
+            if self.mode in ("CW", "CW-R"):
+                pitch += 700.0
+            if 60.0 < pitch < 2900.0:
+                out += (0.05 * np.sin(self._phase[i] + 2 * np.pi * pitch * t)).astype(np.float32)
+                self._phase[i] = (self._phase[i] + 2 * np.pi * pitch * n / FS) % (2 * np.pi)
+        return out

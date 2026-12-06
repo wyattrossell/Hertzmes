@@ -8,12 +8,13 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import audio, bandplan, calib, openrotator, sdr
+from .. import audio, bandplan, calib, openrotator, sdr, winsound
 from ..geo import grid_to_latlon
 from ..rig import cm108, detect, models
 from ..rig.presets import PTT_METHODS, Preset, from_detection
 from ..rotor import ROTOR_TYPES
-from .theme import THEMES
+from . import sound_ui
+from .theme import THEMES, label_of
 from .time_ui import TimeTab
 from .widgets import FormDialog, TouchCombo, button, confirm, field, label, restyle, touch_scroll
 
@@ -57,7 +58,7 @@ class StationTab(QWidget):
         self.grid.setPlaceholderText("e.g. FN31pr")
         self.theme = TouchCombo()
         for name in THEMES:
-            self.theme.addItem(name.upper(), name)
+            self.theme.addItem(label_of(name), name)
         self.theme.select_data(s.get("theme"))
         self.margin = TouchCombo()
         for px in (0, 8, 16, 24, 32, 48):
@@ -87,10 +88,20 @@ class StationTab(QWidget):
         g.addLayout(field("TOUCH DEAD-BORDER", self.margin), 1, 1)
         g.addLayout(field("WINDOW", self.full), 1, 2)
         g.addLayout(field("LICENSE CLASS (US): FOR THE BAND PLAN ON THE LOG PAGE", self.license), 2, 0, 1, 2)
+        self.sounds_btn = button("ALERT SOUNDS", on_click=lambda: sound_ui.AlertSoundsDialog(self.window(), ctx).exec())
+        g.addLayout(field("YOUR OWN SOUNDS FOR ALERTS", self.sounds_btn), 2, 2)
+        # the computer's own speaker and microphone: what Windows should use for its own sounds, and what
+        # VOICE plays the radio on and listens to you with. Never a radio's sound interface.
+        self.own = {winsound.OUT: TouchCombo(), winsound.IN: TouchCombo()}
+        self.guard = button("KEEP OFF THE RADIO", checkable=True)
+        self.guard.setChecked(bool(s.get("sound_guard")))
+        g.addLayout(field("THIS COMPUTER'S SPEAKER", self.own[winsound.OUT]), 3, 0)
+        g.addLayout(field("THIS COMPUTER'S MICROPHONE", self.own[winsound.IN]), 3, 1)
+        g.addLayout(field("WINDOWS SOUND", self.guard), 3, 2)
         self.note = label("", "note")
         self.note.setWordWrap(True)
-        g.addWidget(self.note, 3, 0, 1, 3)
-        g.setRowStretch(4, 1)
+        g.addWidget(self.note, 4, 0, 1, 3)
+        g.setRowStretch(5, 1)
 
         self.call.editingFinished.connect(
             lambda: ctx.set("callsign", self.call.text().strip().upper()))
@@ -100,7 +111,51 @@ class StationTab(QWidget):
         self.timeout.activated.connect(lambda _: ctx.set("tx_timeout_s", self.timeout.currentData()))
         self.full.toggled.connect(lambda on: ctx.set("fullscreen", on))
         self.license.activated.connect(lambda _: ctx.set("license_class", self.license.currentData()))
+        for flow, combo in self.own.items():
+            combo.activated.connect(lambda _, flow=flow: self._own_chosen(flow))
+        self.guard.toggled.connect(self._guard_toggled)
+        ctx.settingsChanged.connect(lambda key: key in ("own_speaker", "own_microphone") and self._fill_own())
+        self._fill_own()
         self._grid()
+
+    # ---- the computer's own sound devices ------------------------------------------------
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._fill_own()                         # what is plugged in may have changed
+
+    def _fill_own(self):
+        try:
+            found, radio = self.ctx.sound.state()
+        except OSError:
+            found, radio = [], set()
+        for flow, combo in self.own.items():
+            cur = self.ctx.settings.get(winsound.Guard.SETTING[flow]) or ""
+            combo.clear()
+            combo.addItem("(not chosen)", "")
+            for e in winsound.candidates(flow, found, radio):
+                combo.addItem(e.name[:40], e.name)
+            if cur and combo.findData(cur) < 0:
+                combo.addItem(f"{cur[:28]} (not present)", cur)
+            combo.select_data(cur)
+
+    def _own_chosen(self, flow):
+        name = self.own[flow].currentData()
+        if name:
+            self.ctx.choose_own_sound(flow, name)       # remembered, and made Windows' default now
+        else:
+            self.ctx.set(winsound.Guard.SETTING[flow], "")
+        self._fill_own()
+
+    def _guard_toggled(self, on):
+        self.ctx.set("sound_guard", on)
+        if on:
+            self.ctx.info("Hertzmes keeps Windows' default speaker and microphone on this computer's own devices: "
+                          "when Windows changes one to a radio's sound interface, it is put back.")
+            if self.ctx._sound_on:
+                self.ctx.sound_guard()
+        else:
+            self.ctx.info("Hertzmes leaves Windows' default sound devices alone and only warns when one is a "
+                          "radio's sound interface.")
 
     def _grid(self):
         g = self.grid.text().strip()
@@ -308,8 +363,9 @@ class RadiosTab(QWidget):
                 if lite is not None:
                     # an interface with no serial port is connected: it can only be keyed by its own pin
                     self.ptt.select_data("cm108")
-                    self._use_sounds(lite)
                 self.status.setText(MANUAL_HINT if lite is None else LITE_HINT)
+            if m.protocol not in ("sim", "sdr"):
+                self._use_sounds(self._one_interface())      # one sound interface connected: it is this radio's
             elif m.protocol == "sdr":
                 self.audio_in.select_data(sdr.IN)
                 self.status.setText("A receiver by itself: nothing to fill in here. The device is chosen in "
@@ -343,12 +399,28 @@ class RadiosTab(QWidget):
             return None
         return found[0] if len(found) == 1 else None
 
-    def _use_sounds(self, dev) -> None:
+    @staticmethod
+    def _one_interface():
+        """The radio sound interface that is connected, when there is exactly one."""
+        try:
+            found = cm108.devices()
+        except Exception:
+            return None
+        return found[0] if len(found) == 1 else None
+
+    def _use_sounds(self, dev) -> str:
+        """Put that interface's two sound devices in the boxes still on "system default".
+        Returns its name when something was filled in."""
+        if dev is None:
+            return ""
         ins, outs = audio.list_devices()
+        filled = False
         for combo, names in ((self.audio_in, ins), (self.audio_out, outs)):
             name = dev.sound(names)
             if name and not combo.currentData():
                 combo.select_data(name)
+                filled = True
+        return dev.label if filled else ""
 
     def _refresh_ports(self):
         self._ports = fill_ports(self.port, self.port.currentData() or "", blank="(select port)")
@@ -474,7 +546,11 @@ class RadiosTab(QWidget):
             n += 1
         self._show(from_detection(det, name))
         where = det.port if not det.baud else f"{det.port} at {det.baud} baud"
-        self.status.setText(f"Found {det.label} on {where}. Check the details, then SAVE.")
+        sound = self._use_sounds(self._one_interface())
+        self.status.setText(f"Found {det.label} on {where}."
+                            + (f" Its sound devices are filled in ({sound})." if sound else
+                               " Choose its two sound devices.")
+                            + " Check the details, then SAVE.")
 
     def _choose(self, found):
         dlg = QDialog(self, Qt.Dialog | Qt.FramelessWindowHint)

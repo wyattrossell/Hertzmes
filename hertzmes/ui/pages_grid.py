@@ -106,10 +106,19 @@ class GridMap(QWidget):
         self._clamp()
         self.update()
 
-    def step_zoom(self, direction: int) -> None:
+    def step_zoom(self, direction: int, at: QPointF | None = None) -> None:
+        """One step in or out. With `at` (a point of this widget) the place under that point
+        stays under it: the map zooms where the pointer or the finger is, not at its middle."""
         z = self.zooms
         i = min(range(len(z)), key=lambda k: abs(z[k] - self.zoom))
-        self.set_zoom(z[max(0, min(len(z) - 1, i + direction))])
+        zoom = z[max(0, min(len(z) - 1, i + direction))]
+        if at is None or zoom == self.zoom:
+            self.set_zoom(zoom)
+            return
+        lat, lon = self.latlon(at.x(), at.y())
+        self.zoom = zoom
+        s = self.scale()
+        self.set_zoom(zoom, (lat + (at.y() - self.height() / 2) / s, lon - (at.x() - self.width() / 2) / s))
 
     def show_world(self) -> None:
         self.zoom, self.centre = 1.0, (0.0, 0.0)
@@ -184,7 +193,12 @@ class GridMap(QWidget):
 
     def wheelEvent(self, e):
         if e.angleDelta().y():
-            self.step_zoom(1 if e.angleDelta().y() > 0 else -1)
+            self.step_zoom(1 if e.angleDelta().y() > 0 else -1, e.position())
+
+    def mouseDoubleClickEvent(self, e):
+        """A double tap (or double click) zooms in on the place tapped."""
+        self._press = None                       # the release that follows is not another tap
+        self.step_zoom(1, e.position())
 
     # ---- drawing --------------------------------------------------------------------
     def band_color(self, band: str) -> QColor:
@@ -859,11 +873,20 @@ class GridOptions(QDialog):
         lay.addLayout(rows[1])
         lay.addLayout(field("WATCH LIST: callsigns, prefixes, grid squares or fields", self.watch))
         lay.addWidget(note)
-        lay.addWidget(button("CLOSE", on_click=self.accept))
+        foot = QHBoxLayout()
+        foot.setSpacing(6)
+        self.sounds_btn = button("CHOOSE SOUNDS", on_click=self._sounds)       # your own sound for each alert
+        foot.addWidget(self.sounds_btn)
+        foot.addWidget(button("CLOSE", on_click=self.accept), 1)
+        lay.addLayout(foot)
         win = parent.window() if parent else None
         self.setMinimumWidth(min(700, win.width() - 60) if win else 700)
         ctx.wsjtx.stateChanged.connect(self._show_state)
         self._show_state()
+
+    def _sounds(self) -> None:
+        from .sound_ui import AlertSoundsDialog
+        AlertSoundsDialog(self, self.ctx).exec()
 
     def _show_state(self, _text: str = "") -> None:
         try:

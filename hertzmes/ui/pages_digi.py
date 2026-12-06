@@ -610,8 +610,12 @@ class DigiPage(QWidget):
             b.setFixedWidth(46)
             ctl.addWidget(b)
             self.freq_widgets.append(b)
+        # input level and transmit tone. It sits in the bottom line, beside the audio devices: in the
+        # row of mode buttons it made the page 877 px wide as soon as audio was running, which a
+        # 7-inch screen does not have (found 2026-12-03; it had been so since the eighth mode button)
         self.sig_lbl = label("", "status")
-        ctl.addWidget(self.sig_lbl, 1)
+        self.sig_lbl.setFixedWidth(190)
+        ctl.addStretch(1)
         self.level = TouchCombo()
         for pct in (5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100):
             self.level.addItem(f"TX {pct}%", pct)
@@ -641,13 +645,18 @@ class DigiPage(QWidget):
         self.panel = self.slot
 
         self.status = label("", "note")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)    # long device names never widen the page
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+        foot.addWidget(self.sig_lbl)
+        foot.addWidget(self.status, 1)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         lay.addWidget(self.wf, 2)
         lay.addLayout(ctl)
         lay.addWidget(self.stack, 3)
-        lay.addWidget(self.status)
+        lay.addLayout(foot)
 
         ctx.audio.spectrum.connect(self._row)
         self.auto_level = txlevel.AutoLevel()
@@ -737,7 +746,7 @@ class DigiPage(QWidget):
         self.stop_tx()
         self.panel.deactivate()
         self.ctx.audio.sink = None
-        self.ctx.audio.stop()
+        self.ctx.release_audio("digi")           # stops the engine unless the page taking over wants it
         self._unkey()
         super().hideEvent(e)
 
@@ -751,11 +760,13 @@ class DigiPage(QWidget):
                 self._reminded = p.name
                 self.ctx.info(f"Before digital modes on {p.name}: {p.notes}")
             sim = p.model.protocol == "sim"
+            self.ctx.hold_audio("digi")
             audio.sink = self._sink
             audio.scene = self._scene() if sim else None
             audio.start(p.rx_in, p.audio_out, sim=sim)
         else:
             audio.sink = None
+            self.ctx.release_audio("digi")
             audio.stop()
             self._audio_state(False, "")
 

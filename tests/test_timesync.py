@@ -158,3 +158,14 @@ def test_offset_from_dts():
 def test_latlon_to_grid_round_trip(grid):
     lat, lon = grid_to_latlon(grid)
     assert latlon_to_grid(lat, lon) == grid
+
+
+def test_a_gps_sentence_also_says_how_fast_and_which_way():
+    """The MAP page's beacon paces itself by these: knots become km/h; a receiver that is
+    standing still leaves the course out, and that is None, not north."""
+    moving = parse_nmea(nmea("GPRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230326,003.1,W"))
+    assert abs(moving.speed_kmh - 22.4 * 1.852) < 1e-6 and moving.course == 84.4
+    parked = parse_nmea(nmea("GNRMC,000001.50,A,3351.000,S,15112.000,W,0.0,,010126,,"))
+    assert parked.speed_kmh == 0.0 and parked.course is None
+    silent = parse_nmea(nmea("GPRMC,123519,A,4807.038,N,01131.000,E,,,230326,,"))
+    assert silent.speed_kmh is None and silent.course is None and silent.valid

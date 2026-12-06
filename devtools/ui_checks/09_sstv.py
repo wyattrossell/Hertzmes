@@ -254,8 +254,8 @@ QTest.mouseClick(dp.mode_btns["SSTV"], Qt.LeftButton)
 QTest.mouseClick(next(b for b in sp.findChildren(QPushButton) if b.text() == "START RX NOW"), Qt.LeftButton)
 assert sp.decoder.active
 
-# leaving the page stops everything
-win.show_page("RIG")
+# leaving the page stops everything (for a page that uses no sound: the RIG page has its waterfall)
+win.show_page("LOG")
 pump(0.3)
 assert not sp.decoder.active and not ctx.audio.running
 

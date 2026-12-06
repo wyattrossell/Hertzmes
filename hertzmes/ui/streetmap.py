@@ -119,8 +119,20 @@ class StreetMap(QWidget):
         self._clamp()
         self.update()
 
-    def step_zoom(self, direction: int) -> None:
-        self.view(self.centre[0], self.centre[1], self.zoom + direction)
+    def step_zoom(self, direction: int, at=None) -> None:
+        """One step in or out. With `at` (a point of this widget) the place under that point
+        stays under it: the map zooms where the pointer or the finger is, not at its middle."""
+        zoom = int(max(basemap.MIN_ZOOM, min(basemap.MAX_ZOOM, self.zoom + direction)))
+        if at is None or zoom == self.zoom:
+            self.view(self.centre[0], self.centre[1], zoom)
+            return
+        cx, cy = self._centre_world()
+        s = self.scale()
+        wx, wy = cx + (at.x() - self.width() / 2) / s, cy + (at.y() - self.height() / 2) / s
+        s = 256.0 * 2 ** zoom
+        lat, lon = basemap.from_world(wx - (at.x() - self.width() / 2) / s,
+                                      min(0.999, max(0.001, wy - (at.y() - self.height() / 2) / s)))
+        self.view(lat, lon, zoom)
 
     def show_world(self) -> None:
         self.view(20.0, 0.0, basemap.MIN_ZOOM)
@@ -176,7 +188,12 @@ class StreetMap(QWidget):
 
     def wheelEvent(self, e):
         if e.angleDelta().y():
-            self.step_zoom(1 if e.angleDelta().y() > 0 else -1)
+            self.step_zoom(1 if e.angleDelta().y() > 0 else -1, e.position())
+
+    def mouseDoubleClickEvent(self, e):
+        """A double tap (or double click) zooms in on the place tapped."""
+        self._press = None                       # the release that follows is not another tap
+        self.step_zoom(1, e.position())
 
     # ---- the pieces of the map, ready to draw ----------------------------------------------------------
     def _polys(self, name: str, lay, i: int) -> list:
