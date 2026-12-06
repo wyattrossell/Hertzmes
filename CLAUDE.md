@@ -2006,6 +2006,43 @@ ROTATOR > FIRMWARE LOADER, which asks for the button on screen. The user then di
 factory settings: `batt_min` 10.0 (so NOPOWER with no sense divider until it is set to 0), normal
 limits, `enc_check` 1. Why the board was changed and where the first one is was not said.
 
+### THE NEW BOARD, and azimuth measured against its encoder (2026-12-05, bench computer)
+
+The stick is `G:\Radio tools` on the bench computer now (`safe.directory` added for
+`G:/Radio tools`; git there CAN pull from GitHub now). `esptool` is still not in its `.venv`;
+arduino-cli is still at `%LOCALAPPDATA%\Hertzmes-tools\arduino`.
+- THE OLD ESP32 IS GONE: the user said it "burned up due to wrong voltage input". The new
+  one is the second ESP32 of the section above (`Rotator-C4FC`, address ending c4:fc),
+  COM4 on the bench computer (bare CH340 again): `$VER` says 1.1.1, USB-only build,
+  FACTORY settings as that section expected. Whether the drivers and sensors are the old
+  ones was asked and not answered.
+- Only azimuth is wired (motor geared into the mechanics, sensor, magnet fixed). NO
+  elevation motor or sensor. First reading: `ENC_AZ`, `ENCAZ=0.0` = sensor not answering;
+  the user found SDA wrong and fixed it; then a steady 34.8 and, after `$CLEAR`, `ENC_EL`.
+- With no elevation sensor, `enc_check 1` always latches `ENC_EL` and blocks all motion,
+  and `enc_check` is all-or-nothing. So `devtools/rotor_leg_test.py` (new; IT MOVES THE
+  MOTOR) moves with `enc_check 0` and switches it to 1 only to read `ENCAZ` between legs
+  (each switch clears the calibration, so it sends `$AZ=n` and `$LEVEL` again).
+  `M`/`W` take 0 to 450 only; after `$MOTORS OFF` a move is refused with `?>`.
+- RESULT, repeatable to 0.1 degree: a commanded +60 moved the encoder +12.8 (32.6 to 45.4),
+  a commanded -60 moved it -12.9 (back to 32.5). Motor and encoder agree on direction, no
+  lost steps, backlash negligible. So `az_spd` should be about **124.44** steps a degree,
+  not 26.67 (= 28:1 at 1/8 microstepping, or 7:1 at 1/32, i.e. a TMC2209 with MS1 high:
+  not known which; the user said a 30-degree motor-shaft move is "barely noticeable" on
+  the rotator). `az_spd` HAS NOT BEEN CHANGED: the 90-degree test was offered with it and
+  the user stopped to wire elevation first.
+- Encoder jitter with the drivers on: 1.0 to 1.4 degrees in the first run, 0.0 in the next
+  two. No clear sign of the old "energised coils disturb the azimuth sensor" finding.
+- Left in the controller: `batt_min 0`, `az_vmax 6`, `az_min 0`, `az_max 90`, `enc_check 1`,
+  `cal 0`, `az_spd` still 26.6667, drivers released (`$MOTORS OFF`; a reset re-enables).
+- The user: "No longer worry about battery level I have made an external battery meter".
+  Leave `batt_min` at 0 and do not raise the battery again.
+- NEXT, the user's words: once elevation is wired, "connect via bluetooth and test
+  everything including elevation". The build on the board is USB only, so that needs
+  `USE_BLUETOOTH 1`, a rebuild (new prebuilt image and manifest, or the image test fails)
+  and a load with BOOT held. Remember the all-links build went silent on the old wired
+  board: add Bluetooth alone first. Then set `az_spd`, measure `el_spd` the same way.
+
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no
   encoders, `FAULT=ENC_AZ`, `ENCAZ=0.0`, `ENCEL=0.0`, `BATT=0.8V` (floating GPIO 34) and a
