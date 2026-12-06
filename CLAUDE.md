@@ -1378,6 +1378,8 @@ intuitive way to create custom forms. I want to transmit these forms the exact s
 does this so that we keep compliance with other software. Lastly on the MSG tab I want an optons to
 transmit radio to radio without internet, without gateways." No questions were asked; my choices are
 below and the user was told. README "Forms" and "Radio to radio" describe it for the operator.
+Committed and pushed at the user's word ("Once complete perform a push and commit") as e086a14, together
+with the December screen batch, the sound guard and `Standard_Forms\`: until then none of that was stored.
 NOTHING HERE HAS MET WINLINK EXPRESS, PAT, A TNC OR THE AIR.
 
 `Standard_Forms\` in the project folder is Winlink's own download (version 1.1.23.0, 155 templates, 261
