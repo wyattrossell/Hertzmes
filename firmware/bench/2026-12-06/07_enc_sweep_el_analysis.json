@@ -1,0 +1,81 @@
+{
+ "out": {
+  "samples": 1626,
+  "counted": 419.8,
+  "sensor_turned": 419.6,
+  "whole_turns": 1,
+  "count_per_sensor_turn": 363.69,
+  "spread": 0.16,
+  "n_est": 8,
+  "true_steps_per_degree": 22.229,
+  "sensor_error_min": -16.0,
+  "sensor_error_max": 11.8,
+  "harmonic_amplitudes_deg": {
+   "1": 7.28,
+   "2": 8.13,
+   "3": 1.26,
+   "4": 0.61
+  },
+  "residual_rms_after_4_harmonics": 0.13,
+  "slowest_fastest_sensor_rate": [
+   0.4,
+   2.47
+  ],
+  "status_counts": {
+   "30": 1626
+  },
+  "magnitude_min_max": [
+   562,
+   1153
+  ],
+  "agc_min_max": [
+   128,
+   128
+  ]
+ },
+ "back": {
+  "samples": 1665,
+  "counted": -420.0,
+  "sensor_turned": -419.7,
+  "whole_turns": 1,
+  "count_per_sensor_turn": 363.6,
+  "spread": 0.05,
+  "n_est": 9,
+  "true_steps_per_degree": 22.223,
+  "sensor_error_min": -12.1,
+  "sensor_error_max": 16.2,
+  "harmonic_amplitudes_deg": {
+   "1": 7.37,
+   "2": 8.2,
+   "3": 1.28,
+   "4": 0.62
+  },
+  "residual_rms_after_4_harmonics": 0.16,
+  "slowest_fastest_sensor_rate": [
+   -0.44,
+   2.64
+  ],
+  "status_counts": {
+   "30": 1665
+  },
+  "magnitude_min_max": [
+   561,
+   1153
+  ],
+  "agc_min_max": [
+   128,
+   128
+  ]
+ },
+ "out_minus_back_sensor_deg": {
+  "mean": -1.68,
+  "min": -3.17,
+  "max": -0.78
+ },
+ "start_and_end": {
+  "start_count": 2.2,
+  "start_raw": 287.31,
+  "end_count": 0.1,
+  "end_raw": 286.44
+ }
+}

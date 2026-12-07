@@ -178,6 +178,7 @@ class RotorManager(QObject):
     paramsChanged = Signal(object)               # dict of the controller's settings
     measureDone = Signal(object)                 # dict from openrotator.measure_axis
     netChanged = Signal(object)                  # dict from openrotator.parse_net (the controller's radio links)
+    encChanged = Signal(object)                  # dict from openrotator.parse_enc, or {"error": words}
     fwProgress = Signal(float, str)              # an update over the link: fraction done, what is happening
     passChanged = Signal(bool)                   # a satellite pass is being tracked
 
@@ -250,6 +251,12 @@ class RotorManager(QObject):
         if name == "jog_stop":                   # stopping is always allowed
             rotor.jog_stop(arg or "")
             self._read_status()
+            return
+        if name == "enc":                        # only a question: allowed during a pass, and never a banner
+            try:
+                self.encChanged.emit(rotor.encoders())
+            except RigError as e:
+                self.encChanged.emit({"error": str(e)})
             return
         if self.pass_active:
             raise RigError("not while a satellite pass is being tracked")

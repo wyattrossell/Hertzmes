@@ -50,7 +50,7 @@ class Steps(fwloader.Reporter):
 # ---- the firmware source and the image built from it -----------------------------------------------------
 def test_firmware_source_has_the_1_2_0_changes():
     ino = orot.firmware_path().read_text(encoding="utf-8")
-    assert orot.bundled_version() == "1.2.0" == orot.LINK_UPDATE_FROM
+    assert orot.bundled_version() == "1.2.1" and orot.LINK_UPDATE_FROM == "1.2.0"
     for text in ("#define USE_BLUETOOTH 1", "#define USE_WIFI      1", "#define USE_ETHERNET  0",
                  "#include <Update.h>", "static void firmwareUpdate(Channel &ch, char *arg)",
                  '"OK FW chunk=%u\\r\\n"', '"OK %u\\r\\n"', '"OK FW done - rebooting\\r\\n"',
@@ -101,7 +101,7 @@ def test_update_over_the_link_sends_the_whole_program(link, tcp):
     assert c.updates == [image.app()] and c.restarts == 1
     assert rep.fractions[0] == 0.0 and rep.fractions[-1] == 1.0 and rep.fractions == sorted(rep.fractions)
     assert rep.steps[0].startswith("Asking") and rep.steps[-1].endswith("is restarting.")
-    assert any("Sending firmware 1.2.0" in s for s in rep.steps)
+    assert any("Sending firmware 1.2.1" in s for s in rep.steps)
     assert c.state() != "MOVING"                                 # it stopped before taking the update
     assert "1.2.1" in r.version() and c.motors_on                # the new firmware, drivers on as after any start
 
@@ -143,7 +143,7 @@ def test_a_damaged_program_is_refused_and_the_old_firmware_stays():
     r.t.write = write
     with pytest.raises(fwloader.LoaderError, match="rejected what arrived: MD5 Check Failed"):
         fwloader.update_over_link(r, image)
-    assert not c.updates and c.restarts == 0 and c.version == "1.2.0"
+    assert not c.updates and c.restarts == 0 and c.version == "1.2.1"
     assert r.status()["STATE"] == "MOTORSOFF"                    # released for the update and left that way
 
 
@@ -156,7 +156,7 @@ def test_something_that_is_not_a_program_is_refused_at_the_first_piece():
     t.write(blob[:FW_CHUNK])
     assert t.read_some(0.1) == b"ERR not a program image - update abandoned\r\n"
     t.write(b"$VER\r")
-    assert t.read_some(0.1) == b"OpenRotator 1.2.0\r\n"         # back to commands
+    assert t.read_some(0.1) == b"OpenRotator 1.2.1\r\n"         # back to commands
     for bad in ("$FW", "$FW 5000 abc", "$FW 200000 short"):
         t.write(bad.encode() + b"\r")
         assert t.read_some(0.1) == b"ERR usage: $FW size md5\r\n", bad

@@ -77,7 +77,7 @@ def test_usb_and_bluetooth_wait_then_flush_before_the_first_command(monkeypatch)
         # the controller answered the first command with "?>" (junk in its own input); asked again
         assert r.t.writes[:2] == [b"C2\r", b"C2\r"] and c.commands == ["C2"]
         assert r.position() == (123.0, 45.0)
-        assert r.version() == "OpenRotator 1.2.0"
+        assert r.version() == "OpenRotator 1.2.1"
 
 
 def test_boot_junk_would_break_a_port_opened_without_the_flush():
@@ -275,7 +275,7 @@ def test_simulator_uses_the_firmware_s_own_words():
     path = orot.firmware_path()
     assert path.is_file(), "firmware/OpenRotator/OpenRotator.ino is missing"
     ino = path.read_text(encoding="utf-8")
-    assert orot.bundled_version() == sim.DEFAULT_VERSION == "1.2.0"
+    assert orot.bundled_version() == sim.DEFAULT_VERSION == "1.2.1"
     for text in ('"AZ=%03d EL=%03d\\r\\n"', '"?>\\r\\n"', '"%.2f\\n%.2f\\n"', '"RPRT 0\\n"', '"RPRT -1\\n"',
                  '"RPRT -9\\n"', "ERR axis moving or encoder not answering", "ERR bad value",
                  "ERR unknown - try $HELP", "ERR usage: $MOTORS ON|OFF", "STATE=%s FAULT=%s CAL=%d AZ=%.1f AZU=%.1f",
@@ -405,7 +405,7 @@ def session(monkeypatch):
 def test_manager_reports_version_status_and_low_battery(session):
     s = session()
     m = s.m
-    assert m.extended and m.wants_every_target and m.version == "OpenRotator 1.2.0" and m.firmware_note == ""
+    assert m.extended and m.wants_every_target and m.version == "OpenRotator 1.2.1" and m.firmware_note == ""
     assert s.stats[0]["STATE"] == "IDLE" and not s.infos and not s.errors
     assert s.c.commands[:3] == ["C2", "$VER", "$STAT"]
     s.c.batt = 10.4

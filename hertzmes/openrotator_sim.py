@@ -22,7 +22,7 @@ from .rig.transport import Transport
 
 STATES = ("IDLE", "MOVING", "TIMEOUT", "NOPOWER", "MOTORSOFF", "FAULT")
 FAULTS = ("NONE", "STALL_AZ", "STALL_EL", "ENC_AZ", "ENC_EL")
-DEFAULT_VERSION = "1.2.0"
+DEFAULT_VERSION = "1.2.1"
 FW_CHUNK = 1024
 BOOT_JUNK = (b"ets Jul 29 2019 12:21:46\r\n\r\nrst:0x1 (POWERON_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)\r\n"
              b"\xff\x00\xfeload:0x3fff0030,len:1184\r\nentry 0x400805e4\r\n")
@@ -64,6 +64,8 @@ class SimController:
         self.joined, self.sta_ip = False, "0.0.0.0"
         self.restarts = 0
         self.has_fw = True               # False: firmware older than 1.2.0, which has no $FW
+        self.has_enc = True              # False: firmware older than 1.2.1, which has no $ENC
+        self.enc_dead: set = set()       # "az" / "el": that sensor does not answer on its bus
         self.fw_room = True              # False: the old memory layout with one program slot
         self.updates: list[bytes] = []   # programs that arrived whole and were accepted
         self.next_version = ""           # what $VER says after an accepted update ("" = unchanged)
@@ -306,6 +308,16 @@ class SimController:
                     f"VER={self.version}{self.extra_stat}")
         if cmd == "$VER":
             return f"OpenRotator {self.version}"
+        if cmd == "$ENC" and self.has_enc:
+            # straight from the chips: no zero, no direction, no magnet rule (firmware 1.2.1)
+            parts = ["ENC"]
+            for axis, here in (("AZ", self.azu + self.enc_off["az"]), ("EL", self.el + self.enc_off["el"])):
+                if axis.lower() in self.enc_dead:
+                    parts.append(f"{axis} raw=ERR")
+                else:
+                    st, agc, mag = ("20", 64, 1800) if self.magnets else ("10", 128, 90)
+                    parts.append(f"{axis} raw={here % 360.0:.2f} st={st} agc={agc} mag={mag}")
+            return " ".join(parts)
         if cmd == "$CLEAR":
             self.fault = "NONE"
             for axis in ("az", "el"):

@@ -1,0 +1,8 @@
+Settings as found: {'az_spd': 26.6667, 'el_spd': 22.2222, 'az_mdir': 1.0, 'el_mdir': 1.0, 'az_edir': 1.0, 'el_edir': 1.0, 'az_zero': 0.0, 'el_zero': 0.0, 'az_vmax': 6.0, 'el_vmax': 15.0, 'az_min': 0.0, 'az_max': 90.0, 'el_min': 0.0, 'el_max': 90.0, 'accel': 60.0, 'jog_v': 6.0, 'stall_deg': 4.0, 'timeout_s': 5.0, 'batt_min': 0.0, 'cal': 0.0, 'enc_check': 1.0}
+== scale: steps per degree and direction of each axis
+   el +1: counted +148.4, encoder +137.2, encoder per count +0.9242 (fit rms 3.77)
+   el -1: counted -136.1, encoder -124.4, encoder per count +0.9052 (fit rms 3.44)
+   el: steps per degree should be 24.283 (is 22.2222); motor and encoder agree on direction
+   applied for the rest of the survey: {'el_spd': 24.283}
+Settings left: {'az_spd': 26.6667, 'el_spd': 24.283, 'az_mdir': 1.0, 'el_mdir': 1.0, 'az_edir': 1.0, 'el_edir': 1.0, 'az_zero': 0.0, 'el_zero': 0.0, 'az_vmax': 6.0, 'el_vmax': 15.0, 'az_min': 0.0, 'az_max': 90.0, 'el_min': 0.0, 'el_max': 90.0, 'accel': 60.0, 'jog_v': 6.0, 'stall_deg': 4.0, 'timeout_s': 5.0, 'batt_min': 0.0, 'cal': 0.0, 'enc_check': 1.0}
+Final: {'STATE': 'IDLE', 'FAULT': 'NONE', 'CAL': '0', 'AZ': 180.0, 'AZU': 180.0, 'EL': -81.7, 'TAZ': 180.0, 'TEL': -81.7, 'ENCAZ': 22.1, 'ENCEL': -81.7, 'BATT': 0.8}

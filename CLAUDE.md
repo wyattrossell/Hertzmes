@@ -2102,6 +2102,145 @@ it a router SSID and password ... so that computer can still access internet".
   COM port passes the binary pieces untouched, how long `Update.begin` takes, mDNS on the
   user's router. Watch the first load and the first update over a link.
 
+### The finished rotator surveyed over Bluetooth (2026-12-06, original laptop): BOTH SENSORS READ BADLY, AZIMUTH SLIPS ONE WAY
+
+The user: both axes complete, firmware 1.2.0 loaded "last night by USB cable", cable free
+(battery), "both elevation and azimuth are free to move as much as you want ... use this as a
+way to fully capture all the data you will need for any firmware or software improvements."
+That freedom was for that occasion. Raw data: `firmware/bench/2026-12-06/` (samples.csv holds
+every `$STAT`; summary.json what was found). Tool: `devtools/rotor_survey.py` (IT MOVES BOTH
+MOTORS; phases look, rest, scale, turn, elturn, count, repeat, speed, track, timeout, jog;
+`--el-only` / `--az-only` when the other sensor is out; `--keep`; a serial port or host:port).
+Only look, rest, scale, elturn and count have run on the rotator; turn, repeat, speed, track,
+timeout and jog only on the pretend controller. The restart-per-stop run, the update and the
+continuous sweeps were scratch scripts (not kept); their output is in that folder, with
+`*_analysis.json` beside each sweep.
+- THE BOARD IS THE SECOND ONE: `Rotator-C4FC`, Bluetooth address not kept here, paired by
+  the user that day; its OUTGOING port is COM5 on this laptop (COM6 is the incoming one).
+  A leftover pairing "Rotator-30D8" (the first, dead board) was in Windows' list and misled
+  us for a while. Windows 11 hides such devices unless "Bluetooth devices discovery" is
+  Advanced. Only one program can hold the port: Hertzmes connected on it (`or_link` bt,
+  `or_port_bt` COM5 in the user's settings) had to be closed for the tests.
+- FIRMWARE 1.2.0 ON THE BOARD, FIRST CONTACT: Bluetooth and WiFi run together on the battery
+  with the motors working; `$STAT` round trip median 13 ms (8 to 71), 25 a second, not one
+  answer missed in about 40 minutes and 17 restarts. After `$REBOOT` the Bluetooth port
+  answers again after about 25 s. `$NET`: WIFI mode=1 (own network, not joined), BT on.
+  NOT TRIED: WiFi from this laptop, Hertzmes' own pages beyond connecting.
+- ELEVATION MECHANICS ARE GOOD. A whole turn and back in 10-degree stops: no lost steps (the
+  count came back to 0.0 against the sensor). True scale 22.2 steps a degree (the default
+  22.2222 = 5:1 at 1/8 is right; see the continuous sweep below). Backlash 1.70 degrees (44.0
+  from below, 45.7 from above, four times each, no scatter). On step count alone: no lost
+  steps at 10, 15, 20, 30 degrees a second; 7.9 degrees lost at 45; acceleration 60 to 480
+  at 30 all clean. So `el_vmax` 15 has a factor of two in hand; do not raise it past 30.
+- THE ELEVATION SENSOR IS OUT BY UP TO ABOUT 13 DEGREES ROUND THE TURN, repeatably, mostly
+  twice a turn (encoder minus count over 400 degrees, with the scale error of that run in
+  it: 0, +9, -3, +33, +27, +39). With `stall_deg` 4 that is a false STALL_EL on any long
+  move, and the at-rest re-base (`RESYNC_DEG` 1.5) moves the count by the sensor's error at
+  every stop. My first "scale" figure for elevation (24.28, from a 137-degree arc) was wrong
+  for that reason: ONLY A WHOLE TURN OF THE SENSOR GIVES THE SCALE.
+- THE AZIMUTH SENSOR IS FAR WORSE, and `ENC_AZ` at power-up was its doing: it came back 1.4 s
+  after every `$CLEAR`, drivers on or off alike (so NOT the old "energised coils" finding).
+  The firmware takes the angle for its first 25 reads (half a second) after a start before
+  it first asks the chip whether a magnet is there, which is why a reading appears at all.
+  A first look by restarting at each stop (`05_az_boot_samples.txt`) made me tell the user
+  the azimuth scale was "roughly 230": THAT WAS WRONG, see the next two points.
+- AZIMUTH SCALE: 124.44 STEPS A DEGREE IS RIGHT (28:1 at 1/8 step). From the continuous sweep
+  with `$ENC` (`08_enc_sweep_az.csv`, jog L, four whole sensor turns): one sensor turn per
+  358.5 counted degrees = 123.9, within half a percent, which is all this sensor allows.
+  The sensor itself is out by as much as 80 degrees either way (first harmonic 34, second
+  19, third 8), its field strength changes fourfold round the turn (magnitude 145 to 605)
+  and for 40 percent of the turn the chip says "too weak, no magnet" (status 10).
+- AZIMUTH LOSES MOTION ONE WAY ROUND, and that is NOT the sensor. Jog R (more azimuth, DIR
+  pin high) for 1500 counted degrees: the axis really turned about 133 degrees in the first
+  725 counted and then NOT AT ALL for the remaining 775 (sensor reading and field strength
+  dead still at 206.0 / 419). Jog L straight afterwards: full motion all the way. The
+  restart-per-stop run earlier (also the + way, 45-degree hops) had moved at about half
+  rate, which is where "230" came from. Elevation shows nothing like it. NOT EXPLAINED;
+  candidates: the pinion or the motor mount giving way one way round (teeth riding up and
+  skipping), something that tightens one way and slips the other, or a poor DIR connection
+  (the driver then dithers when DIR should be high). NOBODY WAS WATCHING OR LISTENING: ask
+  the user to watch a 20 s jog each way before anything else is concluded about azimuth.
+  On the bench on 2026-12-05 +60 and -60 gave the same 12.8 sensor degrees, so it came
+  with the final assembly or since.
+- ELEVATION AGAIN, from its continuous sweep (`07_enc_sweep_el.csv`, 420 degrees each way):
+  22.226 steps a degree (so the default 22.2222 is exact; the "22.003" from the stops was
+  the coarser figure), sensor error -16 to +12 degrees (first harmonic 7.3, second 8.1,
+  third 1.3, fourth 0.6) and ONLY 0.15 DEGREES RMS LEFT once four harmonics are taken out:
+  a correction table would work on a sensor like this one. Out against back 1.7 degrees
+  (the backlash again). Field magnitude 562 to 1153.
+- WHAT `$ENC` SAYS (firmware 1.2.1, at rest): both chips status 30 (magnet detected AND too
+  weak) with the gain pinned at 128, its maximum: both magnets are too far from their chips
+  or too weak, as well as off centre. For V2 aim for status 20, gain somewhere in the middle
+  (say 40 to 90) and a magnitude that hardly changes round the turn.
+- The user's answer: "The sensors are my fault. I need to improve the 3d prints so that the
+  sensors are directly center of the caps and the magnets are directly center as well. I
+  will fine tune the STLs for V2 of the rotator. I will provide a prompt soon about V2."
+  Which magnets were fitted was not said.
+- Azimuth backlash and top speed, and which way round "more azimuth" and "more elevation"
+  are to the eye: not measured, nobody was asked to watch.
+- FIRMWARE 1.2.1 IS ON THE BOARD, loaded OVER BLUETOOTH at the user's word: the first `$FW`
+  on a real board, with Hertzmes' own `fwloader.update_over_link`. 1,751,600 bytes in
+  287.5 s (5.9 kB a second); the controller answered as 1.2.1 about 17 s after "done" and
+  every setting was still there. `06_update_over_bluetooth.txt`.
+  - THE FIRST TRY FAILED, and the reason matters: the ESP32 Arduino Bluetooth library
+    (`BluetoothSerial.cpp`, core 3.3.13, read that day) keeps 512 incoming bytes and DROPS
+    the rest. Firmware 1.2.0 asks for 1024-byte pieces on every link, so over Bluetooth no
+    piece ever arrived whole: "nothing arrived - update abandoned" after ten seconds, old
+    firmware kept (the safeguard worked).
+  - Put right both ends: `fwloader` sends a piece bigger than `SAFE_PIECE` (256) in parts of
+    `LINK_PART` (128) bytes with `LINK_PART_GAP_S` (20 ms) between, on a real serial port
+    only (`SerialTransport`; the pretend controller's transports are not paced); and
+    firmware 1.2.1 asks for 256-byte pieces over Bluetooth (`FW_CHUNK_BT`), 1024 elsewhere.
+    The load above went from 1.2.0, so it proved the pacing; 1.2.1's own 256-byte pieces
+    have NOT been used yet (the next update over Bluetooth will be the first).
+  - `$ENC` (new in 1.2.1): for each chip the raw angle, status (20 magnet detected, 10 too
+    weak, 08 too strong), gain (0 to 128) and field magnitude, whatever `enc_check` is.
+    Registers 0x0B, 0x1A, 0x1B FROM MEMORY of the AS5600 data sheet; the numbers that came
+    back behave as those registers should. The simulator has it (`has_enc`, `enc_dead`).
+- SENSORS (built the same day; the user said yes to it): ROTATOR TOOLS > SET UP > SENSORS
+  opens `rotator_tools.SensorsDialog`: for each chip a word, what to do, a gain bar, the
+  numbers, and after a whole turn whether the magnet is centred; jog buttons in the window;
+  START OVER. `openrotator.parse_enc`, `enc_verdict` (GOOD needs status 20 and gain 32 to
+  96; USABLE outside that band; TOO WEAK = weak bit or gain 128; NO MAGNET = no detected
+  bit; TOO STRONG = strong bit or gain 0), `EncWatch` (centred = field strength changes no
+  more than `ENC_CENTRED` 1.15 times over 350 degrees of sensor angle), `describe_enc`,
+  `_Extras.encoders()`, `SENSORS_FROM` "1.2.1"; `RotorManager.tool("enc")` -> `encChanged`
+  (allowed during a pass; a failure comes as {"error": words}, never as a banner). The
+  bands 32 to 96 and 1.15 are MY CHOICES, not from a data sheet: adjust them when a
+  well-built V2 sensor shows what good really reads. Tests `tests/test_rotator_sensors.py`
+  (7, with the board's own lines of that day), check `33`. NOT SEEN ON THE ROTATOR: the
+  user had the Bluetooth port in Hertzmes (the old copy, started before this was built) when
+  it was finished.
+- LEFT IN THE CONTROLLER (2026-12-06, end): firmware 1.2.1; `az_spd` 124.44, `el_spd`
+  22.2222, `az_min` -180, `az_max` 540, `az_vmax` 10, `el_vmax` 15, `jog_v` 6, `el_zero`
+  0.17, `enc_check` 1, `cal` 0, `batt_min` 0; drivers released (`$MOTORS OFF`; a restart
+  switches them on). WITH `enc_check` 1 THESE SENSORS WILL FAULT: `ENC_AZ` wherever the
+  azimuth magnet is lost, false stalls on long moves. Until V2, the only way to drive it is
+  ENCODERS: IGNORED (`enc_check` 0) with SET NORTH / SET LEVEL after every power-up, and
+  azimuth cannot be trusted the + way round at all.
+- FIRMWARE CHANGES THE DATA ASKS FOR (none made yet beyond `$ENC` and the piece size):
+  1. ask for the magnet at the FIRST read, not after 25, so a start-up position is never
+     taken from a chip that then says it has no magnet;
+  2. a table per axis that takes the sensor's repeatable error out, filled by a sweep
+     against the step count (elevation: 0.15 degrees left after four harmonics), or failing
+     that a wider `stall_deg` by default and no re-base at rest from a sensor known to be out;
+  3. `enc_check` as two separate switches, and encoders readable while not in use (`$ENC`
+     now does the second);
+  4. the scale measured over whole turns of the sensor, in MEASURE too (`measure_axis` jogs
+     for four seconds: on these sensors that gave a wrong answer three times, mine included);
+  5. a stall that the sensor can see should not need a good sensor: the azimuth axis stood
+     still for 775 counted degrees and with `enc_check` 0 nothing noticed. Even a poor
+     sensor shows "not moving at all".
+- In Hertzmes: after REBOOT or an update over Bluetooth allow about 25 s before the port
+  answers; MEASURE as above; a SENSORS read-out from `$ENC`.
+- 1,181 tests by the end of that day (about 4 min 30 s); checks 13 and 33 pass. In two of
+  the three full runs `test_direct.py::test_a_station_calling_through_the_modem_is_served`
+  failed at its line 369 (`a.ptt[0] is True and wait(... a.ptt[-1] is False)`), and every
+  other test passed; alone it passed six times running and the file passes alone. It did
+  not fail on 2026-12-05. Nothing of the rotator work is on that path: taken as a race in
+  the test or in `tnc` keying order under load, NOT LOOKED INTO. Offer it.
+  NOTHING OF THAT DAY WAS COMMITTED: the user had not asked.
+
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no
   encoders, `FAULT=ENC_AZ`, `ENCAZ=0.0`, `ENCEL=0.0`, `BATT=0.8V` (floating GPIO 34) and a

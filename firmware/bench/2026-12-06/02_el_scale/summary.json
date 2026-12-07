@@ -1,0 +1,102 @@
+{
+ "where": "COM5",
+ "started": "2026-12-06 11:18:33",
+ "phases": [
+  "scale"
+ ],
+ "settings_found": {
+  "az_spd": 26.6667,
+  "el_spd": 22.2222,
+  "az_mdir": 1.0,
+  "el_mdir": 1.0,
+  "az_edir": 1.0,
+  "el_edir": 1.0,
+  "az_zero": 0.0,
+  "el_zero": 0.0,
+  "az_vmax": 6.0,
+  "el_vmax": 15.0,
+  "az_min": 0.0,
+  "az_max": 90.0,
+  "el_min": 0.0,
+  "el_max": 90.0,
+  "accel": 60.0,
+  "jog_v": 6.0,
+  "stall_deg": 4.0,
+  "timeout_s": 5.0,
+  "batt_min": 0.0,
+  "cal": 0.0,
+  "enc_check": 1.0
+ },
+ "scale": {
+  "el": {
+   "spd_before": 22.2222,
+   "legs": [
+    {
+     "dir": 1,
+     "samples": 152,
+     "counted_deg": 148.4,
+     "encoder_deg": 137.2,
+     "slope": 0.92424,
+     "fit_rms_deg": 3.775,
+     "state_end": "IDLE",
+     "fault_end": "NONE"
+    },
+    {
+     "dir": -1,
+     "samples": 138,
+     "counted_deg": -136.1,
+     "encoder_deg": -124.4,
+     "slope": 0.90521,
+     "fit_rms_deg": 3.44,
+     "state_end": "IDLE",
+     "fault_end": "NONE"
+    }
+   ],
+   "encoder_per_count": 0.91514,
+   "same_direction": true,
+   "spd_measured": 24.283
+  }
+ },
+ "applied": {
+  "el_spd": 24.283
+ },
+ "missed_answers": 0,
+ "settings_left": {
+  "az_spd": 26.6667,
+  "el_spd": 24.283,
+  "az_mdir": 1.0,
+  "el_mdir": 1.0,
+  "az_edir": 1.0,
+  "el_edir": 1.0,
+  "az_zero": 0.0,
+  "el_zero": 0.0,
+  "az_vmax": 6.0,
+  "el_vmax": 15.0,
+  "az_min": 0.0,
+  "az_max": 90.0,
+  "el_min": 0.0,
+  "el_max": 90.0,
+  "accel": 60.0,
+  "jog_v": 6.0,
+  "stall_deg": 4.0,
+  "timeout_s": 5.0,
+  "batt_min": 0.0,
+  "cal": 0.0,
+  "enc_check": 1.0
+ },
+ "final_stat": {
+  "STATE": "IDLE",
+  "FAULT": "NONE",
+  "CAL": "0",
+  "AZ": 180.0,
+  "AZU": 180.0,
+  "EL": -81.7,
+  "TAZ": 180.0,
+  "TEL": -81.7,
+  "ENCAZ": 22.1,
+  "ENCEL": -81.7,
+  "BATT": 0.8
+ },
+ "commands_sent": 405,
+ "seconds": 28.5
+}

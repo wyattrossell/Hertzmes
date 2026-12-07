@@ -28,7 +28,7 @@ sys.excepthook = _hook
 from hertzmes import fwloader
 from hertzmes.ui.context import Ctx
 from hertzmes.ui.main_window import MainWindow
-from hertzmes.ui.rotator_tools import FirmwareLoader, RotatorTools
+from hertzmes.ui.rotator_tools import FirmwareLoader, RotatorTools, SensorsDialog
 
 app = QApplication([])
 app.setStyle("Fusion")
@@ -204,6 +204,49 @@ def tools_script():
     click(dlg, "ENCODERS")                                   # back on needs no confirmation
     until(lambda: dlg.enc_btn.text() == "ENCODERS: USED", 3, "encoders used again")
 
+    # ---- SENSORS: what each angle sensor says about its magnet, live ---------------------------------------
+    def sensors_script():
+        sd = next(w for w in app.topLevelWidgets() if isinstance(w, SensorsDialog) and w.isVisible())
+        word = lambda axis: sd.rows[axis]["word"].text()
+        until(lambda: word("az") == "GOOD" and word("el") == "GOOD", 4, "both sensors good")
+        fits(sd, "sensors")
+        assert "gain 64 of 128" in sd.rows["az"]["numbers"].text() and sd.rows["az"]["gain"].value() == 64
+        assert "one whole turn" in sd.rows["az"]["centre"].text()
+        sim.enc_dead.add("el")                               # a sensor with a wire off
+        until(lambda: word("el") == "NOT ANSWERING", 3, "elevation sensor gone")
+        assert "four wires" in sd.rows["el"]["advice"].text() and word("az") == "GOOD"
+        sim.enc_dead.clear()
+        until(lambda: word("el") == "GOOD", 3, "elevation sensor back")
+        b = sd.jog_btns[("az", 1)]                           # turn the axis while watching
+        QTest.mousePress(b, Qt.LeftButton)
+        until(lambda: sd.watch["az"].turned > 3, 6, "the sensor seen turning")
+        QTest.mouseRelease(b, Qt.LeftButton)
+        sd.watch["az"].turned = 400.0                        # as after a whole turn
+        until(lambda: "CENTRED" in sd.rows["az"]["centre"].text(), 3, "centring judged")
+        sd.grab().save(os.path.join(out, "tools_sensors.png"))
+        seen["sensors_width"] = win.width()
+        click(sd, "START OVER")
+        assert sd.watch["az"].turned == 0
+        click(sd, "CLOSE")
+
+    QTimer.singleShot(300, sensors_script)
+    click(dlg, "SENSORS")
+    assert seen.get("sensors_width") == 853
+    ctx.rotor.version = "OpenRotator 1.2.0"                  # a controller from before $ENC
+
+    def old_sensors_script():
+        sd = next(w for w in app.topLevelWidgets() if isinstance(w, SensorsDialog) and w.isVisible())
+        assert sd.rows["az"]["word"].text() == "NOT AVAILABLE" and "1.2.1" in sd.note.text()
+        assert "FIRMWARE tab" in sd.note.text() and not sd.timer.isActive()
+        seen["old_sensors"] = True
+        click(sd, "CLOSE")
+
+    QTimer.singleShot(300, old_sensors_script)
+    click(dlg, "SENSORS")
+    assert seen.get("old_sensors")
+    ctx.rotor.version = "OpenRotator 1.2.1"
+    until(lambda: not sim._moving(), 4, "the jog stopped")
+
     # ---- SETTINGS -----------------------------------------------------------------------------------------
     dlg.tabs.setCurrentIndex(2)
     pump(0.2)
@@ -280,11 +323,11 @@ def tools_script():
     pump(0.2)
     fits(dlg, "firmware")
     info = dlg.fw_info.text()
-    assert "running OpenRotator 1.2.0" in info and "ready-built OpenRotator 1.2.0" in info and "OLDER" not in info
+    assert "running OpenRotator 1.2.1" in info and "ready-built OpenRotator 1.2.1" in info and "OLDER" not in info
     assert dlg.loader_btn.isEnabled() and dlg.update_btn.isEnabled() and "no BOOT button" in info
     dlg.grab().save(os.path.join(out, "tools_firmware.png"))
     # update over the link the rotator is connected by: confirm, watch it go, the controller restarts
-    answer(dlg, "CANCEL", ["1.2.0", "motors", "keeps the firmware it has", "settings are kept"])
+    answer(dlg, "CANCEL", ["1.2.1", "motors", "keeps the firmware it has", "settings are kept"])
     click(dlg, "UPDATE OVER THIS LINK")
     assert not sim.updates and not dlg._updating
     sim.next_version = "1.2.1"
@@ -396,7 +439,7 @@ def loader_ok(dlg):
     fits(dlg, "loader")
     assert dlg.port.currentData() == "COM99" and dlg.keep.isChecked()
     assert dlg.keep.text() == "KEEP CONTROLLER SETTINGS" and dlg.load_btn.isEnabled()
-    assert any("Nothing is downloaded" in lb.text() and "1.2.0" in lb.text() for lb in dlg.findChildren(QLabel))
+    assert any("Nothing is downloaded" in lb.text() and "1.2.1" in lb.text() for lb in dlg.findChildren(QLabel))
     dlg.grab().save(os.path.join(out, "loader_idle.png"))
     click(dlg, "LOAD FIRMWARE")
     until(lambda: dlg.status.text().startswith("HOLD THE BOOT BUTTON"), 6, "asked for BOOT")

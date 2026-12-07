@@ -830,7 +830,12 @@ changed. What is different for this rotator:
     calibration; USB or Bluetooth link only, because the controller has no jog command on
     its network port), MEASURE for each axis, FLIP buttons for motor and encoder direction,
     and BATTERY CHECK off for a controller with no battery sense wire. A live line shows
-    the motor count beside the encoder reading.
+    the motor count beside the encoder reading. SENSORS opens a live read-out of the two
+    angle sensors for placing their magnets: for each one a word (GOOD, USABLE, TOO WEAK,
+    TOO STRONG, NO MAGNET, NOT ANSWERING), what to do about it, the gain the chip is using
+    (the bar; about the middle is right) and the field strength. Turn an axis one whole
+    turn with the jog buttons there and it says whether the magnet is centred: on a centred
+    magnet the field strength hardly changes on the way round. It needs firmware 1.2.1.
   - SETTINGS: every value stored in the controller, with what it is for; change one,
     reload, FACTORY DEFAULTS, RESTART.
   - FIRMWARE: the version on the controller, the version included, and the loader.
@@ -838,7 +843,8 @@ changed. What is different for this rotator:
   `firmware/OpenRotator/OpenRotator.ino`; if the controller is older you are told where
   that file is. Nothing is downloaded.
 
-The firmware (version 1.2.0) is in `firmware/OpenRotator/OpenRotator.ino`. It is for an
+The firmware (version 1.2.1; it adds `$ENC`, which prints what each angle sensor says about its
+magnet) is in `firmware/OpenRotator/OpenRotator.ino`. It is for an
 ESP32 DevKit (ESP32-WROOM-32) with two NEMA 17 steppers on TMC2209 STEP/DIR drivers and two
 AS5600 encoders on the output axes; the pin list is at the top of the file,
 `rotator_wiring.svg` is the wiring diagram and `OpenRotator - Connection List.pdf` lists
@@ -962,9 +968,21 @@ logic run. Not yet achieved or tried: a motor actually turning under control, ca
 MEASURE, and the Ethernet link. Since then: both motors have turned, the loader has
 written a real board, and on 5 December 2026 the azimuth axis was driven 60 degrees each
 way with its encoder agreeing to a tenth of a degree (which showed the steps-per-degree
-setting to be about 124.44 for that build, not the default 26.67). FIRMWARE 1.2.0 HAS NOT
-BEEN ON A BOARD YET: Bluetooth, WiFi, joining a router, the name on the network and the
-update over a link are tested only against the simulated controller.
+setting to be about 124.44 for that build, not the default 26.67; that figure has since
+turned out to be wrong, see below). On 6 December 2026 firmware 1.2.0 ran on the finished
+rotator over Bluetooth, on battery: the link was quick and never missed an answer, and
+elevation went round a whole turn without losing a step (22.0 steps a degree, 1.7 degrees of
+backlash, clean up to 30 degrees a second). Both angle sensors, though, read unevenly round
+the turn (elevation by up to about 16 degrees, azimuth far worse and losing its magnet for
+much of the turn), because the magnets are off centre and too far from the chips; until the
+printed parts are revised the sensors cannot be trusted. The azimuth figure of 124.44 steps
+a degree was confirmed over four whole turns, but that day azimuth also lost most of its
+motion one way round, which is not explained yet. Firmware 1.2.1 was then loaded over
+Bluetooth (the first update over a link on a real board: about five minutes), after a
+fault was found and put right: the controller's Bluetooth side drops anything past 512
+bytes, so pieces are now small there. `devtools/rotor_survey.py` is the test that found
+all this (it moves both motors), and its records are in `firmware/bench/`. Not tried on a
+board yet: WiFi, joining a router, the name on the network.
 
 ## Encryption and the rules
 

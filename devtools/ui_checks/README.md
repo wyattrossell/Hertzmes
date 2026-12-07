@@ -214,9 +214,10 @@ falling off the end, and look at its exit code: `os._exit` crashed on the way ou
 
 No screen check touches a real radio. Checks of a connected radio are done by hand with
 `devtools/cat_check.py` (never keys).
-- `33_rotator_setup_tools.py` drives ROTATOR TOOLS (jog, measure, flips, settings) against a
-  simulated rotator that is built wrong on purpose, and the firmware loader against a
-  stand-in board. No serial port is opened; about 40 seconds.
+- `33_rotator_setup_tools.py` drives ROTATOR TOOLS (jog, measure, flips, settings, the SENSORS
+  read-out, network, an update over the link) against a simulated rotator that is built
+  wrong on purpose, and the firmware loader against a stand-in board. No serial port is
+  opened; about 45 seconds.
 
 Since December 2026 the RIG and MAP pages run the radio's sound (and the RIG page an SDR receiver) while
 they are showing. A check that wants to see the sound or the receiver let go has to leave for a page that

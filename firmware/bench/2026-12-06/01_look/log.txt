@@ -1,0 +1,12 @@
+Settings as found: {'az_spd': 26.6667, 'el_spd': 22.2222, 'az_mdir': 1.0, 'el_mdir': 1.0, 'az_edir': 1.0, 'el_edir': 1.0, 'az_zero': 0.0, 'el_zero': 0.0, 'az_vmax': 6.0, 'el_vmax': 15.0, 'az_min': 0.0, 'az_max': 90.0, 'el_min': 0.0, 'el_max': 90.0, 'accel': 60.0, 'jog_v': 6.0, 'stall_deg': 4.0, 'timeout_s': 5.0, 'batt_min': 0.0, 'cal': 0.0, 'enc_check': 1.0}
+== look: who it is and how the link behaves
+   OpenRotator 1.2.0
+   WIFI mode=1 ap=Rotator-C4FC ip=192.168.4.1 sta_ip=0.0.0.0 joined=0 ssid=
+   BT on name=Rotator-C4FC  rotctld port 4533
+   STATE=FAULT FAULT=ENC_AZ CAL=0 AZ=22.3 AZU=22.3 EL=-95.1 TAZ=22.3 TEL=-95.1 ENCAZ=22.1 ENCEL=-95.1 BATT=0.8
+   $STAT round trip: {'n': 60, 'min': 8, 'median': 13, 'p90': 40, 'max': 71, 'missed': 0}
+== rest: the encoders with the drivers off, then on (nothing moves)
+   drivers off: az {'n': 199, 'first': 22.1, 'span': 0.0, 'sd': 0.0, 'mean_off': 0.0}  el {'n': 199, 'first': -95.1, 'span': 0.1, 'sd': 0.039, 'mean_off': 0.019}  faults ['ENC_AZ']
+   drivers on : az {'n': 198, 'first': 22.1, 'span': 0.0, 'sd': 0.0, 'mean_off': 0.0}  el {'n': 198, 'first': -95.1, 'span': 0.1, 'sd': 0.04, 'mean_off': 0.02}  faults ['ENC_AZ']
+Settings left: {'az_spd': 26.6667, 'el_spd': 22.2222, 'az_mdir': 1.0, 'el_mdir': 1.0, 'az_edir': 1.0, 'el_edir': 1.0, 'az_zero': 0.0, 'el_zero': 0.0, 'az_vmax': 6.0, 'el_vmax': 15.0, 'az_min': 0.0, 'az_max': 90.0, 'el_min': 0.0, 'el_max': 90.0, 'accel': 60.0, 'jog_v': 6.0, 'stall_deg': 4.0, 'timeout_s': 5.0, 'batt_min': 0.0, 'cal': 0.0, 'enc_check': 1.0}
+Final: {'STATE': 'FAULT', 'FAULT': 'ENC_AZ', 'CAL': '0', 'AZ': 22.3, 'AZU': 22.3, 'EL': -95.1, 'TAZ': 22.3, 'TEL': -95.1, 'ENCAZ': 22.1, 'ENCEL': -95.1, 'BATT': 0.8}

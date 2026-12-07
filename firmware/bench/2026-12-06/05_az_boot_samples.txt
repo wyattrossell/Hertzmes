@@ -1,0 +1,25 @@
+--- 11:36:39 step 45.0 x 8
+set: OK az_spd=124.44 | OK az_min=-3420 | OK az_max=3780 | OK az_vmax=10
+count     0.0   ENCAZ at start-up   22.1   AZ   22.1  ENCEL   -74.0  state FAULT/ENC_AZ then FAULT/ENC_AZ   back on the link after 24.9 s
+count    45.0   ENCAZ at start-up   35.6   AZ   35.5  ENCEL   -74.1  state IDLE/NONE then IDLE/NONE   back on the link after 26.2 s
+count    90.0   ENCAZ at start-up   42.0   AZ   41.9  ENCEL   -74.2  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count   135.0   ENCAZ at start-up   46.8   AZ   46.8  ENCEL   -74.2  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count   180.0   ENCAZ at start-up   53.3   AZ   53.4  ENCEL   -74.2  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count   225.0   ENCAZ at start-up   68.1   AZ   68.1  ENCEL   -74.3  state FAULT/ENC_AZ then FAULT/ENC_AZ   back on the link after 24.8 s
+count   270.0   ENCAZ at start-up  106.4   AZ  106.3  ENCEL   -74.4  state FAULT/ENC_AZ then FAULT/ENC_AZ   back on the link after 25.0 s
+count   315.0   ENCAZ at start-up  169.0   AZ  169.0  ENCEL   -74.4  state FAULT/ENC_AZ then FAULT/ENC_AZ   back on the link after 24.9 s
+count   360.0   ENCAZ at start-up  198.5   AZ  198.5  ENCEL   -74.4  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+left: STATE=IDLE FAULT=NONE CAL=0 AZ=198.5 AZU=198.5 EL=-74.5 TAZ=198.5 TEL=-74.5 ENCAZ=198.5 ENCEL=-74.5 BATT=0.8V VER=1.2.0
+--- 11:42:01 step 45.0 x 9
+set: OK az_spd=124.44 | OK az_min=-3420 | OK az_max=3780 | OK az_vmax=10
+count     0.0   ENCAZ at start-up  198.5   AZ  198.5  ENCEL   -74.5  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count    45.0   ENCAZ at start-up  211.8   AZ  211.8  ENCEL   -74.5  state IDLE/NONE then IDLE/NONE   back on the link after 24.8 s
+count    90.0   ENCAZ at start-up  220.3   AZ  220.4  ENCEL   -74.5  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count   135.0   ENCAZ at start-up  229.4   AZ  229.5  ENCEL   -74.5  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count   180.0   ENCAZ at start-up  241.3   AZ  241.3  ENCEL   -74.5  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count   225.0   ENCAZ at start-up  268.2   AZ  268.2  ENCEL   -74.6  state FAULT/ENC_AZ then FAULT/ENC_AZ   back on the link after 24.9 s
+count   270.0   ENCAZ at start-up  348.0   AZ  348.0  ENCEL   -74.6  state FAULT/ENC_AZ then FAULT/ENC_AZ   back on the link after 26.2 s
+count   315.0   ENCAZ at start-up   25.1   AZ   25.0  ENCEL   -74.6  state FAULT/ENC_AZ then FAULT/ENC_AZ   back on the link after 25.0 s
+count   360.0   ENCAZ at start-up   36.8   AZ   36.8  ENCEL   -74.7  state IDLE/NONE then IDLE/NONE   back on the link after 24.9 s
+count   405.0   ENCAZ at start-up   43.1   AZ   43.0  ENCEL   -74.7  state IDLE/NONE then IDLE/NONE   back on the link after 24.8 s
+left: STATE=IDLE FAULT=NONE CAL=0 AZ=43.0 AZU=403.0 EL=-74.7 TAZ=403.0 TEL=-74.7 ENCAZ=43.1 ENCEL=-74.7 BATT=0.8V VER=1.2.0

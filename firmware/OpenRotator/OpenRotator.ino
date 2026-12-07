@@ -16,6 +16,19 @@
   (arduino-cli: esp32:esp32:esp32:PartitionScheme=min_spiffs).
   No third-party libraries.
 
+  1.2.1 (2026-12-06)
+   - $ENC: what each AS5600 says for itself, whatever enc_check is, for placing
+     the magnets: the raw angle, the status byte (20 = magnet detected,
+     10 = too weak, 08 = too strong; a good one reads 20), the gain the chip
+     had to use (0 to 128 on 3.3 V: about the middle is right, 128 means the
+     field is too weak, 0 too strong) and the field's magnitude. One line:
+       ENC AZ raw=123.40 st=20 agc=61 mag=1830 EL raw=...
+     An encoder that does not answer on its bus reads raw=ERR.
+   - Firmware update over Bluetooth: the pieces are 256 bytes there (1024 on
+     the other links; "OK FW chunk=n" says which). The Bluetooth library keeps
+     512 incoming bytes and drops the rest, so with 1.2.0 a 1024-byte piece
+     never arrived whole and the update gave up ("nothing arrived").
+
   1.2.0 (2026-12-05)
    - Bluetooth and WiFi are back in the build. Ethernet stays out (no W5500
      is fitted, and the build with all three went silent on the wired board).
@@ -67,7 +80,7 @@
 #include <ESPmDNS.h>
 
 #define FW_NAME    "OpenRotator"
-#define FW_VERSION "1.2.0"
+#define FW_VERSION "1.2.1"
 
 // ---------------------------------------------------------------- features
 // 2026-11-26: all three off for first light on the simplified build. Bringing up
@@ -104,6 +117,7 @@
 #define TICK_HZ       20000u      // step-generator interrupt rate
 #define MAX_TCP       3
 #define FW_CHUNK      1024u       // firmware update: bytes per piece
+#define FW_CHUNK_BT   256u        // ... over Bluetooth, whose receive queue holds 512 bytes and drops the rest
 #define FW_TIMEOUT_MS 10000u      // firmware update: give up after this long with nothing arriving
 
 // How azimuth targets are planned (see planAz)
@@ -589,11 +603,15 @@ static void firmwareUpdate(Channel &ch, char *arg) {
     return;
   }
   Update.setMD5(md5);
-  snprintf(b, sizeof b, "OK FW chunk=%u\r\n", (unsigned)FW_CHUNK);
+  uint32_t chunk = FW_CHUNK;
+#if USE_BLUETOOTH
+  if (&ch == &chBt) chunk = FW_CHUNK_BT;
+#endif
+  snprintf(b, sizeof b, "OK FW chunk=%u\r\n", (unsigned)chunk);
   out(ch, b);
   uint32_t got = 0;
   while (got < size) {
-    uint32_t want = size - got < FW_CHUNK ? size - got : FW_CHUNK, have = 0, t0 = millis();
+    uint32_t want = size - got < chunk ? size - got : chunk, have = 0, t0 = millis();
     while (have < want) {
       int n = ch.io->available();
       if (n > 0) {
@@ -616,7 +634,7 @@ static void firmwareUpdate(Channel &ch, char *arg) {
       return;
     }
     got += want;
-    digitalWrite(PIN_LED, (got / FW_CHUNK) & 1);
+    digitalWrite(PIN_LED, (got / 1024u) & 1);
     snprintf(b, sizeof b, "OK %u\r\n", (unsigned)got);
     out(ch, b);
   }
@@ -676,9 +694,26 @@ static void handleExt(Channel &ch, char *line) {
   if (!strcmp(line, "$VER"))  { out(ch, FW_NAME " " FW_VERSION "\r\n"); return; }
   if (!strcmp(line, "$NET"))  { printNet(ch); return; }
   if (!strcmp(line, "$HELP")) {
-    out(ch, "$STAT $VER $NET $GET $SET name value $DEFAULTS $NORTH $AZ=deg $LEVEL $EL=deg\r\n"
+    out(ch, "$STAT $VER $NET $ENC $GET $SET name value $DEFAULTS $NORTH $AZ=deg $LEVEL $EL=deg\r\n"
             "$MOTORS ON|OFF $CLEAR $WIFI OFF|AP [pass]|STA ssid pass $BT ON|OFF\r\n"
             "$ETH OFF|STATIC|DHCP $REBOOT $FW size md5   GS-232: C C2 B Waaa eee Maaa S A E R L U D\r\n");
+    return;
+  }
+  if (!strcmp(line, "$ENC")) {
+    // Straight from the chips, with no zero, no direction and no magnet rule applied.
+    int n = snprintf(b, sizeof b, "ENC");
+    for (int i = 0; i < 2; i++) {
+      uint16_t raw = 0, st = 0, agc = 0, mag = 0;
+      TwoWire &w = *encBus[i];
+      bool ok = as5600Read(w, 0x0C, 2, raw) && as5600Read(w, 0x0B, 1, st) &&
+                as5600Read(w, 0x1A, 1, agc) && as5600Read(w, 0x1B, 2, mag);
+      if (ok) n += snprintf(b + n, sizeof b - n, " %s raw=%.2f st=%02X agc=%u mag=%u", i == AZ ? "AZ" : "EL",
+                            (double)((raw & 0x0FFF) * (360.0f / 4096.0f)), (unsigned)(st & 0x38),
+                            (unsigned)agc, (unsigned)(mag & 0x0FFF));
+      else n += snprintf(b + n, sizeof b - n, " %s raw=ERR", i == AZ ? "AZ" : "EL");
+    }
+    snprintf(b + n, sizeof b - n, "\r\n");
+    out(ch, b);
     return;
   }
   if (!strcmp(line, "$GET")) {

@@ -1,0 +1,149 @@
+{
+ "where": "COM5",
+ "started": "2026-12-06 11:13:15",
+ "phases": [
+  "look",
+  "rest"
+ ],
+ "settings_found": {
+  "az_spd": 26.6667,
+  "el_spd": 22.2222,
+  "az_mdir": 1.0,
+  "el_mdir": 1.0,
+  "az_edir": 1.0,
+  "el_edir": 1.0,
+  "az_zero": 0.0,
+  "el_zero": 0.0,
+  "az_vmax": 6.0,
+  "el_vmax": 15.0,
+  "az_min": 0.0,
+  "az_max": 90.0,
+  "el_min": 0.0,
+  "el_max": 90.0,
+  "accel": 60.0,
+  "jog_v": 6.0,
+  "stall_deg": 4.0,
+  "timeout_s": 5.0,
+  "batt_min": 0.0,
+  "cal": 0.0,
+  "enc_check": 1.0
+ },
+ "ver": "OpenRotator 1.2.0",
+ "net": "WIFI mode=1 ap=Rotator-C4FC ip=192.168.4.1 sta_ip=0.0.0.0 joined=0 ssid=\nBT on name=Rotator-C4FC  rotctld port 4533",
+ "help": "$STAT $VER $NET $GET $SET name value $DEFAULTS $NORTH $AZ=deg $LEVEL $EL=deg\n$MOTORS ON|OFF $CLEAR $WIFI OFF|AP [pass]|STA ssid pass $BT ON|OFF\n$ETH OFF|STATIC|DHCP $REBOOT $FW size md5   GS-232: C C2 B Waaa eee Maaa S A E R L U D",
+ "first_stat": {
+  "STATE": "FAULT",
+  "FAULT": "ENC_AZ",
+  "CAL": "0",
+  "AZ": 22.3,
+  "AZU": 22.3,
+  "EL": -95.1,
+  "TAZ": 22.3,
+  "TEL": -95.1,
+  "ENCAZ": 22.1,
+  "ENCEL": -95.1,
+  "BATT": 0.8
+ },
+ "stat_round_trip_ms": {
+  "n": 60,
+  "min": 8,
+  "median": 13,
+  "p90": 40,
+  "max": 71,
+  "missed": 0
+ },
+ "ver_round_trip_ms": 8,
+ "missed_answers": 0,
+ "rest": {
+  "off": {
+   "az": {
+    "n": 199,
+    "first": 22.1,
+    "span": 0.0,
+    "sd": 0.0,
+    "mean_off": 0.0
+   },
+   "el": {
+    "n": 199,
+    "first": -95.1,
+    "span": 0.1,
+    "sd": 0.039,
+    "mean_off": 0.019
+   },
+   "faults": [
+    "ENC_AZ"
+   ],
+   "batt": {
+    "n": 199,
+    "first": 0.8,
+    "span": 0.0,
+    "sd": 0.0,
+    "mean_off": 0.0
+   }
+  },
+  "on": {
+   "az": {
+    "n": 198,
+    "first": 22.1,
+    "span": 0.0,
+    "sd": 0.0,
+    "mean_off": 0.0
+   },
+   "el": {
+    "n": 198,
+    "first": -95.1,
+    "span": 0.1,
+    "sd": 0.04,
+    "mean_off": 0.02
+   },
+   "faults": [
+    "ENC_AZ"
+   ],
+   "batt": {
+    "n": 198,
+    "first": 0.8,
+    "span": 0.0,
+    "sd": 0.0,
+    "mean_off": 0.0
+   }
+  }
+ },
+ "settings_left": {
+  "az_spd": 26.6667,
+  "el_spd": 22.2222,
+  "az_mdir": 1.0,
+  "el_mdir": 1.0,
+  "az_edir": 1.0,
+  "el_edir": 1.0,
+  "az_zero": 0.0,
+  "el_zero": 0.0,
+  "az_vmax": 6.0,
+  "el_vmax": 15.0,
+  "az_min": 0.0,
+  "az_max": 90.0,
+  "el_min": 0.0,
+  "el_max": 90.0,
+  "accel": 60.0,
+  "jog_v": 6.0,
+  "stall_deg": 4.0,
+  "timeout_s": 5.0,
+  "batt_min": 0.0,
+  "cal": 0.0,
+  "enc_check": 1.0
+ },
+ "final_stat": {
+  "STATE": "FAULT",
+  "FAULT": "ENC_AZ",
+  "CAL": "0",
+  "AZ": 22.3,
+  "AZU": 22.3,
+  "EL": -95.1,
+  "TAZ": 22.3,
+  "TEL": -95.1,
+  "ENCAZ": 22.1,
+  "ENCEL": -95.1,
+  "BATT": 0.8
+ },
+ "commands_sent": 473,
+ "seconds": 25.6
+}

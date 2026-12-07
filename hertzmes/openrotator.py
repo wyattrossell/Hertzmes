@@ -82,6 +82,7 @@ NORMAL_LIMITS = {"az_max": 540.0, "az_min": -180.0, "el_max": 90.0, "el_min": 0.
                  "az_vmax": 30.0, "el_vmax": 15.0, "jog_v": 6.0}
 SMALL_TRAVEL_FROM = "1.1.1"  # firmware that accepts azimuth travel under a full turn, and enc_check
 LINK_UPDATE_FROM = "1.2.0"   # firmware that takes a new program over any link ($FW), and one-axis enc_check
+SENSORS_FROM = "1.2.1"       # firmware with $ENC: what each angle sensor says about its magnet
 MEASURE_STALL_DEG = 400.0    # stall detection out of the way while a measurement compares motor and encoder
 STALL_OFF_ABOVE = 45.0       # a stall_deg this large means detection is effectively off
 
@@ -134,6 +135,133 @@ def describe(stat: dict) -> str:
     if azu is not None:
         parts.append(f"Cable azimuth {azu:.1f}°")
     return "   ".join(parts)
+
+
+# ---- the angle sensors themselves ($ENC) ------------------------------------------------
+# The AS5600's status bits, as the controller passes them on.
+ENC_DETECTED, ENC_WEAK, ENC_STRONG = 0x20, 0x10, 0x08
+ENC_GAIN_MAX = 128                   # the chip's gain on 3.3 V runs 0 to 128; at either end it has run out
+ENC_GAIN_GOOD = (32, 96)             # "about the middle" (my choice of band)
+ENC_CENTRED = 1.15                   # field strength may change this much round the turn and still count as centred
+AXIS_NAMES = {"az": "AZIMUTH", "el": "ELEVATION"}
+
+
+def parse_enc(line: str) -> dict:
+    """What $ENC says, as {"az": {...}, "el": {...}}; each axis has ok, and if it answered
+    raw (degrees), status, gain and field. {} if the line is not an $ENC answer."""
+    words = line.split()
+    if not words or words[0] != "ENC":
+        return {}
+    out: dict = {}
+    axis = None
+    for word in words[1:]:
+        if word in ("AZ", "EL"):
+            axis = word.lower()
+            out[axis] = {"ok": False}
+            continue
+        key, sep, value = word.partition("=")
+        if axis is None or not sep:
+            continue
+        try:
+            if key == "raw":
+                if value != "ERR":
+                    out[axis]["raw"] = float(value)
+                    out[axis]["ok"] = True
+            elif key == "st":
+                out[axis]["status"] = int(value, 16)
+            elif key == "agc":
+                out[axis]["gain"] = int(value)
+            elif key == "mag":
+                out[axis]["field"] = int(value)
+        except ValueError:
+            out[axis]["ok"] = False
+    for reading in out.values():
+        if not {"raw", "status", "gain", "field"} <= set(reading):
+            reading["ok"] = False
+    return out if "az" in out and "el" in out else {}
+
+
+def enc_verdict(reading: dict) -> tuple[str, str, str]:
+    """(word, kind, what to do) for one sensor. kind is "good", "warn" or "bad"."""
+    if not reading or not reading.get("ok"):
+        return ("NOT ANSWERING", "bad", "The controller cannot read this sensor at all: check its four wires "
+                                        "(power, ground, SDA, SCL).")
+    status, gain = reading["status"], reading["gain"]
+    if status & ENC_STRONG or gain <= 0:
+        return "TOO STRONG", "bad", "The magnet is too close to the chip: open the gap."
+    if not status & ENC_DETECTED:
+        return ("NO MAGNET", "bad", "The chip sees no usable magnet: bring the magnet closer and over the "
+                                    "middle of the chip. The controller raises an encoder fault like this.")
+    if status & ENC_WEAK or gain >= ENC_GAIN_MAX:
+        return ("TOO WEAK", "warn", "A magnet is seen but the chip is at full gain: bring the magnet closer "
+                                    "(0.5 to 3 mm from the chip's face) or use a stronger one.")
+    if not ENC_GAIN_GOOD[0] <= gain <= ENC_GAIN_GOOD[1]:
+        way = "a little closer" if gain > ENC_GAIN_GOOD[1] else "a little further away"
+        return "USABLE", "warn", f"It works, with little in hand: the magnet could be {way}."
+    return "GOOD", "good", "Strength is right. Turn the axis a whole turn to see whether it is centred."
+
+
+class EncWatch:
+    """One sensor followed while its axis is turned: how much the field strength changes
+    round the turn says how well the magnet is centred over the chip."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.lo = self.hi = None
+        self.turned = 0.0            # degrees of sensor angle swept so far (either way, added up)
+        self._last = None
+        self.worst = "good"
+
+    def add(self, reading: dict) -> None:
+        if not reading or not reading.get("ok"):
+            self.worst = "bad"
+            return
+        field, raw = reading["field"], reading["raw"]
+        self.lo = field if self.lo is None else min(self.lo, field)
+        self.hi = field if self.hi is None else max(self.hi, field)
+        if self._last is not None:
+            step = abs((raw - self._last + 180.0) % 360.0 - 180.0)
+            if step > 0.3:                       # not the last digit flickering at rest
+                self.turned += step
+        self._last = raw
+        kind = enc_verdict(reading)[1]
+        if kind == "bad" or (kind == "warn" and self.worst == "good"):
+            self.worst = kind
+
+    @property
+    def ratio(self) -> float | None:
+        if not self.lo or self.hi is None:
+            return None
+        return self.hi / self.lo
+
+    def text(self) -> str:
+        """One line on centring."""
+        if self.lo is None:
+            return "No reading yet."
+        seen = f"field strength {self.lo} to {self.hi}"
+        if self.turned < 350.0:
+            return (f"Turn this axis one whole turn to judge centring ({self.turned:.0f}° of sensor angle "
+                    f"seen so far; {seen}).")
+        ratio = self.ratio
+        if ratio is None:
+            return f"A whole turn seen; {seen}: the field vanished somewhere on the way round."
+        if ratio <= ENC_CENTRED:
+            return f"A whole turn seen; {seen}: it hardly changes, so the magnet is CENTRED."
+        return (f"A whole turn seen; {seen}: it changes {ratio:.1f} times over, so the magnet is OFF CENTRE "
+                "(or tilted). A sensor like this reads the angle unevenly round the turn.")
+
+
+def describe_enc(reading: dict) -> str:
+    """The numbers of one sensor, on one line."""
+    if not reading or not reading.get("ok"):
+        return "no answer from the sensor"
+    status = reading["status"]
+    bits = [word for bit, word in ((ENC_DETECTED, "magnet seen"), (ENC_WEAK, "too weak"), (ENC_STRONG, "too strong"))
+            if status & bit] or ["no magnet"]
+    return (f"angle {reading['raw']:.1f}°   gain {reading['gain']} of {ENC_GAIN_MAX}   "
+            f"field strength {reading['field']}   ({', '.join(bits)})")
 
 
 # ---- network settings -------------------------------------------------------------------
@@ -309,6 +437,16 @@ class _Extras:
 
     def reboot(self) -> str:
         return self._dollar("$REBOOT")
+
+    def encoders(self) -> dict:
+        """What each angle sensor says for itself ($ENC, firmware 1.2.1): see parse_enc."""
+        reply = self._dollar("$ENC")
+        out = parse_enc(reply)
+        if not out:
+            if "unknown" in reply.lower():
+                raise RigError(f"this controller's firmware has no sensor read-out (it came with {SENSORS_FROM})")
+            raise RigError(f"the controller's sensor read-out was not understood: {reply!r}")
+        return out
 
     # network settings: stored by the controller, in effect after its next restart
     def network(self) -> dict:

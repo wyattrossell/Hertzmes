@@ -36,6 +36,14 @@ PROGRAM_BAUD = 230400                # 460800 dropped data on a CH340 board
 BOOT_WAIT_S = 120.0
 APP_AT = 0x10000                     # where the program starts in the image
 LINK_CHUNK = 1024                    # the controller says its own size; this is only the upper limit
+# A controller's Bluetooth side keeps 512 incoming bytes and drops the rest (found on the
+# board, 2026-12-06: firmware 1.2.0 asks for 1024-byte pieces on every link and over
+# Bluetooth none arrived whole). So on a real serial port a piece bigger than SAFE_PIECE
+# goes out in parts of LINK_PART bytes with a pause between them. Firmware 1.2.1 asks
+# for 256-byte pieces over Bluetooth, which need none of this.
+SAFE_PIECE = 256
+LINK_PART = 128
+LINK_PART_GAP_S = 0.02
 
 
 class LoaderError(Exception):
@@ -325,9 +333,20 @@ def update_over_link(rotor, image: Image, reporter: Reporter | None = None, canc
     it was running."""
     from .rig.base import RigError
 
+    from .rig.transport import SerialTransport
+
     rep = reporter or Reporter()
     app = image.app()
     t, eol = rotor.t, rotor._eol
+    paced = isinstance(t, SerialTransport)       # a real port: it may be Bluetooth
+
+    def send(piece: bytes) -> None:
+        if not paced or len(piece) <= SAFE_PIECE:
+            t.write(piece)
+            return
+        for i in range(0, len(piece), LINK_PART):
+            t.write(piece[i:i + LINK_PART])
+            time.sleep(LINK_PART_GAP_S)
     kept = " The controller is still running the firmware it had."
 
     def line(timeout: float) -> str:
@@ -368,7 +387,7 @@ def update_over_link(rotor, image: Image, reporter: Reporter | None = None, canc
                 raise LoaderError("Cancelled. The controller gives up waiting after ten seconds." + kept
                                   + " Its motors are off: MOTORS ON when you are ready.")
             piece = app[sent:sent + chunk]
-            t.write(piece)
+            send(piece)
             sent += len(piece)
             reply = line(ack_timeout)
             if reply != f"OK {sent}":

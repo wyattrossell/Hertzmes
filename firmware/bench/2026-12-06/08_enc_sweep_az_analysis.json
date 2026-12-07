@@ -1,0 +1,43 @@
+{
+ "out": {
+  "samples": 5969,
+  "counted": 1499.8,
+  "sensor_turned": 161.5,
+  "note": "less than one sensor turn"
+ },
+ "back": {
+  "samples": 5978,
+  "counted": -1500.0,
+  "sensor_turned": -1576.3,
+  "whole_turns": 4,
+  "count_per_sensor_turn": 358.48,
+  "spread": 1.71,
+  "n_est": 4,
+  "true_steps_per_degree": 123.915,
+  "sensor_error_min": -74.6,
+  "sensor_error_max": 81.3,
+  "harmonic_amplitudes_deg": {
+   "1": 34.04,
+   "2": 18.52,
+   "3": 8.49,
+   "4": 2.13
+  },
+  "residual_rms_after_4_harmonics": 23.9,
+  "slowest_fastest_sensor_rate": [
+   -0.27,
+   5.58
+  ],
+  "status_counts": {
+   "30": 3597,
+   "10": 2381
+  },
+  "magnitude_min_max": [
+   145,
+   605
+  ],
+  "agc_min_max": [
+   128,
+   128
+  ]
+ }
+}

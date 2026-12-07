@@ -6,7 +6,7 @@ import threading
 
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QProgressBar,
-                               QTabWidget, QVBoxLayout, QWidget)
+                               QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import fwloader, openrotator
 from .widgets import TouchCombo, button, confirm, field, label, restyle, touch_scroll
@@ -186,9 +186,10 @@ class RotatorTools(QDialog):
         bench = QHBoxLayout()
         bench.setSpacing(6)
         self.enc_btn = button("", on_click=self._encoders)
+        self.sensors_btn = button("SENSORS", on_click=self._sensors)
         self.bench_limits = button("BENCH LIMITS", on_click=self._bench_limits)
         self.normal_limits = button("NORMAL LIMITS", on_click=lambda: self._run("apply", openrotator.NORMAL_LIMITS))
-        for b in (self.enc_btn, self.bench_limits, self.normal_limits):
+        for b in (self.enc_btn, self.sensors_btn, self.bench_limits, self.normal_limits):
             bench.addWidget(b, 1)
         hint = label("", "note")
         hint.setWordWrap(True)
@@ -204,7 +205,7 @@ class RotatorTools(QDialog):
         lay.addWidget(hint)
         lay.addStretch(1)
         self.setup_tools = [self.measure_az, self.measure_el, self.bench, *self.flip_btns.values(),
-                            self.enc_btn, self.bench_limits, self.normal_limits]
+                            self.enc_btn, self.bench_limits, self.normal_limits]      # SENSORS only asks: always on
         self.jog_only = [*self.jog_btns.values(), self.measure_az, self.measure_el]
         return w
 
@@ -447,6 +448,9 @@ class RotatorTools(QDialog):
         else:                                    # ignored, or one axis only (set on the SETTINGS tab): back to both
             self._run("set_param", ("enc_check", 1.0))
 
+    def _sensors(self) -> None:
+        SensorsDialog(self, self.ctx).exec()
+
     def _bench_limits(self) -> None:
         if confirm(self, self.BENCH, "SET BENCH LIMITS", danger=False, title="BENCH LIMITS?", width=560):
             self._run("apply", openrotator.BENCH_LIMITS)
@@ -633,6 +637,150 @@ class RotatorTools(QDialog):
         port = cfg.get("or_port_usb", "") if cfg.get("or_link") == "usb" else ""
         self.accept()                            # the loader needs the port this window's link is using
         FirmwareLoader(self.parent(), self.ctx, port).exec()
+
+
+class SensorsDialog(QDialog):
+    """What each angle sensor says about its magnet, live, for placing the magnets: a verdict
+    in a word, the numbers behind it, and (once the axis has been turned a whole turn) whether
+    the magnet is centred. Jog buttons are here so the axis can be turned while watching."""
+
+    EVERY_MS = 400
+    COLOURS = {"good": "ok", "warn": "accent", "bad": "tx"}        # names in the theme
+
+    def __init__(self, parent, ctx):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.ctx = ctx
+        rotor = self.rotor = ctx.rotor
+        self.watch = {"az": openrotator.EncWatch(), "el": openrotator.EncWatch()}
+        self.last: dict = {}
+        self._jogged = False
+        self._waiting = False
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 10, 14, 12)
+        lay.setSpacing(6)
+        lay.addWidget(label("ANGLE SENSORS", "caption"))
+        self.rows = {}
+        for axis in ("az", "el"):
+            word = label("...", "status")
+            word.setMinimumWidth(150)
+            numbers = label("", "note")
+            numbers.setWordWrap(True)
+            numbers.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            gain = QProgressBar()
+            gain.setRange(0, openrotator.ENC_GAIN_MAX)
+            gain.setTextVisible(False)
+            gain.setFixedHeight(12)
+            advice = label("", "note")
+            advice.setWordWrap(True)
+            advice.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            centre = label("", "note")
+            centre.setWordWrap(True)
+            centre.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            head = QHBoxLayout()
+            head.setSpacing(8)
+            head.addWidget(label(openrotator.AXIS_NAMES[axis], "caption"))
+            head.addWidget(word)
+            head.addWidget(numbers, 1)
+            lay.addLayout(head)
+            lay.addWidget(gain)
+            lay.addWidget(advice)
+            lay.addWidget(centre)
+            self.rows[axis] = {"word": word, "numbers": numbers, "gain": gain, "advice": advice, "centre": centre}
+        self.note = label("", "note")
+        self.note.setWordWrap(True)
+        self.note.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        lay.addWidget(self.note)
+        lay.addStretch(1)
+        jog = QHBoxLayout()
+        jog.setSpacing(6)
+        self.jog_btns = {}
+        for text, axis, direction in (("◄ AZ LEFT", "az", -1), ("AZ RIGHT ►", "az", 1),
+                                      ("▼ EL DOWN", "el", -1), ("EL UP ▲", "el", 1)):
+            b = button(text)
+            b.pressed.connect(lambda a=axis, d=direction: self._jog(a, d))
+            b.released.connect(lambda a=axis: rotor.tool("jog_stop", a))
+            b.setEnabled(rotor.can_jog and not rotor.pass_active)
+            self.jog_btns[(axis, direction)] = b
+            jog.addWidget(b, 1)
+        lay.addLayout(jog)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.again_btn = button("START OVER", on_click=self._again)
+        row.addWidget(self.again_btn, 1)
+        row.addWidget(button("CLOSE", "primary", on_click=self.accept), 1)
+        lay.addLayout(row)
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(760, win.width() - 40) if win else 760)
+
+        self.timer = QTimer(self)
+        self.timer.setInterval(self.EVERY_MS)
+        self.timer.timeout.connect(self._ask)
+        rotor.encChanged.connect(self._reading)
+        rotor.connectionChanged.connect(self._connection)
+        self.finished.connect(self._closing)
+        self.usable = not openrotator.version_older(rotor.version, openrotator.SENSORS_FROM)
+        if self.usable:
+            self.note.setText("Aim for GOOD on both, with a gain bar near the middle and a field strength that "
+                              "hardly changes while the axis goes round. The jog buttons turn an axis slowly "
+                              "while they are held"
+                              + ("." if rotor.can_jog else " (on the USB or Bluetooth link only)."))
+            self.timer.start()
+            self._ask()
+        else:
+            self.note.setText(f"This controller's firmware ({_version_text(rotor.version)}) cannot report on its "
+                              f"sensors: that came with {openrotator.SENSORS_FROM}. Load the included firmware "
+                              "from the FIRMWARE tab.")
+            for row_ in self.rows.values():
+                row_["word"].setText("NOT AVAILABLE")
+
+    def _ask(self) -> None:
+        if not self._waiting and self.rotor.connected:
+            self._waiting = True
+            self.rotor.tool("enc")
+
+    def _reading(self, enc: dict) -> None:
+        self._waiting = False
+        if "error" in enc:
+            self.note.setText(enc["error"][:1].upper() + enc["error"][1:] + ".")
+            return
+        self.last = enc
+        for axis, row in self.rows.items():
+            reading = enc.get(axis, {})
+            self.watch[axis].add(reading)
+            word, kind, advice = openrotator.enc_verdict(reading)
+            row["word"].setText(word)
+            colour = self.ctx.colors.get(self.COLOURS[kind], "")
+            row["word"].setStyleSheet(f"color: {colour}; font-weight: 700; font-size: 15px;" if colour else "")
+            row["numbers"].setText(openrotator.describe_enc(reading))
+            row["gain"].setValue(reading.get("gain", 0) if reading.get("ok") else 0)
+            row["advice"].setText(advice)
+            row["centre"].setText(self.watch[axis].text())
+
+    def _again(self) -> None:
+        for w in self.watch.values():
+            w.reset()
+        for row in self.rows.values():
+            row["centre"].setText("No reading yet.")
+
+    def _jog(self, axis: str, direction: int) -> None:
+        self._jogged = True
+        self.rotor.tool("jog", (axis, direction))
+
+    def _connection(self, on: bool) -> None:
+        if not on:
+            self.reject()
+
+    def _closing(self, _result) -> None:
+        self.timer.stop()
+        if self._jogged and self.rotor.connected:
+            self.rotor.tool("jog_stop", "")
+        try:
+            self.rotor.encChanged.disconnect(self._reading)
+            self.rotor.connectionChanged.disconnect(self._connection)
+        except (RuntimeError, TypeError):
+            pass
 
 
 class FirmwareLoader(QDialog):

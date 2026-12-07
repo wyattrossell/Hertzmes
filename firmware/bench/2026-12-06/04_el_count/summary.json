@@ -1,0 +1,150 @@
+{
+ "where": "COM5",
+ "started": "2026-12-06 11:30:45",
+ "phases": [
+  "count"
+ ],
+ "settings_found": {
+  "az_spd": 26.6667,
+  "el_spd": 22.003,
+  "az_mdir": 1.0,
+  "el_mdir": 1.0,
+  "az_edir": 1.0,
+  "el_edir": 1.0,
+  "az_zero": 0.0,
+  "el_zero": 0.0,
+  "az_vmax": 6.0,
+  "el_vmax": 15.0,
+  "az_min": 0.0,
+  "az_max": 90.0,
+  "el_min": 0.0,
+  "el_max": 90.0,
+  "accel": 60.0,
+  "jog_v": 6.0,
+  "stall_deg": 4.0,
+  "timeout_s": 5.0,
+  "batt_min": 0.0,
+  "cal": 0.0,
+  "enc_check": 1.0
+ },
+ "count_el": {
+  "backlash": {
+   "from_below": [
+    44.0,
+    44.0,
+    44.0,
+    44.0
+   ],
+   "from_above": [
+    45.7,
+    45.7,
+    45.7,
+    45.7
+   ],
+   "backlash_deg": 1.7
+  },
+  "speed": [
+   {
+    "vmax": 10,
+    "out_s": 14.28,
+    "back_s": 14.25,
+    "drift_deg": 0.0
+   },
+   {
+    "vmax": 15,
+    "out_s": 9.68,
+    "back_s": 9.73,
+    "drift_deg": 0.0
+   },
+   {
+    "vmax": 20,
+    "out_s": 7.46,
+    "back_s": 7.47,
+    "drift_deg": -0.02
+   },
+   {
+    "vmax": 30,
+    "out_s": 5.3,
+    "back_s": 5.6,
+    "drift_deg": -0.1
+   },
+   {
+    "vmax": 45,
+    "out_s": 4.34,
+    "back_s": 4.31,
+    "drift_deg": 7.9,
+    "lost_steps": true
+   }
+  ],
+  "best_vmax": 30,
+  "accel": [
+   {
+    "accel": 60,
+    "vmax": 30,
+    "out_s": 5.59,
+    "back_s": 5.6,
+    "drift_deg": 0.02
+   },
+   {
+    "accel": 120,
+    "vmax": 30,
+    "out_s": 5.05,
+    "back_s": 5.04,
+    "drift_deg": 0.02
+   },
+   {
+    "accel": 240,
+    "vmax": 30,
+    "out_s": 4.93,
+    "back_s": 4.92,
+    "drift_deg": 0.05
+   },
+   {
+    "accel": 480,
+    "vmax": 30,
+    "out_s": 4.86,
+    "back_s": 4.86,
+    "drift_deg": -0.03
+   }
+  ]
+ },
+ "missed_answers": 0,
+ "settings_left": {
+  "az_spd": 26.6667,
+  "el_spd": 22.003,
+  "az_mdir": 1.0,
+  "el_mdir": 1.0,
+  "az_edir": 1.0,
+  "el_edir": 1.0,
+  "az_zero": 0.0,
+  "el_zero": 0.0,
+  "az_vmax": 6.0,
+  "el_vmax": 15.0,
+  "az_min": 0.0,
+  "az_max": 90.0,
+  "el_min": 0.0,
+  "el_max": 90.0,
+  "accel": 60.0,
+  "jog_v": 6.0,
+  "stall_deg": 4.0,
+  "timeout_s": 5.0,
+  "batt_min": 0.0,
+  "cal": 0.0,
+  "enc_check": 1.0
+ },
+ "final_stat": {
+  "STATE": "IDLE",
+  "FAULT": "NONE",
+  "CAL": "0",
+  "AZ": 180.0,
+  "AZU": 180.0,
+  "EL": -73.8,
+  "TAZ": 180.0,
+  "TEL": -73.8,
+  "ENCAZ": 22.1,
+  "ENCEL": -73.8,
+  "BATT": 0.8
+ },
+ "commands_sent": 5849,
+ "seconds": 302.1
+}
