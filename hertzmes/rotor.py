@@ -179,6 +179,7 @@ class RotorManager(QObject):
     measureDone = Signal(object)                 # dict from openrotator.measure_axis
     netChanged = Signal(object)                  # dict from openrotator.parse_net (the controller's radio links)
     encChanged = Signal(object)                  # dict from openrotator.parse_enc, or {"error": words}
+    telemetryChanged = Signal(object)            # rotor_tlm.Telemetry from a V2 controller; None when it stops
     fwProgress = Signal(float, str)              # an update over the link: fraction done, what is happening
     passChanged = Signal(bool)                   # a satellite pass is being tracked
 
@@ -206,6 +207,15 @@ class RotorManager(QObject):
         self.params: dict = {}
         self.net: dict = {}
         self.fw_cancel = False           # set by the tools window to abandon an update over the link
+        # a V2 controller's telemetry (GPS, heading, battery): pushed on its port 4534 when the
+        # link is a network one, asked for with $TLM on the control link otherwise
+        self.tlm = None
+        self.has_telemetry = False
+        self._tlm_at = 0.0
+        self._tlm_every = 1.0
+        self._tlm_fails = 0
+        self._tlm_pushed = 0.0
+        self._tlm_reader = None
         self._refusal = ("", 0.0)
         self._battery_warned = False
         self._q: queue.Queue = queue.Queue()
@@ -289,6 +299,14 @@ class RotorManager(QObject):
             self.net = rotor.network()
             self.netChanged.emit(dict(self.net))
             return
+        if name == "scan":                       # a V2 controller looks at its own sensors
+            try:
+                lines = rotor.scan()
+            except RigError as e:
+                self.toolDone.emit(name, False, str(e))
+                raise
+            self.toolDone.emit(name, not lines[-1].startswith("ERR"), "\n".join(lines))
+            return
         if name == "fw_update":
             self._fw_update(rotor)
             return
@@ -351,7 +369,11 @@ class RotorManager(QObject):
 
         self.fw_cancel = False
         try:
-            image = fwloader.load_image()
+            board = openrotator.family(self.version)
+            image = fwloader.load_image(family=board)        # only ever this board's own firmware
+            if image.family != board:
+                raise fwloader.LoaderError(f"The ready-built firmware found is for another board "
+                                           f"({image.version}); this controller runs {self.version}.")
             fwloader.update_over_link(rotor, image, Rep(), cancelled=lambda: self.fw_cancel)
         except fwloader.LoaderError as e:
             self.toolDone.emit("fw_update", False, str(e))
@@ -369,7 +391,7 @@ class RotorManager(QObject):
                 continue
         if version:
             self.version = version
-            self.firmware_note = openrotator.firmware_notice(version, openrotator.bundled_version())
+            self.firmware_note = openrotator.notice_for(version)
             self.toolDone.emit("fw_update", True, f"Updated. The controller restarted and is running {version}.")
             self._read_status()
             return
@@ -468,7 +490,10 @@ class RotorManager(QObject):
                 self.version = rotor.version()
             except RigError:
                 self.version = ""                # an odd reply here is no reason to refuse the link
-            self.firmware_note = openrotator.firmware_notice(self.version, openrotator.bundled_version())
+            self.firmware_note = openrotator.notice_for(self.version)
+            if openrotator.parse_version(self.version) and not openrotator.version_older(
+                    self.version, openrotator.TELEMETRY_FROM):
+                self._start_telemetry(cfg)
         self.connected = True
         self.connectionChanged.emit(True)
         if rotor.extended:
@@ -476,7 +501,49 @@ class RotorManager(QObject):
             if self.firmware_note:
                 self.info.emit(self.firmware_note)
 
+    def _start_telemetry(self, cfg: dict) -> None:
+        from . import openrotator, rotor_tlm
+        from .rig.transport import parse_hostport
+
+        link = cfg.get("or_link", "usb")
+        self.has_telemetry = True
+        self._tlm_every = 3.0 if link == "usb" else 1.0      # a line takes over half a second at 9600 baud
+        self._tlm_at, self._tlm_fails = 0.0, 0
+        if link in openrotator.NETWORK_LINKS:
+            host, _ = parse_hostport(cfg.get(f"or_host_{link}") or openrotator.DEFAULT_HOSTS[link], 4533)
+            port = int(cfg.get("or_tlm_port") or openrotator.TELEMETRY_PORT)
+            self._tlm_pushed = time.monotonic()              # give the port three seconds before asking instead
+            self._tlm_reader = rotor_tlm.TlmReader(host, port, on_tlm=self._tlm_line)
+            self._tlm_reader.start()
+
+    def _tlm_line(self, tlm) -> None:
+        """A line pushed on the telemetry port (called from the reader's thread)."""
+        self._tlm_pushed = time.monotonic()
+        self.tlm = tlm
+        self.telemetryChanged.emit(tlm)
+
+    def _read_tlm(self) -> None:
+        self._tlm_at = time.monotonic()
+        try:
+            tlm = self._rotor.telemetry()
+        except RigError:
+            self._tlm_fails += 1
+            if self._tlm_fails == 3 and self.tlm is not None:
+                self.tlm = None
+                self.telemetryChanged.emit(None)
+            return
+        self._tlm_fails = 0
+        self.tlm = tlm
+        self.telemetryChanged.emit(tlm)
+
     def _disconnect(self) -> None:
+        if self._tlm_reader is not None:
+            self._tlm_reader.stop()
+            self._tlm_reader = None
+        self.has_telemetry = False
+        if self.tlm is not None:
+            self.tlm = None
+            self.telemetryChanged.emit(None)
         if self._rotor:
             try:
                 self._rotor.stop()
@@ -523,6 +590,9 @@ class RotorManager(QObject):
                     if self._fails >= 4:
                         self.error.emit(f"Lost contact with rotator: {e}")
                         self._disconnect()
+            if self._rotor and self.has_telemetry and time.monotonic() - self._tlm_at >= self._tlm_every \
+                    and time.monotonic() - self._tlm_pushed > 3.0:
+                self._read_tlm()
             # status is asked for far less often than position, and straight after a refusal
             if self._rotor and self._rotor.extended and (
                     self._stat_due or time.monotonic() - self._stat_at >= self._stat_every):

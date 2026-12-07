@@ -722,7 +722,7 @@ class RotorTab(QWidget):
             version = openrotator.parse_version(rotor.version)
             text = "Open Rotator connected" + (
                 f", firmware {'.'.join(str(p) for p in version)}." if version else ".")
-            bundled = openrotator.bundled_version()
+            bundled = openrotator.bundled_version(board=openrotator.family(rotor.version))
             if rotor.firmware_note:
                 text += "  " + rotor.firmware_note
             elif bundled is None:

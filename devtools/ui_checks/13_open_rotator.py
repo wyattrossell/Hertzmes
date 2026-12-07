@@ -81,7 +81,7 @@ tab.kind.select_data("openrotator")
 tab.kind.activated.emit(tab.kind.currentIndex())
 pump(0.2)
 assert tab.link.isVisible() and tab.link_help.isVisible()
-assert [tab.link.itemData(i) for i in range(tab.link.count())] == ["usb", "bt", "wifi", "eth", "sim"]
+assert [tab.link.itemData(i) for i in range(tab.link.count())] == ["usb", "bt", "wifi", "eth", "sim", "sim2"]
 
 
 def choose(link):

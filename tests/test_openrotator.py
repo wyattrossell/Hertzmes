@@ -360,7 +360,7 @@ class Session:
         self.c = controller
         monkeypatch.setattr(rotor_mod, "build_rotor",
                             lambda cfg: orot.OpenRotatorSerial(lambda: SimSerial(controller), settle=0.0))
-        monkeypatch.setattr(orot, "bundled_version", lambda path=None: bundled)
+        monkeypatch.setattr(orot, "bundled_version", lambda path=None, board=1: bundled)
         self.m = RotorManager()
         self.errors, self.infos, self.stats, self.tools = [], [], [], []
         self.m.error.connect(self.errors.append, type=_direct())

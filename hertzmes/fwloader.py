@@ -30,6 +30,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PREBUILT_DIR = Path("firmware") / "prebuilt"
+# The first number of a firmware's version says which board it is for: 1 = the first build
+# (AS5600 encoders), 2 = the V2 carrier board. Each has a folder of its own, and one board is
+# never offered the other's firmware: the pins differ.
+PREBUILT_DIRS = {1: PREBUILT_DIR, 2: Path("firmware") / "prebuilt_v2"}
 MANIFEST = "manifest.json"
 NVS = (0x9000, 0x5000)               # where the controller keeps its settings
 PROGRAM_BAUD = 230400                # 460800 dropped data on a CH340 board
@@ -62,6 +66,8 @@ class Image:
     app_size: int = 0            # the program alone (what an update over a link sends); 0 = not known
     app_md5: str = ""
     over_link: bool = False      # built with two program slots, so it can be updated over a link
+    family: int = 1              # which board it is for (the first number of its version)
+    board: str = ""              # ... in words
 
     def app(self) -> bytes:
         """The program by itself, as the controller's $FW command wants it."""
@@ -80,19 +86,20 @@ class Image:
         return [(addr, blob.rstrip(b"\xff") or b"\xff") for addr, blob in parts if blob]
 
 
-def prebuilt_dir() -> Path:
+def prebuilt_dir(family: int = 1) -> Path:
+    where = PREBUILT_DIRS.get(family, PREBUILT_DIR)
     roots = [Path(__file__).resolve().parent.parent]
     if getattr(sys, "_MEIPASS", None):
         roots.insert(0, Path(sys._MEIPASS))
     for root in roots:
-        if (root / PREBUILT_DIR / MANIFEST).is_file():
-            return root / PREBUILT_DIR
-    return roots[-1] / PREBUILT_DIR
+        if (root / where / MANIFEST).is_file():
+            return root / where
+    return roots[-1] / where
 
 
-def load_image(folder: Path | None = None) -> Image:
-    """The image that ships with Hertzmes, checked against its manifest."""
-    folder = folder or prebuilt_dir()
+def load_image(folder: Path | None = None, family: int = 1) -> Image:
+    """The image that ships with Hertzmes for that board, checked against its manifest."""
+    folder = folder or prebuilt_dir(family)
     try:
         m = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
         data = (folder / m["file"]).read_bytes()
@@ -102,9 +109,15 @@ def load_image(folder: Path | None = None) -> Image:
         raise LoaderError(f"{m['file']} does not match its manifest: the file is damaged or was replaced")
     if len(data) < 0x10020 or data[0x1000] != 0xE9 or data[0x10000] != 0xE9:
         raise LoaderError(f"{m['file']} is not an ESP32 flash image")
-    return Image(str(m["version"]), str(m.get("chip", "ESP32")), folder / m["file"], data,
+    version = str(m["version"])
+    try:
+        board = int(m.get("family") or version.split(".")[0])
+    except ValueError:
+        board = 1
+    return Image(version, str(m.get("chip", "ESP32")), folder / m["file"], data,
                  str(m.get("built_with", "")), str(m.get("source_sha256", "")), str(m.get("links", "")),
-                 int(m.get("app_size", 0) or 0), str(m.get("app_md5", "")), bool(m.get("update_over_link", False)))
+                 int(m.get("app_size", 0) or 0), str(m.get("app_md5", "")), bool(m.get("update_over_link", False)),
+                 board, str(m.get("board", "")))
 
 
 # ---- the board ---------------------------------------------------------------------------

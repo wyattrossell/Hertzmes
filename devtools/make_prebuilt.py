@@ -3,6 +3,12 @@
     arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir BUILD firmware/OpenRotator
     python devtools/make_prebuilt.py BUILD "USB, Bluetooth and WiFi (Ethernet is switched off in this build)" "arduino-cli 1.6.0, esp32:esp32 3.3.13"
 
+For the V2 carrier board's firmware (firmware/OpenRotatorV2) add the sketch's name as a fourth
+argument; its image goes to firmware/prebuilt_v2/, never beside the V1 one:
+
+    arduino-cli compile --fqbn esp32:esp32:esp32:PartitionScheme=min_spiffs --output-dir BUILD2 firmware/OpenRotatorV2
+    python devtools/make_prebuilt.py BUILD2 "USB, Bluetooth and WiFi" "arduino-cli 1.6.0, esp32:esp32 3.3.13" OpenRotatorV2
+
 It copies OpenRotator.ino.merged.bin without its blank tail, checks that the program in it
 is the build's own OpenRotator.ino.bin and that the settings area sits where the loader
 expects, writes manifest.json, and removes the image it replaces.
@@ -35,10 +41,20 @@ def partitions(image: bytes) -> dict[str, tuple[int, int]]:
     return out
 
 
+BOARDS = {1: "the V1 build (AS5600 encoders, no carrier board)",
+          2: "the V2 carrier board, rev C (MT6701 encoders, GPS, IMU, battery monitor)"}
+
+
 def main() -> None:
+    global PREBUILT, SOURCE
     build, links, built_with = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-    merged = (build / "OpenRotator.ino.merged.bin").read_bytes()
-    app = (build / "OpenRotator.ino.bin").read_bytes()
+    sketch = sys.argv[4] if len(sys.argv) > 4 else "OpenRotator"
+    SOURCE = ROOT / "firmware" / sketch / f"{sketch}.ino"
+    if sketch != "OpenRotator":
+        PREBUILT = ROOT / "firmware" / "prebuilt_v2"
+        PREBUILT.mkdir(exist_ok=True)
+    merged = (build / f"{sketch}.ino.merged.bin").read_bytes()
+    app = (build / f"{sketch}.ino.bin").read_bytes()
     source = SOURCE.read_bytes()
     version = re.search(rb'#define FW_VERSION "([^"]+)"', source).group(1).decode()
     assert merged[0x1000] == 0xE9 and merged[APP_AT] == 0xE9, "not an ESP32 flash image"
@@ -56,8 +72,11 @@ def main() -> None:
     for old in PREBUILT.glob("OpenRotator-*.bin"):
         old.unlink()
     (PREBUILT / name).write_bytes(data)
+    family = int(version.split(".")[0])
+    assert (family >= 2) == (sketch != "OpenRotator"), "a 2.x firmware belongs to the V2 sketch, and only there"
     manifest = {
-        "name": "OpenRotator", "version": version, "chip": "ESP32", "file": name, "size": len(data),
+        "name": "OpenRotator", "version": version, "family": family, "board": BOARDS.get(family, ""),
+        "chip": "ESP32", "file": name, "size": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
         "source_sha256": hashlib.sha256(source).hexdigest(),
         "app_offset": APP_AT, "app_size": len(app), "app_md5": hashlib.md5(app).hexdigest(),

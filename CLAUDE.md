@@ -2241,6 +2241,112 @@ continuous sweeps were scratch scripts (not kept); their output is in that folde
   the test or in `tnc` keying order under load, NOT LOOKED INTO. Offer it.
   NOTHING OF THAT DAY WAS COMMITTED: the user had not asked.
 
+### OPEN ROTATOR V2: firmware 2.0.0 for the carrier board, and Hertzmes' side (built 2026-12-06 / 07, NO BOARD YET)
+
+The user pasted a long brief (written for "FieldDeck" and "v1.1.0": it meant Hertzmes and the 1.x
+firmware) for "version 2.0.0 of the OpenRotator ESP32 firmware for the new v2 carrier board (rev C)":
+MT6701 encoders (0x06, one on each I2C bus), ATGM336H GPS on UART2 (RX 16, TX 17, 1PPS on 4),
+BNO080 / BNO085 on bus 0 (0x4A or 0x4B, INT 35, RST 23), INA226 on bus 1 (0x40, 0.01 ohm, in the
+battery lead), a 4S lithium-ion pack (12.8 to 16.8 V), one WS2812B on GPIO 5; Ethernet and the GPIO 34
+divider gone; spare pins 18, 19, 15, 34. "Keep the existing OpenRotator.ino untouched ... Do not use
+GitHub" (taken as: keep it local, no commit or push until told; the user then said "push and commit"
+on 2026-12-07 and it was stored, with the three files they had added to the folder).
+"I do not have the board yet." The brief is in the transcript; these are what was decided and built.
+
+THE USER'S FOUR ANSWERS (asked before building, as the brief told me to):
+- Telemetry: "4534 plus on request": TCP port 4534 as they suggested AND the same line for `$TLM` on
+  any link, because port 4534 only exists on WiFi and the rotator is used over Bluetooth.
+- IMU library: SparkFun BNO08x (downloaded with arduino-cli at their word; version 1.0.6).
+- Azimuth gearing default: "124.44 as measured" (the brief said 6:1 = 26.6667).
+- An MT6701 that does not answer: "Fall back to step count" (their point F: every sensor optional).
+
+FIRMWARE `firmware/OpenRotatorV2/OpenRotatorV2.ino` (2.0.0; 1.x is untouched in `firmware/OpenRotator/`).
+IT COMPILES (core 3.3.13, min_spiffs: 1,785,060 bytes, 90 percent of the slot) AND HAS NEVER RUN.
+`firmware/OpenRotatorV2/BENCH_TEST.md` is the user's checklist and lists what is least certain.
+- Built from 1.2.1 (so it has `$FW`, `$NET` / `$WIFI` / `$BT`, mDNS, `enc_check`, small travel).
+- INSIDE IT DIFFERS: `motionTask` (the speed profile and the command timeout, every 5 ms, priority 3,
+  core 1, under a recursive mutex `mLock`), so that nothing the main loop waits for can leave a motor
+  running; `sensorTask` (core 0: GPS, IMU, INA226, LED); `loop()` keeps the links, commands, encoders
+  and battery rules. The step count is written under `posMux`. The telemetry port sends with
+  `send(fd, ..., MSG_DONTWAIT)`: a client that stops reading loses lines and is dropped, it cannot
+  hold the loop. `Serial.setTxBufferSize(1024)` so a 560-byte line at 9600 baud does not block.
+- MT6701: registers 0x03 / 0x04 FROM MEMORY (the data sheet PDF would not open: two fetches came back
+  as unreadable bytes); a search confirmed only the address 0x06 and "angle register 0x03". The chip
+  tells nothing about its magnet over I2C, so "healthy" means "answers". 0x06 is in I2C's reserved
+  range: `$SCAN` starts at address 1 for that reason.
+- INA226: registers, LSBs (2.5 uV, 1.25 mV), IDs (5449 / 2260 or 2261) and the configuration word
+  confirmed from TI's data sheet through the web-fetch agent. Current = shunt voltage / `shunt_mohm`.
+- GPS: 9600 baud and "rising edge of 1PPS is the UTC second" came from a search of the maker's
+  manuals; that the sentence describes the second of the pulse just before it is an ASSUMPTION.
+- IMU: the library's `begin()` and its reads wait up to half a second, so it is only called from
+  `sensorTask`, and only asked to read while INT is low. Heading = `hdg_dir` x yaw + `hdg_off`
+  (how the IMU sits on the base is not known: both are settings; default -1 and 0). MAGNETIC only.
+- The library (MIT, with CEVA's SH-2 driver, Apache 2.0) is COPIED INTO `src/bno08x` with one line
+  changed (its `Serial.println("I2C address found")`, which would have gone out on the GS-232 port).
+  So the sketch builds with nothing installed but the core. It is also installed in this laptop's
+  `Documents\Arduino\libraries` (the download), which nothing needs.
+- Encoder missing: `Axis.encUp` / `known`. The axis runs on its step count; `CAL=` in `$STAT` now
+  means "which axes it knows the place of" (encoder with a stored zero, or declared by `$NORTH` /
+  `$AZ=` / `$LEVEL` / `$EL=`, which answer "(step count only ...)" then). Back after 25 good reads,
+  with the axis at rest. A STALL still latches. `FAULT=` in `$STAT` is only ever NONE / STALL_AZ /
+  STALL_EL now; the rest is in the telemetry's `faults`.
+- Battery: `batt_warn` 13.6, `batt_cut` 12.8 (0 = never), `batt_hyst` 0.3, three seconds going in;
+  cut-off releases the drivers and `$STAT` says NOPOWER. No monitor = nothing held back.
+- Settings: 36 (`P_MOTION_END` splits those that reset the motion from those that do not). Whole
+  numbers print in full (a colour would have been 1.67117e+07 with %g).
+- New commands: `$TLM`, `$SCAN` (both buses, then every sensor; ends with OK; refused while moving),
+  `$ENC` (raw, count, use: NOT the 1.2.1 format), `$GPS`, `$IMU`, `$BATT`, `$LED rrggbb|AUTO`.
+  Port 4534: `{"get":"settings"|"tlm"}`, `{"set":{...}}`, `{"cmd":"clear"|"reboot"}`.
+- MY CHOICES, told to the user: `az_vmax` 10 (the only speed tried at that gearing); GPIO 2 (the dev
+  board's own LED) is not driven; "a client is connected" counts TCP clients, a Bluetooth client, and
+  USB if something spoke in the last five seconds; the LED flickers white during an update; mDNS also
+  announces `_openrotator._tcp` on 4534; no GPS sentence for five seconds = fault (no fix is not one).
+
+HERTZMES:
+- TWO FIRMWARE FAMILIES. `openrotator.family(version)` (2 for 2.x), `FIRMWARE_FILES`, `BOARD_NAMES`,
+  `firmware_path(board)`, `bundled_version(board=)`, `notice_for(controller)`;
+  `fwloader.PREBUILT_DIRS`, `load_image(family=)`, `Image.family` / `.board`;
+  `devtools/make_prebuilt.py BUILD links built OpenRotatorV2` writes `firmware/prebuilt_v2/`.
+  `RotorManager._fw_update` sends the connected board's own image and refuses any other; the
+  FIRMWARE tab and the FIRMWARE LOADER (new WHICH BOARD box, `FirmwareLoader(board=)`) are per board.
+  A V2 controller is never told it is "older" than the 1.x firmware.
+- `hertzmes/rotor_tlm.py` (no Qt): `Telemetry`, `parse(line, stamp)`, the words (`gps_text`,
+  `time_text`, `heading_text`, `battery_text`, `fault_text`, `summary`), `TlmReader` (port 4534).
+- `_Extras.telemetry()` (`$TLM`, 2 s to read it: a line is 0.6 s at 9600 baud) and `scan()`.
+  `RotorManager`: `telemetryChanged`, `tlm`, `has_telemetry`; asked every second on Bluetooth, every
+  three on USB; on WiFi / Ethernet a `TlmReader` and no asking unless the port goes quiet for 3 s.
+  Tool "scan". cfg key `or_tlm_port` only for tests.
+- `hertzmes/geomag.py` + `hertzmes/wmm2025.cof` (NOAA's file, public domain, fetched from
+  ncei.noaa.gov with curl; valid to 2030): matches all 12 of NOAA's test values to 0.005 degrees.
+  `Ctx.declination(tlm)`: at the rotator's GPS fix, else the GPS receiver's, else the grid square.
+- `TimeManager.feed_rotator` / `use_rotator` / `_place`; time source "rotator" (ROTATOR GPS, tag ROT);
+  setting `rotor_gps_position` (off). The clock takes the middle of the last five offsets.
+- ROTATOR TOOLS > STATUS (sixth tab, V2 only) with the four buttons; SETTINGS lists whatever the
+  controller has, in its order (`PARAM_WORDS` = `PARAM_HELP` + `PARAM_HELP_V2`; `PARAM_HELP` is still
+  exactly the 21 of 1.x, which three tests hold it to) and shows colours as #RRGGBB; ROTOR page second line.
+  SENSORS says ANSWERING for an MT6701 (`parse_enc` marks such a reading `plain`).
+- `hertzmes/openrotator_sim2.py`: `SimControllerV2`, `SimTlmServer`; link "sim2" (Simulated V2
+  controller) in SETUP > ROTATOR. It does NOT model the encoder fall-back.
+- Tests `tests/test_rotator_v2.py` (14), `tests/test_geomag.py` (3, with NOAA's table in
+  `tests/data/`); check `49_rotator_v2.py`. Check 13's link list gained sim2.
+- NOT DONE: nothing sends settings through port 4534 from Hertzmes (it uses `$SET`, which works on
+  every link); `rotor_check.py` and `rotor_survey.py` know nothing of V2; no MEASURE over a whole turn;
+  the encoder correction table the 2026-12-06 data asked for (V2's sensors are meant to make it
+  unnecessary); packaging.
+- 1,198 tests passed on 2026-12-07 (4 min 40 s; the direct-mail modem test that flaked the day before
+  passed this time), and checks 01, 08, 13, 33 and 49. The other screen checks were not run.
+- THE USER ADDED THREE THINGS TO THE PROJECT FOLDER while this was being built (theirs, untracked, left
+  alone): `OpenRotator v2 — Assembly Connection List.pdf` (dated 6 Dec 2026: every wire that leaves the
+  rev C board, by connector and pin NAME, not by GPIO), `OpenRotator-v2-revC-gerbers-JLCPCB.zip`, and
+  `OpenRotator-printed-parts-v0.2\OpenRotator-printed-parts-v0.3\`. The PDF's text was pulled out
+  with a scratch script (this laptop cannot render PDFs: no pdftoppm, no pypdf). It agrees with the
+  brief as far as it goes (MT6701 modules on SDA / SCL, IMU with INT and RST, LED DIN, GPS TX / RX /
+  PPS, INA226, 5 A fuses, a 4S BMS, an ideal-diode module) and it says to leave the GY-BNO08X's ADO,
+  CS, PS1 and PS0 unconnected: PS0 and PS1 must be LOW for I2C, so if the breakout does not pull them
+  down the IMU will not answer. That is in BENCH_TEST.md. The schematic itself has not been seen.
+- Open questions for the user when the board comes: is the MT6701's mode pin tied for I2C; is there a
+  pull-up on the IMU's INT line; how the IMU sits; which way the INA226 counts; pack capacity (not used).
+
 ### Still open on the rotator
 - The wiring is not finished; only the bare ESP32 was connected for the flash. With no
   encoders, `FAULT=ENC_AZ`, `ENCAZ=0.0`, `ENCEL=0.0`, `BATT=0.8V` (floating GPIO 34) and a

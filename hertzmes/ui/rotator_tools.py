@@ -8,7 +8,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QProgressBar,
                                QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import fwloader, openrotator
+from .. import fwloader, openrotator, rotor_tlm
 from .widgets import TouchCombo, button, confirm, field, label, restyle, touch_scroll
 
 
@@ -52,6 +52,13 @@ class RotatorTools(QDialog):
             "The password is sent to the controller over this link and kept there; Hertzmes does not keep it. "
             "If the controller cannot join within 15 seconds it puts up its own network instead, so it is "
             "never out of reach.\n\nRESTART on this tab applies it.")
+    NORTH_HDG = ("The heading sensor on the rotator's base reads {mag:.0f}° magnetic, which is {true:.0f}° TRUE "
+                 "here (declination {dec:+.1f}°). Its own accuracy report: {acc}.\n\n"
+                 "Hertzmes will take the rotator's own 0° to point at {true:.0f}° true: every bearing it sends and "
+                 "shows is corrected by that much (the same correction SET TRUE NORTH on the ROTOR page makes).\n\n"
+                 "This is only right once the sensor's offset (hdg_off on the SETTINGS tab) has been set so that "
+                 "the heading shown is the direction the rotator's 0° mark points, and with the sensor well away "
+                 "from the motors' magnets.")
     UPDATE = ("Sends OpenRotator {version} to the controller over the link it is connected by now. The motors "
               "are released first. It takes about a minute over WiFi and several minutes over Bluetooth "
               "(about half an hour over the USB cable, where the FIRMWARE LOADER is quicker).\n\n"
@@ -76,6 +83,7 @@ class RotatorTools(QDialog):
         self.result.setWordWrap(True)
         self.result.setMinimumHeight(52)
         self.result.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.board = openrotator.family(rotor.version)       # 1 = the first build, 2 = the V2 carrier board
         self.tabs = QTabWidget()
         self.tabs.tabBar().setFocusPolicy(Qt.NoFocus)
         self.tabs.addTab(self._operate_tab(), "OPERATE")
@@ -83,6 +91,8 @@ class RotatorTools(QDialog):
         self.tabs.addTab(self._settings_tab(), "SETTINGS")
         self.tabs.addTab(self._network_tab(), "NETWORK")
         self.tabs.addTab(self._firmware_tab(), "FIRMWARE")
+        if self.board >= 2:                                  # GPS, heading, battery: only that board has them
+            self.tabs.addTab(self._status_tab(), "STATUS")
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 12)
@@ -102,6 +112,9 @@ class RotatorTools(QDialog):
         rotor.netChanged.connect(self._net)
         rotor.fwProgress.connect(self._fw_progress)
         rotor.connectionChanged.connect(self._connection)
+        if self.board >= 2:
+            rotor.telemetryChanged.connect(self._tlm)
+            self._tlm(rotor.tlm)
         self.finished.connect(self._closing)
         rotor.set_status_interval(1.0)           # a live readout while this window is open
         rotor.tool("params")
@@ -280,6 +293,43 @@ class RotatorTools(QDialog):
         self._show_net()
         return w
 
+    def _status_tab(self) -> QWidget:
+        """A V2 controller's sensors: where it is, what time its GPS says, which way its base
+        points, how its battery is, and what is wrong."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(6)
+        self.tlm_rows = {}
+        for key in ("gps", "time", "heading", "battery", "faults"):
+            lb = label("", "status")
+            lb.setWordWrap(True)
+            lb.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            self.tlm_rows[key] = lb
+            lay.addWidget(lb)
+        s = self.ctx.settings
+        self.pos_btn = button("", checkable=True)
+        self.pos_btn.setChecked(bool(s.get("rotor_gps_position")))
+        self.pos_btn.toggled.connect(self._gps_position)
+        self.clock_btn = button("", checkable=True)
+        self.clock_btn.setChecked(s.get("time_source") == "rotator")
+        self.clock_btn.toggled.connect(self._gps_clock)
+        self.hdg_btn = button("TRUE NORTH FROM HEADING", on_click=self._north_from_heading)
+        self.scan_btn = button("SENSOR SCAN", on_click=lambda: self._run("scan"))
+        self._source_words()
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(self.pos_btn, 1)
+        row.addWidget(self.clock_btn, 1)
+        row2 = QHBoxLayout()
+        row2.setSpacing(6)
+        row2.addWidget(self.hdg_btn, 1)
+        row2.addWidget(self.scan_btn, 1)
+        lay.addStretch(1)
+        lay.addLayout(row)
+        lay.addLayout(row2)
+        return w
+
     def _firmware_tab(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -317,6 +367,93 @@ class RotatorTools(QDialog):
             line += (f"\nMotor count: AZ {az:.1f}°  EL {el:.1f}°     Encoders: AZ {enc_az:.1f}°  "
                      f"EL {enc_el:.1f}°     {cal.get(stat.get('CAL', ''), '')}")
         self.state.setText(line)
+
+    # ---- STATUS (V2 controller) ---------------------------------------------------------------------
+    def _source_words(self) -> None:
+        self.pos_btn.setText("MY POSITION FROM ITS GPS: " + ("ON" if self.pos_btn.isChecked() else "OFF"))
+        self.clock_btn.setText("STATION CLOCK FROM ITS GPS: " + ("ON" if self.clock_btn.isChecked() else "OFF"))
+
+    def _tlm(self, tlm) -> None:
+        rows = self.tlm_rows
+        if tlm is None:
+            rows["gps"].setText("No telemetry from the controller yet.")
+            for key in ("time", "heading", "battery", "faults"):
+                rows[key].setText("")
+            self.hdg_btn.setEnabled(False)
+            return
+        dec = self.ctx.declination(tlm)
+        rows["gps"].setText(rotor_tlm.gps_text(tlm))
+        off = tlm.clock_offset
+        rows["time"].setText(rotor_tlm.time_text(tlm) + (
+            f"   (this computer's clock is {off:+.2f} s off it)" if off is not None else ""))
+        rows["heading"].setText(rotor_tlm.heading_text(tlm, dec))
+        rows["battery"].setText(rotor_tlm.battery_text(tlm))
+        wrong = rotor_tlm.fault_text(tlm)
+        rows["faults"].setText(("Wrong: " + wrong) if wrong else "Nothing is wrong.")
+        colour = self.ctx.colors.get("tx" if tlm.faults else ("accent" if tlm.warn else "ok"), "")
+        rows["faults"].setStyleSheet(f"color: {colour};" if colour else "")
+        self.hdg_btn.setEnabled(bool(tlm.imu_ok and tlm.heading is not None) and not self.rotor.pass_active)
+
+    def _gps_position(self, on: bool) -> None:
+        self.ctx.settings.set("rotor_gps_position", bool(on))
+        self._source_words()
+        self.result.setText("The station's position (grid square, map, forms) now follows the rotator's GPS."
+                            if on else "The rotator's GPS no longer sets the station's position.")
+        if on:
+            self.ctx.time.feed_rotator(self.rotor.tlm)
+
+    def _gps_clock(self, on: bool) -> None:
+        if on:
+            self.ctx.time.use_rotator()
+            self.result.setText("The station clock now follows the rotator's GPS (SETUP > TIME shows it). Over "
+                                "Bluetooth or WiFi it is good to a few hundredths of a second; over the USB "
+                                "cable allow a tenth.")
+        else:
+            self.ctx.time.use_system()
+            self.result.setText("The station clock is back on the computer's own clock (SETUP > TIME has the "
+                                "other sources).")
+        self._source_words()
+
+    def _north_from_heading(self) -> None:
+        tlm = self.rotor.tlm
+        if tlm is None or not tlm.imu_ok or tlm.heading is None:
+            self.result.setText("The heading sensor is not answering.")
+            return
+        dec = self.ctx.declination(tlm)
+        if dec is None:
+            self.result.setText("Hertzmes does not know where the station is (no GPS fix and no grid square), "
+                                "so it cannot work out true north from a magnetic heading.")
+            return
+        true = (tlm.heading + dec) % 360.0
+        text = self.NORTH_HDG.format(mag=tlm.heading, true=true, dec=dec,
+                                     acc=rotor_tlm.IMU_ACCURACY.get(tlm.imu_acc, "?"))
+        if confirm(self, text, "USE IT", danger=False, title="TRUE NORTH FROM THE HEADING SENSOR?", width=580):
+            self.ctx.set("rotor_north", round(true, 1))
+            self.result.setText(f"True-north correction set to {true:.1f}°. ROTOR > FIND DIRECTION > SET TRUE NORTH "
+                                "changes it; setting rotor_north to 0 takes it away.")
+
+    def _show_scan(self, text: str) -> None:
+        dlg = QDialog(self, Qt.Dialog | Qt.FramelessWindowHint)
+        dlg.setWindowModality(Qt.WindowModal)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+        lay.addWidget(label("SENSOR SCAN: WHAT THE CONTROLLER FINDS ON ITS OWN BOARD", "caption"))
+        lines = QListWidget()
+        lines.setObjectName("decodes")
+        lines.setWordWrap(True)
+        touch_scroll(lines)
+        for line in text.splitlines():
+            lines.addItem(QListWidgetItem(line))
+        lines.setMinimumHeight(260)
+        lay.addWidget(lines, 1)
+        note = label("Each I2C line lists the addresses that answered: 06 is an angle sensor, 4A or 4B the heading "
+                     "sensor, 40 the battery monitor.", "note")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        lay.addWidget(button("CLOSE", "primary", on_click=dlg.accept))
+        dlg.setMinimumWidth(min(760, self.width()))
+        dlg.exec()
 
     def _pass(self, active: bool) -> None:
         self._enable()
@@ -374,6 +511,11 @@ class RotatorTools(QDialog):
         if name == "measure":                    # only reported here when it could not be done
             self._measuring = False
             self._enable()
+        if name == "scan":
+            self.result.setText("Sensor scan done." if ok else f"Controller: {reply}")
+            if ok:
+                self._show_scan(reply)
+            return
         self.result.setText(f"Controller: {reply}")
         if ok and name == "set_param" and "enc_check=" in reply:
             self.result.setText(f"Controller: {reply}. Calibration was cleared: do SET NORTH and SET LEVEL.")
@@ -470,9 +612,10 @@ class RotatorTools(QDialog):
         keep = self.plist.currentItem().data(Qt.UserRole) if self.plist.currentItem() else None
         self.plist.blockSignals(True)
         self.plist.clear()
-        for name in openrotator.PARAM_HELP:
-            if name in p:
-                item = QListWidgetItem(f"{name} = {p[name]:g}      {openrotator.PARAM_HELP[name]}")
+        for name in p:                            # in the controller's own order
+            words = openrotator.PARAM_WORDS.get(name)
+            if words:
+                item = QListWidgetItem(f"{name} = {self._shown(name)}      {words}")
                 item.setData(Qt.UserRole, name)
                 self.plist.addItem(item)
                 if name == keep:
@@ -497,22 +640,38 @@ class RotatorTools(QDialog):
             self.result.setText(f"WARNING: stall detection is effectively off (stall_deg = {p['stall_deg']:g}). "
                                 "Set stall_deg back to 4 on the SETTINGS tab.")
 
+    def _shown(self, name: str) -> str:
+        """A setting's value as the operator reads and types it: a colour as #RRGGBB."""
+        value = self.params.get(name, 0)
+        if name in openrotator.COLOUR_PARAMS:
+            return f"#{int(round(value)) & 0xFFFFFF:06X}"
+        return f"{value:g}"
+
     def _param_selected(self, item, _old=None) -> None:
         if item is not None:
-            name = item.data(Qt.UserRole)
-            self.value.setText(f"{self.params.get(name, 0):g}")
+            self.value.setText(self._shown(item.data(Qt.UserRole)))
 
     def _set_value(self) -> None:
         item = self.plist.currentItem()
         if item is None:
             self.result.setText("Tap a setting first.")
             return
+        name, text = item.data(Qt.UserRole), self.value.text().strip()
         try:
-            value = float(self.value.text().strip())
+            if name in openrotator.COLOUR_PARAMS:
+                digits = text.lstrip("#")
+                if digits.lower().startswith("0x"):
+                    digits = digits[2:]
+                if len(digits) != 6:
+                    raise ValueError
+                value = float(int(digits, 16))
+            else:
+                value = float(text)
         except ValueError:
-            self.result.setText("The value has to be a number.")
+            self.result.setText("A colour is six hex digits, red green blue: #FF8000 is amber."
+                                if name in openrotator.COLOUR_PARAMS else "The value has to be a number.")
             return
-        self._run("set_param", (item.data(Qt.UserRole), value))
+        self._run("set_param", (name, value))
 
     def _defaults(self) -> None:
         if confirm(self, self.DEFAULTS, "RESET EVERYTHING", title="FACTORY DEFAULTS?", width=520):
@@ -578,11 +737,14 @@ class RotatorTools(QDialog):
 
     def _show_firmware(self) -> None:
         running = _version_text(self.rotor.version)
-        bundled = openrotator.bundled_version()
-        lines = [f"This controller is running OpenRotator {running}."]
+        bundled = openrotator.bundled_version(board=self.board)
+        lines = [f"This controller is running OpenRotator {running}"
+                 + (f" ({openrotator.BOARD_NAMES[self.board]})." if self.board >= 2 else ".")]
         self._can_update = False
         try:
-            image = fwloader.load_image()
+            image = fwloader.load_image(family=self.board)      # this board's own firmware, never the other's
+            if image.family != self.board:
+                raise fwloader.LoaderError("The ready-built firmware found is for the other board.")
             lines.append(f"Hertzmes includes a ready-built OpenRotator {image.version} for the {image.chip} "
                          "DevKit, which the FIRMWARE LOADER can write over the USB cable. Nothing is downloaded.")
             if image.links:
@@ -605,12 +767,12 @@ class RotatorTools(QDialog):
         self.loader_btn.setEnabled(self._image_ok)
         self.update_btn.setEnabled(self._can_update and not self._updating)
         if bundled:
-            lines.append(f"Source (version {bundled}): {openrotator.firmware_path()}")
+            lines.append(f"Source (version {bundled}): {openrotator.firmware_path(self.board)}")
         self.fw_info.setText("\n".join(lines))
 
     def _update(self) -> None:
         try:
-            image = fwloader.load_image()
+            image = fwloader.load_image(family=self.board)
         except fwloader.LoaderError as e:
             self.result.setText(str(e))
             return
@@ -636,7 +798,7 @@ class RotatorTools(QDialog):
         cfg = self.ctx.settings.get("rotor")
         port = cfg.get("or_port_usb", "") if cfg.get("or_link") == "usb" else ""
         self.accept()                            # the loader needs the port this window's link is using
-        FirmwareLoader(self.parent(), self.ctx, port).exec()
+        FirmwareLoader(self.parent(), self.ctx, port, board=self.board).exec()
 
 
 class SensorsDialog(QDialog):
@@ -792,6 +954,9 @@ class FirmwareLoader(QDialog):
     _log = Signal(str)
     _finished = Signal(bool, str)
 
+    WRONG_BOARD = ("THE TWO BOARDS TAKE DIFFERENT FIRMWARE. The V1 build has AS5600 angle sensors and no carrier "
+                   "board; the V2 carrier board has MT6701 sensors, GPS, a heading sensor and a battery monitor. "
+                   "Firmware for the wrong one starts, but reads the wrong sensors on the wrong pins.")
     ABOUT = ("Loads OpenRotator {version} onto an ESP32 DevKit (ESP32-WROOM-32) through its USB cable. "
              "Nothing is downloaded: the firmware is part of Hertzmes. Use it for a new board, or to "
              "update a controller. If the board does not enter its loading mode by itself, you will be "
@@ -800,7 +965,7 @@ class FirmwareLoader(QDialog):
              "directions, steps per degree, travel limits and WiFi settings. It will start as a "
              "factory-fresh controller and must be set up again.")
 
-    def __init__(self, parent, ctx, port: str = "", backend_factory=None):
+    def __init__(self, parent, ctx, port: str = "", backend_factory=None, board: int = 1):
         super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
         self.setWindowModality(Qt.WindowModal)
         self.ctx = ctx
@@ -808,13 +973,13 @@ class FirmwareLoader(QDialog):
         self._running = False
         self._cancel = False
         self.version = ""                        # what the controller reported after a successful load
-        try:
-            self.image = fwloader.load_image()
-            about = self.ABOUT.format(version=self.image.version)
-            if self.image.links:
-                about += f" This build: {self.image.links}."
-        except fwloader.LoaderError as e:
-            self.image, about = None, str(e)
+        self.board = board if board in openrotator.BOARD_NAMES else 1
+        self.image, about = self._image_for(self.board)
+        self.board_pick = TouchCombo()
+        for key, name in openrotator.BOARD_NAMES.items():
+            self.board_pick.addItem(name.split(" (")[0].upper(), key)      # the short name: the box is narrow
+        self.board_pick.select_data(self.board)
+        self.board_pick.activated.connect(self._board_chosen)
 
         self.port = TouchCombo()
         self._fill_ports(port)
@@ -837,9 +1002,11 @@ class FirmwareLoader(QDialog):
         note = label(about, "note")
         note.setWordWrap(True)
 
+        self.about = note
         top = QHBoxLayout()
         top.setSpacing(6)
-        top.addLayout(field("CONTROLLER'S USB PORT", self.port), 2)
+        top.addLayout(field("WHICH BOARD", self.board_pick), 3)
+        top.addLayout(field("ITS USB PORT", self.port), 2)
         self.refresh_btn = button("REFRESH", on_click=lambda: self._fill_ports(self.port.currentData() or ""))
         top.addWidget(self.refresh_btn, 0, Qt.AlignBottom)
         top.addWidget(self.keep, 2, Qt.AlignBottom)
@@ -865,6 +1032,29 @@ class FirmwareLoader(QDialog):
         self._boot.connect(self._on_boot)
         self._log.connect(lambda text: self.detail.setText(text[:90]))
         self._finished.connect(self._on_finished)
+
+    def _image_for(self, board: int):
+        """(the ready-built firmware for that board or None, the words to show about it)."""
+        try:
+            image = fwloader.load_image(family=board)
+            if image.family != board:
+                raise fwloader.LoaderError("The ready-built firmware found is for the other board.")
+        except fwloader.LoaderError as e:
+            return None, str(e)
+        about = self.ABOUT.format(version=image.version)
+        about += f" FOR THE {openrotator.BOARD_NAMES[board].upper()}."
+        if image.links:
+            about += f" This build: {image.links}."
+        return image, about
+
+    def _board_chosen(self, _index=None) -> None:
+        if self._running:
+            return
+        self.board = self.board_pick.currentData() or 1
+        self.image, about = self._image_for(self.board)
+        self.about.setText(about)
+        self.load_btn.setEnabled(self.image is not None)
+        self.status.setText(self.WRONG_BOARD)
 
     def _fill_ports(self, current: str) -> None:
         self.port.clear()

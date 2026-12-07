@@ -6,6 +6,7 @@ __pycache__/
 # firmware build output (the ready-built image that ships is in firmware/prebuilt/)
 firmware/build/
 firmware/OpenRotator/build/
+firmware/OpenRotatorV2/build/
 
 # a separate project that sits in this folder on one of the user's computers
 TACRX/

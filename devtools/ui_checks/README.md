@@ -65,6 +65,11 @@ data folder, never your real Hertzmes settings.
   its key, a message sealed with ENCRYPT once secured messaging is on, and a sealed message
   shown as it came when that is off; a few seconds.
 
+- `49_rotator_v2.py` connects to the pretend V2 rotator controller (GPS, heading sensor, battery monitor)
+  and looks at the STATUS tab, the telemetry line on the ROTOR page, the station position and clock taken
+  from the rotator's GPS, true north from the heading, colours on the SETTINGS tab, the sensor scan, and
+  that this board is only offered its own firmware. Nothing is opened; about 25 seconds.
+
 - `48_radio_to_radio.py` drives mail radio to radio by the built-in packet link: N0ABC (the real UI, the
   simulated radio) and W1AW (the program's own code in a folder of its own), every frame through the modem
   sound both ways. N0ABC calls and a filled-in form goes out with its data file; then N0ABC answers in the

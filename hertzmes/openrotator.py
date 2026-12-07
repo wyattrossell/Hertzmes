@@ -20,9 +20,9 @@ from pathlib import Path
 from .rig.base import RigError
 from .rotor import Gs232Rotor, RotctldRotor
 
-LINKS = ["usb", "bt", "wifi", "eth", "sim"]
+LINKS = ["usb", "bt", "wifi", "eth", "sim", "sim2"]
 LINK_LABELS = {"usb": "USB cable", "bt": "Bluetooth", "wifi": "WiFi", "eth": "Ethernet cable",
-               "sim": "Simulated controller"}
+               "sim": "Simulated controller", "sim2": "Simulated V2 controller"}
 SERIAL_LINKS = ("usb", "bt")
 NETWORK_LINKS = ("wifi", "eth")
 DEFAULT_HOSTS = {"wifi": "192.168.4.1:4533", "eth": "169.254.45.33:4533"}
@@ -40,6 +40,8 @@ LINK_HELP = {
            "computer's adapter left on automatic addressing. Needs a W5500 module and firmware "
            "built with Ethernet on (the included build has USB, Bluetooth and WiFi).",
     "sim": "A pretend controller inside Hertzmes, for trying the screens with no hardware.",
+    "sim2": "A pretend V2 controller (the carrier board with GPS, heading sensor and battery monitor), "
+            "for trying its screens with no hardware. Its GPS says it is in London, Kentucky.",
 }
 BAUD = 9600
 SETTLE_S = 2.0               # the ESP32 restarts when a serial port opens; wait, then discard its boot text
@@ -48,6 +50,13 @@ LOW_BATTERY_V = 10.5
 NO_BATTERY_SENSE_V = 3.0     # a reading this low is a floating pin: the build has no battery sense wire
 STATUS_INTERVAL_S = 5.0
 FIRMWARE_FILE = Path("firmware") / "OpenRotator" / "OpenRotator.ino"
+# Two boards, two firmwares. The first number of the version a controller reports says which
+# it is: 1.x = the first build (AS5600 encoders), 2.x = the V2 carrier board (MT6701 encoders,
+# GPS, IMU, battery monitor, telemetry). Neither is ever offered the other's firmware.
+FIRMWARE_FILES = {1: FIRMWARE_FILE, 2: Path("firmware") / "OpenRotatorV2" / "OpenRotatorV2.ino"}
+BOARD_NAMES = {1: "V1 build (AS5600 encoders)", 2: "V2 carrier board (MT6701, GPS, IMU, battery)"}
+TELEMETRY_FROM = "2.0.0"     # firmware with $TLM and the telemetry port
+TELEMETRY_PORT = 4534
 
 
 # The controller's settings ($GET / $SET), in its own order, with what each one is for.
@@ -74,6 +83,27 @@ PARAM_HELP = {
     "cal": "calibration done: 1 azimuth, 2 elevation, 3 both",
     "enc_check": "encoders used: 1 both, 0 neither (bench, open loop), 2 azimuth only, 3 elevation only",
 }
+# What the V2 carrier board's firmware (2.x) has besides (it has no batt_min).
+PARAM_HELP_V2 = {
+    "batt_warn": "battery: warn below this many volts",
+    "batt_cut": "battery: cut the motors off below this many volts (0 = never)",
+    "batt_hyst": "battery: volts above a limit before its state is given up again",
+    "batt_full": "battery: volts taken as 100 percent for the charge estimate",
+    "batt_empty": "battery: volts taken as 0 percent for the charge estimate",
+    "batt_sign": "battery current: 1 or -1, whichever makes charging read positive",
+    "batt_mohm": "battery pack resistance in milliohms, to steady the charge estimate under load (0 = not used)",
+    "shunt_mohm": "the current shunt, milliohms",
+    "hdg_off": "heading: degrees added to the heading sensor's reading (how it sits on the base)",
+    "hdg_dir": "heading: 1 or -1, which way round the sensor counts",
+    "gps_baud": "GPS receiver's baud rate",
+    "led_bright": "status light brightness, 0 to 255",
+    "led_idle": "status light colour when idle (#RRGGBB)",
+    "led_client": "status light colour when a program is connected (#RRGGBB)",
+    "led_low": "status light colour when the battery is low (#RRGGBB)",
+    "led_fault": "status light colour when something is wrong (#RRGGBB)",
+}
+PARAM_WORDS = {**PARAM_HELP, **PARAM_HELP_V2}        # every setting either firmware has, with what it is for
+COLOUR_PARAMS = ("led_idle", "led_client", "led_low", "led_fault")       # whole numbers that are 0xRRGGBB
 ENC_CHECK_WORDS = {0: "IGNORED", 1: "USED", 2: "AZIMUTH ONLY", 3: "ELEVATION ONLY"}
 # Settings for seeing a half-built rotator turn: a little travel, slowly. And the normal ones.
 BENCH_LIMITS = {"az_min": -20.0, "az_max": 20.0, "el_min": 0.0, "el_max": 20.0,
@@ -176,7 +206,9 @@ def parse_enc(line: str) -> dict:
         except ValueError:
             out[axis]["ok"] = False
     for reading in out.values():
-        if not {"raw", "status", "gain", "field"} <= set(reading):
+        if reading.get("ok") and not {"status", "gain", "field"} & set(reading):
+            reading["plain"] = True          # a V2 controller's MT6701: the angle and nothing about the magnet
+        elif not {"raw", "status", "gain", "field"} <= set(reading):
             reading["ok"] = False
     return out if "az" in out and "el" in out else {}
 
@@ -186,6 +218,9 @@ def enc_verdict(reading: dict) -> tuple[str, str, str]:
     if not reading or not reading.get("ok"):
         return ("NOT ANSWERING", "bad", "The controller cannot read this sensor at all: check its four wires "
                                         "(power, ground, SDA, SCL).")
+    if reading.get("plain"):
+        return ("ANSWERING", "good", "This kind of sensor (MT6701) reports its angle and nothing about its magnet. "
+                                     "Turn the axis a whole turn: the angle should go round evenly, with no jumps.")
     status, gain = reading["status"], reading["gain"]
     if status & ENC_STRONG or gain <= 0:
         return "TOO STRONG", "bad", "The magnet is too close to the chip: open the gap."
@@ -218,9 +253,11 @@ class EncWatch:
         if not reading or not reading.get("ok"):
             self.worst = "bad"
             return
-        field, raw = reading["field"], reading["raw"]
-        self.lo = field if self.lo is None else min(self.lo, field)
-        self.hi = field if self.hi is None else max(self.hi, field)
+        field, raw = reading.get("field"), reading["raw"]
+        self.plain = field is None
+        if field is not None:
+            self.lo = field if self.lo is None else min(self.lo, field)
+            self.hi = field if self.hi is None else max(self.hi, field)
         if self._last is not None:
             step = abs((raw - self._last + 180.0) % 360.0 - 180.0)
             if step > 0.3:                       # not the last digit flickering at rest
@@ -238,6 +275,10 @@ class EncWatch:
 
     def text(self) -> str:
         """One line on centring."""
+        if getattr(self, "plain", False):
+            if self.turned < 350.0:
+                return f"Turn this axis one whole turn ({self.turned:.0f}° of sensor angle seen so far)."
+            return "A whole turn seen: the angle went all the way round."
         if self.lo is None:
             return "No reading yet."
         seen = f"field strength {self.lo} to {self.hi}"
@@ -257,6 +298,8 @@ def describe_enc(reading: dict) -> str:
     """The numbers of one sensor, on one line."""
     if not reading or not reading.get("ok"):
         return "no answer from the sensor"
+    if reading.get("plain"):
+        return f"angle {reading['raw']:.1f}°"
     status = reading["status"]
     bits = [word for bit, word in ((ENC_DETECTED, "magnet seen"), (ENC_WEAK, "too weak"), (ENC_STRONG, "too strong"))
             if status & bit] or ["no magnet"]
@@ -347,21 +390,33 @@ def version_older(controller: str, bundled: str) -> bool:
     return a + (0,) * (n - len(a)) < b + (0,) * (n - len(b))
 
 
-def firmware_path() -> Path:
-    """Where the firmware shipped with Hertzmes is (it may not exist)."""
+def family(version: str) -> int:
+    """Which board a controller is, from the version it reports: 2 for 2.x and later, else 1."""
+    v = parse_version(version)
+    return 2 if v and v[0] >= 2 else 1
+
+
+def firmware_path(board: int = 1) -> Path:
+    """Where the firmware shipped with Hertzmes for that board is (it may not exist)."""
+    where = FIRMWARE_FILES.get(board, FIRMWARE_FILE)
     roots = [Path(__file__).resolve().parent.parent]
     if getattr(sys, "_MEIPASS", None):                   # packaged with PyInstaller
         roots.insert(0, Path(sys._MEIPASS))
     for root in roots:
-        if (root / FIRMWARE_FILE).is_file():
-            return root / FIRMWARE_FILE
-    return roots[-1] / FIRMWARE_FILE
+        if (root / where).is_file():
+            return root / where
+    return roots[-1] / where
 
 
-def bundled_version(path: Path | None = None) -> str | None:
+def notice_for(controller: str) -> str:
+    """firmware_notice against the firmware bundled for that controller's own board."""
+    return firmware_notice(controller, bundled_version(board=family(controller)))
+
+
+def bundled_version(path: Path | None = None, board: int = 1) -> str | None:
     """The version in the bundled firmware's  #define FW_VERSION "x.y.z"  line."""
     try:
-        text = (path or firmware_path()).read_text(encoding="utf-8", errors="replace")
+        text = (path or firmware_path(board)).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     m = re.search(r'^\s*#\s*define\s+FW_VERSION\s+"([^"]+)"', text, re.M)
@@ -369,12 +424,14 @@ def bundled_version(path: Path | None = None) -> str | None:
 
 
 def firmware_notice(controller: str, bundled: str | None, path: Path | None = None) -> str:
-    """Text for the operator when the controller runs older firmware than is bundled, else ""."""
-    if not bundled or not version_older(controller, bundled):
+    """Text for the operator when the controller runs older firmware than is bundled FOR ITS
+    BOARD, else "". `bundled` is that board's bundled version (None = nothing bundled)."""
+    board = family(controller)
+    if not bundled or family(bundled) != board or not version_older(controller, bundled):
         return ""
     shown = ".".join(str(p) for p in parse_version(controller))
     return (f"The rotator runs firmware {shown}; Hertzmes includes {bundled}. To update, open "
-            f"{path or firmware_path()} in the Arduino IDE and upload it to the controller.")
+            f"{path or firmware_path(board)} in the Arduino IDE and upload it to the controller.")
 
 
 # ---- the "$" commands, shared by both links -----------------------------------------------
@@ -418,7 +475,7 @@ class _Extras:
         raise RigError("the controller did not list its settings")
 
     def set_param(self, name: str, value: float) -> str:
-        if name not in PARAM_HELP:
+        if name not in PARAM_WORDS:
             raise RigError(f"unknown setting {name!r}")
         return self._dollar(f"$SET {name} {float(value):g}")
 
@@ -437,6 +494,45 @@ class _Extras:
 
     def reboot(self) -> str:
         return self._dollar("$REBOOT")
+
+    def telemetry(self):
+        """A V2 controller's telemetry line ($TLM, firmware 2.0.0), as a rotor_tlm.Telemetry.
+        Its `stamp` is this computer's time when the question went out: the controller stamps
+        the line with its GPS time as it answers, a few milliseconds later."""
+        from . import rotor_tlm
+
+        self.t.flush_input()
+        sent = time.time()
+        self.t.write(b"$TLM" + self._eol)
+        text = self.t.read_until(b"\n", 2.0).decode("ascii", "replace").strip()   # 0.6 s of line at 9600 baud
+        tlm = rotor_tlm.parse(text, stamp=sent + 0.01)
+        if tlm is None:
+            if "unknown" in text.lower():
+                raise RigError(f"this controller's firmware has no telemetry (it came with {TELEMETRY_FROM})")
+            raise RigError("the controller's telemetry was not understood")
+        return tlm
+
+    def scan(self) -> list[str]:
+        """A V2 controller's own look at its sensors ($SCAN): what answers on each I2C bus and
+        every sensor's reading, as its lines. It stops to look, so the gaps are long."""
+        self.t.flush_input()
+        self.t.write(b"$SCAN" + self._eol)
+        lines: list[str] = []
+        end = time.monotonic() + 20.0
+        while time.monotonic() < end:
+            raw = self.t.read_until(b"\n", 8.0 if not lines else 4.0)
+            if not raw.endswith(b"\n"):
+                break
+            text = raw.decode("ascii", "replace").strip()
+            if text == "OK":
+                return lines
+            if text and text != "?>":
+                lines.append(text)
+            if text.startswith("ERR"):
+                break
+        if not lines:
+            raise RigError("no answer to the sensor scan")
+        return lines
 
     def encoders(self) -> dict:
         """What each angle sensor says for itself ($ENC, firmware 1.2.1): see parse_enc."""
@@ -741,10 +837,11 @@ def build(cfg: dict):
     if link in NETWORK_LINKS:
         host, port = parse_hostport(cfg.get(f"or_host_{link}") or DEFAULT_HOSTS[link], 4533)
         return OpenRotatorTcp(lambda: TcpTransport(host, port))
-    if link == "sim":
+    if link in ("sim", "sim2"):
         from .openrotator_sim import SimController, SimSerial
+        from .openrotator_sim2 import SimControllerV2
 
-        controller = SimController()
+        controller = SimControllerV2() if link == "sim2" else SimController()
         rotor = OpenRotatorSerial(lambda: SimSerial(controller), settle=0.0)
         rotor.sim = controller
         return rotor

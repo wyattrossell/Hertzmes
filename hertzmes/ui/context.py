@@ -170,9 +170,36 @@ class Ctx(QObject):
         self.rig.error.connect(self.error)
         self.rotor.error.connect(self.error)
         self.rotor.info.connect(self.info)
+        self.rotor.telemetryChanged.connect(self.time.feed_rotator)
 
     def info(self, text: str) -> None:
         self.notify.emit(text, "info")
+
+    def declination(self, tlm=None) -> float | None:
+        """Degrees east of true north that a compass points here and now (None if the station's
+        place is not known): at the rotator's GPS position when its telemetry has a fix, else
+        at the GPS receiver's, else at the middle of the grid square."""
+        from .. import geomag
+        from ..geo import grid_to_latlon
+
+        place = None
+        if tlm is not None and tlm.fix and tlm.lat is not None and tlm.lon is not None:
+            place = (tlm.lat, tlm.lon, (tlm.alt or 0.0) / 1000.0)
+        elif getattr(self.time, "gps_fix", None):
+            place = (*self.time.gps_fix, 0.0)
+        else:
+            try:
+                place = (*grid_to_latlon(self.settings.get("grid") or ""), 0.0)
+            except (ValueError, TypeError, IndexError):
+                place = None
+        if place is None:
+            return None
+        try:
+            from ..timesync import now as station_now
+
+            return geomag.declination(place[0], place[1], place[2], station_now())[0]
+        except (OSError, ValueError):
+            return None
 
     # ---- the radio: what is set up on connecting, and the callsign reminder --------------
     def _rig_setup(self, connected: bool, _name: str) -> None:

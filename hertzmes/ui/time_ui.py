@@ -15,8 +15,8 @@ from ..timesync import clock
 from .widgets import TouchCombo, button, field, label
 
 SOURCE_NAMES = {"system": "COMPUTER CLOCK", "ntp": "INTERNET TIME", "gps": "GPS",
-                "signals": "DECODED SIGNALS", "manual": "MANUAL"}
-SOURCE_TAGS = {"system": "PC", "ntp": "NTP", "gps": "GPS", "signals": "SIG", "manual": "MAN"}
+                "signals": "DECODED SIGNALS", "manual": "MANUAL", "rotator": "ROTATOR GPS"}
+SOURCE_TAGS = {"system": "PC", "ntp": "NTP", "gps": "GPS", "signals": "SIG", "manual": "MAN", "rotator": "ROT"}
 
 
 class TimeManager(QObject):
@@ -36,6 +36,7 @@ class TimeManager(QObject):
         self.last_dts: list[float] = []        # timing of FT8/FT4 decodes in the last 90 s
         self._dt_log: list[tuple[float, float]] = []
         self._gps: timesync.GpsReader | None = None
+        self._rot_offsets: list[float] = []      # the last few clock offsets from the rotator's GPS
         self._ntp_busy = False
         self._quiet = False
         self._ntp_done.connect(self._on_ntp)
@@ -64,6 +65,8 @@ class TimeManager(QObject):
         elif source in ("manual", "signals"):
             clock.set(float(s.get("time_offset") or 0), source)
             self.changed.emit()
+        elif source == "rotator":
+            self._set_status("Waiting for the rotator's GPS time (connect the rotator).")
 
     # ---- sources -------------------------------------------------------------------
     def use_system(self) -> None:
@@ -115,19 +118,55 @@ class TimeManager(QObject):
             self._gps.stop()
             self._gps = None
 
+    def _place(self, lat: float, lon: float, speed, course, follow: bool, who: str) -> None:
+        """A receiver's position: kept for the pages that want it exactly, and, if the grid is
+        to follow it, the station's grid square (to six characters, about five kilometres);
+        the operator is told when that changes."""
+        self.gps_grid = latlon_to_grid(lat, lon)
+        self.gps_fix = (float(lat), float(lon))
+        self.gps_speed, self.gps_course = speed, course
+        s = self.ctx.settings
+        if follow and self.gps_grid[:6].lower() != (s.get("grid") or "")[:6].lower():
+            grid = self.gps_grid[:4].upper() + self.gps_grid[4:6].lower()
+            self.ctx.set("grid", grid)
+            self.ctx.info(f"Station position from {who}: {grid}.")
+
+    def use_rotator(self) -> None:
+        """Take the time from the rotator controller's GPS, which comes with its telemetry."""
+        self.stop_gps()
+        self._rot_offsets = []
+        self.ctx.settings.set("time_source", "rotator")
+        self._set_status("Waiting for the rotator's GPS time...")
+
+    def feed_rotator(self, tlm) -> None:
+        """Telemetry from a V2 rotator controller (None when it stops). Its GPS gives the
+        station's position while `rotor_gps_position` is on, and the station clock while the
+        time source is the rotator."""
+        if tlm is None:
+            return
+        s = self.ctx.settings
+        if s.get("rotor_gps_position") and tlm.fix and tlm.lat is not None and tlm.lon is not None:
+            self._place(tlm.lat, tlm.lon, None, None, True, "the rotator's GPS")
+            self.changed.emit()
+        if s.get("time_source") != "rotator":
+            return
+        offset = tlm.clock_offset
+        if offset is None:
+            self._set_status("Rotator GPS: no time yet (it needs a fix first).")
+            return
+        # the middle of the last five: one late answer on the link does not move the clock
+        self._rot_offsets = (self._rot_offsets + [offset])[-5:]
+        best = sorted(self._rot_offsets)[len(self._rot_offsets) // 2]
+        clock.set(best, "rotator")
+        self.status = (f"Rotator GPS time: computer clock is {best:+.2f} s off"
+                       + (" (counted from the GPS pulse)." if tlm.pps else " (no pulse: good to about a second)."))
+        self.changed.emit()
+
     def _on_gps(self, offset: float, fix) -> None:
         clock.set(offset, "gps")
         if fix.lat is not None and fix.lon is not None and fix.valid:
-            self.gps_grid = latlon_to_grid(fix.lat, fix.lon)
-            self.gps_fix = (float(fix.lat), float(fix.lon))
-            self.gps_speed, self.gps_course = fix.speed_kmh, fix.course
-            # a station on the move: the receiver says where it is, so the grid follows (to the
-            # six-character square, about five kilometres), and the operator is told when it changes
-            s = self.ctx.settings
-            if s.get("gps_position") and self.gps_grid[:6].lower() != (s.get("grid") or "")[:6].lower():
-                grid = self.gps_grid[:4].upper() + self.gps_grid[4:6].lower()
-                self.ctx.set("grid", grid)
-                self.ctx.info(f"Station position from the GPS receiver: {grid}.")
+            self._place(fix.lat, fix.lon, fix.speed_kmh, fix.course, bool(self.ctx.settings.get("gps_position")),
+                        "the GPS receiver")
         self.status = f"GPS time: computer clock is {offset:+.2f} s off." + \
                       ("" if fix.valid else " (no position fix yet)")
         self.changed.emit()

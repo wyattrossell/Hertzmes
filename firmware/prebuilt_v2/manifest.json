@@ -1,0 +1,19 @@
+{
+  "name": "OpenRotator",
+  "version": "2.0.0",
+  "family": 2,
+  "board": "the V2 carrier board, rev C (MT6701 encoders, GPS, IMU, battery monitor)",
+  "chip": "ESP32",
+  "file": "OpenRotator-2.0.0-usb-bt-wifi-esp32.bin",
+  "size": 1850752,
+  "sha256": "3ffaf50ce5aca64858534dc771b376592656b643350e0c802959d4082dc5ae73",
+  "source_sha256": "90e8179b1f0ab46be65bfd6a9fa42a666bfaee4e47e2acb137169ec5dd5e07ff",
+  "app_offset": 65536,
+  "app_size": 1785216,
+  "app_md5": "c69e987846066639e17bc487412efb2f",
+  "update_over_link": true,
+  "links": "USB, Bluetooth and WiFi",
+  "built_with": "arduino-cli 1.6.0, esp32:esp32 3.3.13, esp32:esp32:esp32:PartitionScheme=min_spiffs",
+  "built": "2026-12-06",
+  "layout": "bootloader 0x1000, partition table 0x8000, settings (not written) 0x9000-0xdfff, otadata 0xe000, program 0x10000 (slot 0x1e0000), second program slot 0x1f0000"
+}

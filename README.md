@@ -984,6 +984,66 @@ bytes, so pieces are now small there. `devtools/rotor_survey.py` is the test tha
 all this (it moves both motors), and its records are in `firmware/bench/`. Not tried on a
 board yet: WiFi, joining a router, the name on the network.
 
+### The V2 carrier board (firmware 2.x): GPS, heading, battery
+
+A second rotator board is on the way: carrier board rev C, with MT6701 angle sensors in place of
+the AS5600s, a GPS receiver with its pulse a second, a BNO08x heading sensor on the base, an
+INA226 battery monitor for a 4S lithium-ion pack, and one RGB status light. It has firmware of
+its own, `firmware/OpenRotatorV2/OpenRotatorV2.ino`, version 2.0.0. **That firmware has been
+compiled and has never run: the board does not exist yet.** `firmware/OpenRotatorV2/BENCH_TEST.md`
+is the list to work through when it arrives, and says which parts are least certain.
+
+The first number of a firmware's version says which board it is for: 1.x is the first build,
+2.x the V2 carrier board. Hertzmes keeps a ready-built image for each
+(`firmware/prebuilt/` and `firmware/prebuilt_v2/`) and never offers one board the other's: an
+update over the link sends the firmware of the board that is connected, and the FIRMWARE LOADER
+asks WHICH BOARD before it writes a blank one.
+
+What a V2 controller adds, as Hertzmes sees it:
+
+- **Telemetry.** GS-232 and rotctld carry bearings and nothing else, and nothing is ever sent on
+  them unasked. The rest comes as one line of JSON: pushed once a second on TCP port 4534 when the
+  link is WiFi, and asked for with `$TLM` on the same link when it is USB or Bluetooth (port 4534
+  only exists on WiFi). Either way Hertzmes shows it the same.
+- **ROTOR page.** Under the controller's status line, a second line: battery, heading (true, once
+  the place is known), GPS, and anything that is wrong.
+- **ROTATOR TOOLS > STATUS** (a sixth tab, only for this board): the GPS position and time, the
+  heading with roll and pitch and the sensor's own accuracy report, the battery (volts, amps,
+  watts, an estimate of the charge left, charging or not), and what is wrong, in words.
+  - MY POSITION FROM ITS GPS: the station's position (grid square, map, forms) follows the
+    rotator's GPS. Off until you switch it on.
+  - STATION CLOCK FROM ITS GPS: the station clock follows the rotator's GPS, counted from its
+    pulse a second. Good to a few hundredths of a second over Bluetooth or WiFi; allow a tenth
+    over the USB cable, where a line takes half a second to arrive.
+  - TRUE NORTH FROM HEADING: the heading sensor reads MAGNETIC north; Hertzmes adds the
+    declination for the place and date and offers the result as the true-north correction. Only
+    right once the sensor's offset (`hdg_off`) has been set and with the sensor away from the
+    motors.
+  - SENSOR SCAN: the controller lists what answers on each of its two I2C buses and every
+    sensor's reading: the first thing to look at when something is missing.
+- **Settings.** The SETTINGS tab lists this board's own: the battery warning (13.6 V) and
+  cut-off (12.8 V) with the margin between going in and coming out, which way the current counts
+  as charging, the heading sensor's offset and direction, the GPS speed, and the status light's
+  brightness and four colours, typed as `#RRGGBB`.
+- **A missing sensor does not stop it.** With an angle sensor not answering, that axis runs on its
+  step count: jog always works, and a go-to works once SET NORTH / SET LEVEL has said where it is.
+  A missing GPS, heading sensor or battery monitor is reported and tried again every few seconds.
+  A stall still stops everything until CLEAR FAULT.
+- **Status light**: green steady when idle, blue when a program is connected, amber slow flash on
+  a low battery, red fast flash when something is wrong.
+
+True north from magnetic uses NOAA's World Magnetic Model (WMM2025, `hertzmes/wmm2025.cof`, public
+domain; NOAA NCEI Geomagnetic Modeling Team and British Geological Survey, 2024,
+doi:10.25921/aqfd-sd83). It is good until 2030; after that the file needs replacing, and
+Hertzmes says so. The arithmetic (`hertzmes/geomag.py`) meets NOAA's published test values.
+
+SETUP > ROTATOR has a link "Simulated V2 controller" for trying all of this with no hardware (its
+GPS says it is in London, Kentucky).
+
+The only outside code in that firmware is the SparkFun BNO08x library (MIT; it contains CEVA's
+SH-2 driver, Apache 2.0), kept in `firmware/OpenRotatorV2/src/bno08x` with one print removed.
+Everything else is read by code in the sketch or by the ESP32 core.
+
 ## Encryption and the rules
 
 Secured messaging is off in a new installation: there is no SECURE page, nothing is

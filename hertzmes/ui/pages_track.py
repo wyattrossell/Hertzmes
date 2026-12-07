@@ -98,6 +98,7 @@ class RotorPage(QWidget):
         ctx.rotor.positionChanged.connect(self._pos)
         ctx.rotor.connectionChanged.connect(self._connection)
         ctx.rotor.statusChanged.connect(self._status)
+        ctx.rotor.telemetryChanged.connect(self._telemetry)
         ctx.rotor.passChanged.connect(self._pass)
         ctx.settingsChanged.connect(lambda k: k == "theme" and self.view.set_colors(ctx.colors))
 
@@ -106,7 +107,15 @@ class RotorPage(QWidget):
         text = openrotator.describe(stat)
         if text and rotor.version:
             text += f"   Firmware {'.'.join(str(p) for p in openrotator.parse_version(rotor.version))}"
-        self.ext.setText(text)
+        self._stat_text = text
+        self.ext.setText(text + getattr(self, "_tlm_text", ""))
+
+    def _telemetry(self, tlm) -> None:
+        """A V2 controller's battery, heading and GPS, as a second line under its status."""
+        from .. import rotor_tlm
+
+        self._tlm_text = ("\n" + rotor_tlm.summary(tlm, self.ctx.declination(tlm))) if tlm is not None else ""
+        self.ext.setText(getattr(self, "_stat_text", "") + self._tlm_text)
 
     def _pass(self, active: bool) -> None:
         self.tools_btn.setEnabled(not active)

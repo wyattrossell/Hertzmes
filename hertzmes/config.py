@@ -99,6 +99,7 @@ DEFAULTS: dict[str, Any] = {
     "sdr_squelch": True,    # voice through the SDR: silence instead of noise between signals
     "sdr_duplex": False,     # voice through the SDR: go on listening while talking (headphones)
     "repeater_bands": "2 m,70 cm",   # REPEATERS page: the bands searched
+    "rotor_gps_position": False,   # take the station's position from a V2 rotator controller's GPS
     "rotor_north": 0.0,      # degrees to add to what the rotator says to get the true bearing (true-north correction)
     "aprs_digi": "",         # repeat packets heard: "" (off), "fill" (WIDE1-1 only) or "wide" (WIDEn-N too)
     "pkt_baud": 1200,        # DIGI > PKT speed: 1200 (AFSK) or 9600 (G3RUH, through a radio's 9600 data port)
