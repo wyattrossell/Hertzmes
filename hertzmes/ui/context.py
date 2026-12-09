@@ -75,6 +75,9 @@ class Ctx(QObject):
         self._sound_timer = None
         self.rotor = RotorManager()
         self.rotor.correction = float(self.settings.get("rotor_north") or 0.0)
+        from ..rig import hamlib_run             # where Hamlib's rigctld is, if the operator had to say
+
+        hamlib_run.where = self.settings.get("hamlib_dir") or ""
         self.log = Logbook()
         self.keystore = KeyStore()
         self.secrets = SecretStore()         # passwords and API keys for online logbooks
@@ -205,6 +208,10 @@ class Ctx(QObject):
     def _rig_setup(self, connected: bool, _name: str) -> None:
         self._speech = False
         p = self.rig.preset
+        if connected and p is not None:
+            # it has connected: from now on it may be made a favourite (and the lists show the day)
+            if self.presets.mark_connected(p.name, time.strftime("%Y-%m-%d")):
+                self.presetsChanged.emit()
         if connected and p is not None and p.model.protocol == "tmv71":
             # which side of a two-band radio is the receiver (the downlink); the other is the uplink
             self.rig.do("set_rx_band", 1 if self.settings.get("tmv71_rx_band") == "B" else 0)
@@ -816,6 +823,11 @@ class Ctx(QObject):
             srv.close()
         if self.aprs_feed is not None:
             self.aprs_feed.stop()
+        from .. import cluster               # the DX cluster's connection, if the SPOTS page started one
+        cluster.stop(self)
+        dial = getattr(self, "knob", None)   # the tuning knob and foot switch: lets go of the transmitter
+        if dial is not None:
+            dial.close()
         self.gateway.stop()
         self.direct.stop()
         self.wsjtx.stop()

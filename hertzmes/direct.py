@@ -284,6 +284,7 @@ class Direct:
         # other radio links, by name: fn() -> a link with open / listen / wait_call / close, as the
         # modems have. The program puts its built-in packet link here (LINK_PACKET).
         self.links: dict[str, Callable[[], object]] = {}
+        self._modem_lock = threading.Lock()              # taking the modem up, against being told to let go
         self._hold = threading.Event()                   # set: the modem is wanted for an outgoing call
         self._running_as: tuple | None = None
 
@@ -591,8 +592,9 @@ class Direct:
     def hold_modem(self, on: bool) -> None:
         """An outgoing radio call needs the modem: stop answering on it meanwhile."""
         if on:
-            self._hold.set()
-            m = self._modem
+            with self._modem_lock:                       # the loop is either not started on it or has named it
+                self._hold.set()
+                m = self._modem
             if m is not None:
                 m.close()
                 deadline = time.monotonic() + 3.0
@@ -674,17 +676,14 @@ class Direct:
                 stop.wait(0.2)
                 continue
             try:
-                if kind in self.links:
-                    t = self.links[kind]()
-                else:
-                    cmd_port, data_port = s.get("vara_ports" if kind == LINK_VARA else "ardop_ports")
-                    if kind == LINK_VARA:
-                        cls, kw = tnc.VaraTnc, {"bandwidth": str(s.get("vara_bandwidth"))}
-                    else:
-                        cls, kw = tnc.ArdopTnc, {"grid": s.get("grid") or ""}
-                    t = cls(s.get("tnc_host"), int(cmd_port), int(data_port), on_ptt=self.key_radio,
-                            on_event=lambda text: None, **kw)
-                self._modem = t
+                self._modem_lock.acquire()
+                try:
+                    if self._hold.is_set():
+                        continue
+                    t = self._modem_for(kind)
+                    self._modem = t
+                finally:
+                    self._modem_lock.release()
                 t.open()
                 try:
                     t.listen(self.mycall())
@@ -710,3 +709,17 @@ class Direct:
                 self._say(f"Modem: unexpected {type(e).__name__}: {e}")
                 stop.wait(RETRY_MODEM_S)
         self.key_radio(False)
+
+    def _modem_for(self, kind: str):
+        """The link to answer on: one handed in (packet), or the VARA / ARDOP modem program."""
+        s = self.settings
+        if kind in self.links:
+            return self.links[kind]()
+        cmd_port, data_port = s.get("vara_ports" if kind == LINK_VARA else "ardop_ports")
+        if kind == LINK_VARA:
+            cls, kw = tnc.VaraTnc, {"bandwidth": str(s.get("vara_bandwidth"))}
+        else:
+            cls, kw = tnc.ArdopTnc, {"grid": s.get("grid") or ""}
+        return cls(s.get("tnc_host"), int(cmd_port), int(data_port), on_ptt=self.key_radio,
+                   on_event=lambda text: None, **kw)
+

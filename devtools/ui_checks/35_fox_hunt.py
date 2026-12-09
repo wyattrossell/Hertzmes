@@ -109,7 +109,7 @@ def tap_map(lat, lon):
 win.more_btn.click()
 pump(0.3)
 tile = win.nav.button(win.page_index["FOX"])
-assert tile.isVisible() and tile.height() >= 64 and "FIND A HIDDEN TRANSMITTER" in tile.text()
+assert tile.isVisible() and tile.height() >= 56 and "FIND A HIDDEN TRANSMITTER" in tile.text()
 last = win.nav.button(win.page_index["SETUP"])
 assert last.mapTo(win, QPoint(0, 0)).y() + last.height() <= win.height() - m, "a MORE tile runs off the screen"
 tile.click()

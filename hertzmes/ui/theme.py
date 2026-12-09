@@ -160,7 +160,7 @@ QPushButton[kind="nav"] {{
 QPushButton[kind="nav"]:checked {{
     background: {c['sel']}; border-left: 4px solid {c['accent']}; color: {c['accent']};
 }}
-QPushButton[kind="tile"] {{ min-height: 72px; font-size: 15px; }}
+QPushButton[kind="tile"] {{ min-height: 60px; font-size: 14px; }}
 QPushButton[kind="seg"] {{ padding: 0 2px; font-size: 13px; }}
 QPushButton[kind="primary"] {{ border: 1px solid {c['accent']}; color: {c['accent']}; }}
 QPushButton[kind="primary"]:pressed {{ color: {c['bg']}; }}

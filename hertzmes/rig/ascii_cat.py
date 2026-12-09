@@ -17,7 +17,7 @@ class _AsciiRig(TransportRig):
         self.t.flush_input()
         self._send(cmd)
         for _ in range(6):   # tolerate unsolicited auto-information frames
-            raw = self.t.read_until(b";", TIMEOUT)
+            raw = self.t.read_until(b";", self._wait(TIMEOUT))
             if not raw.endswith(b";"):
                 break
             s = raw[:-1].decode("ascii", "replace").strip("\r\n\x00 ")

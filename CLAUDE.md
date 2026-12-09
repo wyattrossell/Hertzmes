@@ -61,8 +61,8 @@ because it began life as a clone of FieldDeck:
 1. Install Python 3.11 or newer (3.12 was used) and tick "Add to PATH".
 2. Delete the `.venv` folder if it came across on the USB stick: a virtual environment is
    tied to the computer it was made on. `run.bat` makes a fresh one on first start.
-3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (1153 passed on
-   2026-12-05, about four minutes).
+3. Start with `run.bat`. Tests: `.venv\Scripts\python.exe -m pytest tests` (1617 on 2026-12-09, about five and a quarter minutes; 1213 passed on
+   2026-12-07, about four and a half minutes).
 4. The operator's own data is NOT in this folder. It is in `%APPDATA%\Hertzmes`
    (`settings.json`, `presets.json`, `log.db`, `keystore.json`, `secrets.json`,
    `js8_inbox.json`, `winlink\`). On the OLD laptop that folder is still called
@@ -1368,6 +1368,213 @@ microphone the moment it was plugged in, three times that day.)
   FT-891 had been unplugged by then). Not built: per-application sound routing, the Windows
   levels of a radio's devices set from the program, radios with a sound card of their own and
   no C-Media chip being recognised before a preset names them (the QMX).
+
+## Helper agents: which model, and how many (the user's decision, 2026-12-09)
+
+On 8 and 9 December eleven helpers were launched as the built-in `general-purpose` agent, ten at a
+time, with no model named, so each ran on the session's own model (Fable). They were 90 percent of the
+user's usage and the limit stopped the work twice. The user chose:
+- Launch helpers as the project's own agent type `hertzmes-helper` (`.claude/agents/hertzmes-helper.md`,
+  Sonnet, with the rules every helper needs already in it), not as `general-purpose`.
+- Name a dearer model on the call only for work where a subtly wrong answer still passes its own tests:
+  a codec, a protocol or modem, low-level Windows calls. Say so to the user when doing it.
+- ONE helper at a time ("Let continue 1 agent at a time"). Start the next only when the one before has
+  reported.
+- A helper stopped by a usage limit is resumed with a message, not started again.
+
+## Fourteen features from the list (built 2026-12-08 / 09, by helpers; NONE HAS MET ANYTHING REAL)
+
+The user answered the list of 30 with: "(1 in the more section and should load a interactive map. spots
+should be loaded on the map with lines between stations being a toggle and a filter for time) 2 3 8 11 12
+13 (14 but with a toggle on or off) 15 16 (18 just add these to SAT in the list of satelites) (23 make it
+a tab in the more section) 25 (29 as a feature in the setting that can be toggled)". No questions were
+asked. Each was written by a helper in files of its own and wired in by me. README "Added on 8 and 9
+December 2026" describes each for the operator. NOT COMMITTED (nor the radio library, nor COLLABORATE).
+
+How the new pages get in: `main_window.EXTRA_PAGES` (name, module, class) and `extra_pages(ctx)`; a page
+whose file is missing is not offered; `win.extra["NAME"]`. MORE is `MORE_COLUMNS` = 3 wide, tiles 60 px
+min (62 in fact; four old checks expected 64 and were changed to 56). Seventeen tiles fit 853x533.
+The page area is 727 px wide: THREE new pages first came out wider and made the whole window 880 to 892
+px, which failed every other helper's check. A new page must be checked for width in the full window.
+Defaults for all the new settings are in `config.py` under headings; each module also has its own fallback.
+Start-up (`app.main`): `backup.apply_pending()` BEFORE `Ctx()`, `knob.install(ctx, win)`,
+`cluster.apply(ctx)`; a restore from another computer connects no radio and no rotator by itself.
+`Ctx.shutdown` stops the cluster and the knob.
+
+- WSPR: `hertzmes/wspr.py` (encode, modulate, decode; from WSJT-X's wsprd.c / fano.c / wsprsim_utils.c,
+  fetched; Fano metrics are the helper's own). Measured in white noise: all decoded to -28 dB, 35 of 40 at
+  -29. `base_hz` and `Decoded.freq_hz` are the LOWEST tone (WSJT-X prints the centre, 2.2 Hz up). The
+  "K1ABC FN42 37" vector is NOT checked against a printed list; four other vectors match the Rust crate
+  `wspr`. 60 m dial 5,364,700 Hz is from memory. Type 2 / 3 messages are not reported.
+  `hertzmes/wsprspots.py` (store, wspr.live, slot recorder, beacon schedule), `ui/pages_wspr.py`. wspr.live
+  was asked ONE query naming no callsign; WHO HEARS ME (`wspr_hears_me`, sends the callsign) was never
+  sent. RECEIVE and BEACON go on across pages, both off at every start. No WSPRnet upload.
+  Found by it and changed by me: leaving the DIGI page, or a page restarting the sound engine, cut a
+  running transmission. `AudioEngine.keep_tx_until` / `keeping_tx()`: the WSPR page sets it for its 111 s,
+  `AudioEngine.start` with the same devices then does nothing and `DigiPage.hideEvent` leaves the
+  transmission alone. NOT covered by a check of its own (check 52 still passes).
+- SPOTS: `hertzmes/cluster.py`, `ui/pages_spots.py`, `tests/cluster_server.py`; `RigFall.put_marks` /
+  `spotPicked` and the wiring in `pages_rig.py`. Default node `dxc.ve7cc.net:23`: four nodes' greetings
+  were read with NOTHING sent; NO LOG-IN TO A REAL NODE WAS EVER MADE. POTA's layout is real (one fetch).
+  SOTA IS NOT READ: its API terms want approval first and forbid AI-written software connecting without
+  it; one request reached their old address before the helper knew. I offered to draft the request.
+- CONTEST: `hertzmes/contest.py`, `ui/pages_contest.py`, `contests.json`; fifteen keys added to
+  `logbook.EXTRA`. THE LOG RULE HERE, my decision, told to the user: LOG IT / Enter saves without the
+  confirm popup (the form is the check; a duplicate needs a second press). It calls `ctx.logger._save`.
+  Scores are simple counts; Cabrillo and POTA file layouts are FROM MEMORY.
+- ALE: `hertzmes/ale.py`, `ui/pages_ale.py`, `ale.json`. Checked against MIL-STD-188-141B Appendix A
+  (hflink.com PDF) and all 4,096 Golay values against gr-ale's table; A REAL 2G ALE RECORDING (sigidwiki
+  sample) DECODES WITH 0 ERRORS. The helper's own: demodulator thresholds, timers (reply 6 s), the 0-100
+  score, scanning-call length. Unknown: whether a sound-card reply is quick enough for hardware radios.
+  Check 57 loads only the ALE page (about two minutes). First trial: receive only on 14109.0 or 10145.5 USB.
+- TERRAIN: `hertzmes/terrain.py` (`terrain.shared(ctx)`), `ui/pages_terrain.py`. Source confirmed with one
+  square: `https://s3.amazonaws.com/elevation-tiles-prod/skadi/N37/N37W085.hgt.gz`, 9.68 MB, 3601 x 3601.
+  Kept at 3 arc seconds, 1.4 MB a square. 400 km round London KY = 68 squares, 680 MB to fetch.
+- STREETS: `hertzmes/streets.py`, `ui/streets_ui.py`, `hertzmes/counties.json` (3,233 counties);
+  `basemap.MAX_ZOOM` 16, `plan()` keys `streets` / `street_names`; MAP page STREETS button. MY DECISION,
+  told to the user: Census TIGER/Line county road files, not OpenStreetMap. One real county (Franklin KY)
+  fetched by curl: 777 KB becomes 146 KB. The generator of `counties.json` was a scratch script, not kept.
+  Not done: `basemap.CREDIT` does not credit the streets (`streets.CREDIT` exists).
+- PLAN and NET: `commplan.py`, `netcontrol.py`, `ui/pages_plan.py`, `ui/pages_net.py`, `commplan.json`,
+  `nets.json`. ICS-309 layout and the precedences are from memory.
+- MOON and SUN: `hertzmes/moonsun.py` (Meeus; against JPL Horizons over a month: Moon 0.0023 degrees
+  worst, Sun 0.0038; delta T a constant 69.2 s), 13 lines in `sat.py`, `SatPage.sky` (a small pinned list
+  above the satellites, because check 20 needs `list.item(0)` to be the first satellite).
+- FOX over the air: `foxhunt.report_line` / `parse_report` / `take_in`, `Bearing.heard`,
+  `FoxPage.report_heard(sender, text, via)`; an APRS message to `FOXHUNT`, no path, through
+  `ctx.protect_text`. An encrypted report (111 characters) is refused, never sent in clear. MY CHOICE:
+  packet only, JS8 not built. THE FOX PAGE NOW RUNS THE RADIO'S SOUND while it shows. SPEAK:
+  `hertzmes/speak.py` (SAPI by ctypes into memory, played with `ctx.play_sound`, never Windows' default
+  device). Two sentences were rendered to files on this laptop; NOBODY HAS HEARD IT.
+- ADIF IMPORT: `hertzmes/adif_import.py`, `ui/import_ui.py`, `Logbook.add_many`; the LOG page's button
+  reads IMPORT / EXPORT. Imported contacts are marked dealt with for every service (`IMPORTED`) unless
+  OFFER THESE FOR UPLOAD; `Logbook.upload_marks(sent_only=True)` keeps those marks off the LOG page.
+- BACKUP: `hertzmes/backup.py`, `ui/backup_ui.py`, SETUP > STATION. Only the secrets are encrypted (scrypt,
+  passphrase of 8 or more). Restore is staged and applied at the next start; old data goes to
+  `before-restore-<date>`. Check 55 runs each program start as a process of its own.
+- KNOB: `hertzmes/ui/knob.py` (`install`, `KnobDialog`), SETUP > STATION. Keyboard-type devices only.
+- Older faults found on the way and put right: `LogPage.info` could widen the window;
+  `AccountsDialog._lotw_state` counted eQSL and card confirmations as LoTW's.
+
+Results on 2026-12-09: 1,616 tests passed and 1 failed in the full run
+(`test_direct.py::test_a_station_calling_through_the_modem_is_served`, the flake of 2026-12-06; its file
+passes alone). THAT FLAKE WAS A REAL RACE IN THE PROGRAM, put right the same day: `Direct.hold_modem(True)`
+could look at `_modem` in the moment between the answering loop finishing one call and naming its next
+modem, find nothing to close, and return while the loop went on to open the modem an outgoing call was
+about to use. `Direct._modem_lock` now covers "hold and look" on one side and "check hold, make the link,
+name it" on the other (`_modem_for`). After it: 1,617 passed (5 min 1 s), checks 38 and 48 pass. All 65 screen checks run one after another: 61 clean, all thirteen new ones among them.
+04, 20 and 38 then passed alone. CHECK 25 FAILS ABOUT ONE RUN IN THREE EVEN ON THE LAST COMMIT (b0b6b2e,
+tried in a throwaway worktree): the weather-fax chart comes out 46 to 56 lines tall for 37 to 43. Not
+from this batch, not looked into. A failed assertion in a check now ends with exit code 139, not 1.
+
+Open: the user's word on a SOTA approval request; streetmap's scale bar reads "5000 mi (8.05e+03 km)" at
+world zoom; an alert sound and a spoken sentence cut each other short; `ctx.logger._save` wants a public
+name.
+
+## FOX > COLLABORATE: other hunters' bearings as pins and cones (built 2026-12-07, evening)
+
+The user: "In the fox hunt lets add a collaborate button. This will allow a user to enter data such as
+another users coordinates and bearing. With each additional data set I want to drop a pin on the map
+with a narrow cone displayed on the map. Where the cones intersect I want the cone to be completely
+transparent so that the user can see the area the source is suspected to be." No questions were asked;
+my choices are below and the user was told. README "COLLABORATE: hunting with other people".
+- `foxhunt.Bearing` gained `who` ("" = the operator's own), `width` (the cone's whole angle; 0 =
+  `CONE_DEG` 10) and `magnetic` (the compass bearing as given, or None). `cone()`, `in_cone()`,
+  `overlap()`, `parse_place()` (decimal degrees, degrees and minutes, DMS, N S E W letters, grid
+  locator), `place_text`, `report_text`, `FAR_M` (300 km), `CONE_CHOICES`, `Hunt.replace` / `others` /
+  `mine`. TYPE ONE IN uses `parse_place` too.
+- `pages_fox.py`: `ReportDialog` (one hunter: who, bearing, TRUE / BY COMPASS through `geomag`, place,
+  cone, TAP THE MAP), `CollabDialog` (list, ADD A HUNTER / CHANGE / DELETE, "YOURS TO PASS ON"),
+  `FoxPage.collab_btn`, `ask_report`, `draft_of`, `_draft` (a report waiting for a tap on the map; dropped
+  on leaving the page or pressing COLLABORATE again). Setting `fox_bearing_way`.
+- `FoxMap._cones()`: every bearing's cone as a QPainterPath, `levels[k-1]` = the ground at least k cones
+  cover; `clear` = the deepest level when it is 2 or more, `agree` = how many; `_shade` = the union less
+  `clear`, filled once (so overlaps do not darken). Lines and cone edges are clipped out of `clear`, its
+  red edge is drawn on the outside only, and the FOX cross is not drawn when the worked-out crossing is
+  inside it (the name FOX sits beside the patch). Without a clear patch the old cross and error circle.
+- MY CHOICES: the operator's own bearings get cones as well (the overlap needs them); the clear patch is
+  where the MOST cones overlap, not every pairwise overlap; other hunters' bearings count in `locate()`
+  like one's own but not in steps 1 to 3; an empty WHO becomes HUNTER n; the COLLABORATE button went in
+  the row under the map and the "You: ..." line moved to a small line of its own above that row (the
+  map is 18 px shorter); pins take the map colours ship, balloon, aprs in turn (all red at night).
+- Tests in `tests/test_foxhunt.py` (4 more), check `51_fox_collaborate.py` (it compares the picture with
+  the bare map pixel by pixel). Found by it: zoomed out, the patch's own outline and the cross covered
+  the ground inside it. NEVER TRIED ON A REAL HUNT. 1,213 tests passed (4 min 29 s); checks 01, 27, 35,
+  37, 44 and 51 pass; the other screen checks were not run again. NOT COMMITTED (nor is the radio
+  library): the user had not asked.
+- The user also asked for a list of features they had not thought of; a numbered list of 30 was given (their picks are the section above this one)
+  in the chat (not kept here). Whatever they pick from it is in their next message.
+- Not done: sending or receiving reports over the air (APRS or JS8 message, offered), a cone for the
+  sweep in hand, bearings that age out, a track of a moving hunter.
+
+## The radio library, favorites, and old or custom radios (built 2026-12-07)
+
+The user: "add as many radios as you can to the software library. Much the same way WSJT-X or
+JS8CALL gives a list of radios. We will list these radios out in the setup menu ... Once a radio
+successfully connects I want to be able to favorite the radio for future connections. Favoriting will
+make the radio available in the RIG tab when we first open the software. I also want favoriting to
+highlight and move the radio to the top of the setup list ... For radios not on the list we create I
+want the additional options in the setup for radios to include any settings that are needed for very
+old or custom radio to interact with the software." No questions were asked; my choices are below and
+the user was told. README "Radios" describes it for the operator. NOTHING NEW HERE HAS MET A RADIO.
+
+- `hertzmes/rig/models.py` was rewritten: `NATIVE` (hand-written) + Hamlib's own list merged in by
+  `_build()`. 379 radios, 83 makers: 134 with a driver here, 206 through Hamlib, 28 with no CAT
+  (`models.counts()`). `RadioModel` gained `stopbits`, `hamlib_id`, `note` (shown in the form's status
+  line when the model is chosen), `quirks`, and `.managed`. `makers()` now puts Icom, Yaesu, Kenwood,
+  Elecraft, FlexRadio, Xiegu, QRP Labs, Ten-Tec first, the rest by the alphabet, SDR and Generic last.
+  `of_maker`, `search(text)`. EVERY MODEL ID THAT EXISTED BEFORE IS UNCHANGED (stored presets name them;
+  a test holds a list of them), and `by_civ` / `by_id_code` answer as before for the radios that were
+  there (the new Kenwoods have NO id codes on purpose: TS-570 and the Elecrafts share "017").
+- THE NEW NATIVE ENTRIES ARE FROM MEMORY: Icom CI-V addresses and default speeds (about 50 more
+  Icoms, back to the IC-271), Yaesu ID codes for the FT-2000D and the three FTDX9000s, older Kenwoods
+  (4800 baud, two stop bits), the Xiegu G90 / G106 / X5105 / X108G at 70h, and the "copies Kenwood's
+  commands" group (SmartSDR CAT, Thetis, ExpertSDR, FDM-DUO, TX-500, (tr)uSDX, QCX). Older Icoms are
+  given no transmit command (`cat_ptt` False) where I was not sure: RTS keying is offered instead.
+- HAMLIB'S LIST IS HAMLIB'S OWN: `hertzmes/rig/hamlib_rigs.txt`, 321 radios of release 4.7.1, parsed
+  from the wiki page "Supported Radios" (raw.githubusercontent.com/wiki/Hamlib/Hamlib/
+  Supported-Radios.md, fetched with curl that day; nothing about the user is sent).
+  `devtools/get_hamlib_list.py` remakes it (from the wiki, or from a local `rigctl -l`). A Hamlib radio
+  that has a driver here is not listed twice: it is paired by maker and name, or by `_HAMLIB_SAME`.
+- `hertzmes/rig/hamlib_run.py`: `find` (the folder in setting `hamlib_dir`, then PATH, then the usual
+  places, including WSJT-X's `rigctld-wsjtx.exe`), `version`, `arguments(number, preset, model, port)`,
+  `start(args)` -> `Managed` (a TcpTransport that stops the rigctld it belongs to when closed),
+  `keys_for_us`. rigctld listens on 127.0.0.1 on a free port. RTS / DTR keying on the port rigctld holds
+  is handed to rigctld (`-P RTS -p port`) and `HamlibRig.set_line` then sends `T 1` / `T 0`
+  (`keys_line`). THE OPTION NAMES AND THE PROGRAM NAMES ARE FROM MEMORY OF HAMLIB'S MANUAL: no rigctld
+  was on this laptop (Fldigi 4.2.11 and flrig 2.0.10 are; Hamlib and WSJT-X are not), so it has only
+  met `tests/fake_rigctld.py`. I did NOT install Hamlib: ask first. The first real trial is `FIND
+  HAMLIB` in ADVANCED, then a Hamlib radio, or rig 1 (Hamlib's own pretend radio) via "Hamlib, by its
+  rig number".
+- `Preset` gained `favorite`, `connected` (the day it last connected) and the ADVANCED fields
+  `databits`, `parity`, `stopbits`, `handshake`, `dtr`, `rts`, `timeout_ms`, `pace_ms`, `hamlib_id`,
+  `hamlib_args` (0 / "" = the model's own). `PresetStore.ordered()`, `favorites()`,
+  `mark_connected(name, day)`, `set_favorite(name, on)` (refused for a radio that never connected).
+  `Ctx._rig_setup` marks the day at every successful connection. `presets.serial_port(preset, port)`
+  opens the port the way the preset or its model says; a line that keys the transmitter is never held
+  on. `SerialTransport(port, baud, stopbits, bytesize, parity, handshake, dtr, rts, pace)`.
+  `TransportRig.reply_timeout` / `_wait()`; every driver uses it. `IcomRig.freq_bytes` (IC-735: 4).
+- UI: `hertzmes/ui/radio_ui.py` (`RadioPicker`, `AdvancedDialog`, `advanced_of`, `advanced_words`,
+  `STAR`). SETUP > RADIOS: FIND RADIO and FAVORITE beside the list, ADVANCED in the button row (it
+  shows a dot when something is changed), the list and the MAKER / MODEL boxes put favorites first
+  (`FAVORITES` = the maker list's first entry), `uses_port(model)`. The notes box is 44 px tall now
+  (was 66) and FIND RADIO sits in the left column, because six buttons in the bottom row pushed the
+  window to 900 px. RIG page: a star button beside NOTES; the list has favorites first; it now shows
+  the radio that is connected when the connection was made from SETUP.
+- MY CHOICES, told to the user: "favorite" is a mark on a SAVED radio (a preset), and it is gated on
+  that radio having connected at least once; non-favorites stay in the RIG page's list, below the
+  favorites; nothing is auto-connected that was not before (the last radio used still is); Hamlib's
+  own pretend radios (1, 6) and "NET rigctl" (2) are not listed as radios (2 is "Generic > Hamlib
+  rigctld (any radio)", as before); a radio reached through Hamlib that is on the network
+  takes its address from the RIGCTLD HOST:PORT box when no port is chosen.
+- Tests `tests/test_radio_library.py` (11) with `tests/fake_rigctld.py`; check `50_radio_library.py`.
+  Found by the check: the search window used a value before it was set (fixed).
+- 1,209 tests passed (4 min 32 s) and ALL 51 SCREEN CHECKS, run one after another in one go. Check 20 was
+  changed in one line: it relied on the RIG page's list NOT following the radio that is connected.
+- NOT DONE: no native driver for the other old Yaesus (FT-847, FT-1000MP, FT-920, FT-757...: they are
+  in the list through Hamlib), Ten-Tec, Alinco, JRC, AOR (Hamlib); per-radio band and mode limits for
+  the new entries (`coverage` is words only); AUTO-DETECT does not try Hamlib; bundling rigctld
+  (it needs the installer that does not exist yet).
 
 ## Forms on the MSG page, and mail radio to radio (built 2026-12-05)
 

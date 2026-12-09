@@ -304,6 +304,8 @@ def parse_tle(text: str) -> dict[str, Satrec]:
 
 def elements_age_days(sat: Satrec, when: datetime | None = None) -> float:
     """Age of the orbital elements. Predictions drift badly after a couple of weeks."""
+    if hasattr(sat, "azel"):            # the Moon or the Sun: nothing to go stale
+        return 0.0
     when = (when or utcnow()).astimezone(timezone.utc)
     jd, fr = jday(when.year, when.month, when.day, when.hour, when.minute, when.second)
     return (jd + fr) - (sat.jdsatepoch + sat.jdsatepochF)
@@ -327,6 +329,8 @@ def _observer_ecef(obs: Observer):
 
 def _azel(sat: Satrec, obs: Observer, when: datetime):
     when = when.astimezone(timezone.utc)
+    if hasattr(sat, "azel"):            # the Moon or the Sun (moonsun.Body) in place of orbital elements
+        return sat.azel(obs, when)
     jd, fr = jday(when.year, when.month, when.day, when.hour, when.minute,
                   when.second + when.microsecond / 1e6)
     err, r, _ = sat.sgp4(jd, fr)
@@ -357,7 +361,8 @@ def next_passes(sat: Satrec, obs: Observer, start: datetime | None = None, hours
                 min_el: float = 5.0, limit: int = 6) -> list[Pass]:
     """Passes whose peak elevation reaches min_el. AOS/LOS are horizon crossings."""
     start = (start or utcnow()).astimezone(timezone.utc)
-    step = timedelta(seconds=30)
+    slow = getattr(sat, "pass_step_s", 0)          # the Moon and the Sun cross the sky in hours
+    step = timedelta(seconds=slow or 30)
 
     def el(t):
         return _azel(sat, obs, t)[1]
@@ -374,11 +379,12 @@ def next_passes(sat: Satrec, obs: Observer, start: datetime | None = None, hours
 
     passes: list[Pass] = []
     t, end = start, start + timedelta(hours=hours)
+    late = end + timedelta(hours=25)               # the Moon or the Sun, up when the search ends, is followed until it sets
     try:
         prev = el(t)
         aos = t if prev > 0 else None
         peak, peak_t = (prev, t) if prev > 0 else (-90.0, t)
-        while t < end and len(passes) < limit:
+        while (t < end or slow and aos is not None and t < late) and len(passes) < limit:
             nxt = t + step
             cur = el(nxt)
             if prev <= 0 < cur:
@@ -392,6 +398,9 @@ def next_passes(sat: Satrec, obs: Observer, start: datetime | None = None, hours
                                        _azel(sat, obs, los)[0]))
                 aos, peak = None, -90.0
             prev, t = cur, nxt
+        if slow and aos is not None and peak >= min_el and len(passes) < limit:
+            # still up a day after that (a polar summer): all that can be said is "up until then"
+            passes.append(Pass(aos, t, peak_t, peak, _azel(sat, obs, aos)[0], _azel(sat, obs, t)[0]))
     except ValueError:
         pass
     return passes

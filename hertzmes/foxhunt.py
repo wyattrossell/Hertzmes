@@ -31,6 +31,10 @@ class Bearing:
     contrast_db: float | None = None    # how much stronger than the weakest direction
     when: float = 0.0
     by_hand: bool = False
+    who: str = ""               # the hunter who reported it (COLLABORATE); "" = the operator's own
+    width: float = 0.0          # the whole angle of its cone on the map, degrees; 0 = the usual (CONE_DEG)
+    magnetic: float | None = None       # the compass bearing as it was given, when it was given that way
+    heard: str = ""             # "" typed in; "radio" or "internet" when the hunter's own program sent it
 
 
 @dataclass
@@ -142,6 +146,173 @@ def range_by_strength(first: Bearing, second: Bearing) -> float | None:
     return along / (ratio - 1.0)
 
 
+# ---- cones: a bearing drawn as wide as it is unsure -------------------------------------------------------
+CONE_DEG = 10.0                 # the whole angle of a cone that names none: 5 degrees either side
+CONE_CHOICES = ((6.0, "NARROW: 3° EITHER SIDE"), (10.0, "USUAL: 5° EITHER SIDE"), (20.0, "WIDE: 10° EITHER SIDE"))
+FAR_M = 300_000.0               # another hunter further off than this is a slip of the finger
+
+
+def cone_width(b: Bearing) -> float:
+    return b.width if b.width and b.width > 0 else CONE_DEG
+
+
+def cone(b: Bearing, reach_m: float, steps: int = 6) -> list:
+    """The corners of a bearing's cone as (lat, lon): the place it was taken from, then its far
+    edge from the left side round to the right."""
+    half = cone_width(b) / 2.0
+    return [(b.lat, b.lon)] + [ahead(b.lat, b.lon, b.bearing - half + 2 * half * i / steps, reach_m)
+                               for i in range(steps + 1)]
+
+
+def in_cone(b: Bearing, lat: float, lon: float, reach_m: float | None = None) -> bool:
+    metres, bearing = distance_bearing(b.lat, b.lon, lat, lon)
+    if reach_m is not None and metres > reach_m:
+        return False
+    return metres < 0.5 or _apart(bearing, b.bearing) <= cone_width(b) / 2.0
+
+
+def overlap(bearings: list, lat: float, lon: float, reach_m: float | None = None) -> int:
+    """How many of the bearings' cones a place lies in."""
+    return sum(1 for b in bearings if in_cone(b, lat, lon, reach_m))
+
+
+# ---- a place as somebody reads it out ---------------------------------------------------------------------
+def parse_place(text: str) -> tuple[float, float]:
+    """(lat, lon) from what a hunter reads off a phone or a GPS: "37.1290, -84.0830",
+    "37.1290N 84.0830W", "N37 07.740 W084 04.980", "37°07'44\"N 84°04'59\"W", or a grid
+    locator. ValueError if it is none of those."""
+    import re
+
+    from .geo import grid_to_latlon
+
+    t = text.strip().upper()
+    if re.fullmatch(r"[A-R]{2}\d{2}([A-X]{2}(\d{2})?)?", t):
+        return grid_to_latlon(t)
+    letters = re.findall(r"[NSEW]", t)
+    if len(letters) not in (0, 2) or re.search(r"[A-Z]", re.sub(r"[NSEW]", "", t)):
+        raise ValueError("not a place")
+    if letters and (letters[0] in "NS") == (letters[1] in "NS"):
+        raise ValueError("two of the same kind")
+    # with N S E W given a hyphen only separates ("37-07.74N"); without them it is a minus sign
+    numbers = re.findall(r"\d+(?:\.\d+)?" if letters else r"-?\d+(?:\.\d+)?", t)
+    if len(numbers) not in (2, 4, 6):
+        raise ValueError("not a place")
+    n = len(numbers) // 2
+
+    def angle(parts: list, limit: float) -> float:
+        degrees = abs(float(parts[0]))
+        rest = [float(p) for p in parts[1:]]
+        if any(r < 0 or r >= 60 for r in rest) or (rest and "." in parts[0]):
+            raise ValueError("minutes or seconds out of range")
+        value = degrees + sum(r / 60 ** (i + 1) for i, r in enumerate(rest))
+        if value > limit:
+            raise ValueError("out of range")
+        return -value if parts[0].startswith("-") else value
+
+    first, second = numbers[:n], numbers[n:]
+    if letters and letters[0] in "EW":               # given longitude first
+        first, second, letters = second, first, letters[::-1]
+    lat, lon = angle(first, 90.0), angle(second, 180.0)
+    if letters:
+        lat, lon = (-lat if letters[0] == "S" else lat), (-lon if letters[1] == "W" else lon)
+    return lat, lon
+
+
+def place_text(lat: float, lon: float) -> str:
+    """A place as it is put back in a box to be changed."""
+    return f"{lat:.5f}, {lon:.5f}"
+
+
+def report_text(b: Bearing, declination: float | None = None) -> str:
+    """One bearing in the words to pass to the other hunters."""
+    text = f"{place_text(b.lat, b.lon)}, bearing {b.bearing:03.0f}° true"
+    if declination is not None:
+        text += f" ({(b.bearing - declination) % 360:03.0f}° by compass)"
+    return text
+
+
+# ---- a report as it goes over the air -----------------------------------------------------------------------
+# One line that another copy of this program reads back exactly:
+#     FOX1 37.12900 -84.08300 047.5 10 146.5650
+# the tag (the 1 is the version), latitude and longitude to five decimals (about a metre), the TRUE
+# bearing to a tenth, the whole angle of the cone in degrees, and, when it is known, the fox's
+# frequency in MHz. It is 45 characters at the most, so it fits one APRS message (67) even with a
+# signature after it.
+REPORT_TAG = "FOX1"
+REPORT_GROUP = "FOXHUNT"        # the name the APRS message is addressed to: every hunter's program reads it
+REPORT_MAX = 67                 # the most text one APRS message carries
+SAME_SPOT_M = 30.0              # a hunter's newer report from within this of the older one replaces it
+FREQ_APART_HZ = 5000            # a report about a fox further than this from ours is about another fox
+
+
+@dataclass(frozen=True)
+class Report:
+    lat: float
+    lon: float
+    bearing: float              # true
+    width: float                # the whole angle of the cone
+    hz: int = 0                 # the fox's frequency, 0 when the sender did not know it
+
+
+def report_line(b: Bearing, hz: int = 0) -> str:
+    """A bearing as the line that is sent."""
+    if not (-90.0 <= b.lat <= 90.0 and -180.0 <= b.lon <= 180.0):
+        raise ValueError("the place is not on the globe")
+    bearing = round(b.bearing % 360.0, 1) % 360.0
+    width = min(90, max(1, int(round(cone_width(b)))))
+    text = f"{REPORT_TAG} {b.lat:.5f} {b.lon:.5f} {bearing:05.1f} {width}"
+    if hz and 100_000 <= int(hz) <= 6_000_000_000:
+        text += f" {int(hz) / 1e6:.4f}"
+    return text
+
+
+def parse_report(text: str) -> Report:
+    """What a line written by `report_line` says. ValueError for anything else: a line is taken
+    only when every part of it is understood."""
+    import re
+
+    m = re.fullmatch(r"FOX1 (-?\d{1,2}\.\d{5}) (-?\d{1,3}\.\d{5}) (\d{3}\.\d) ([1-9]\d?)(?: (\d{1,4}\.\d{4}))?",
+                     text.strip())
+    if not m:
+        raise ValueError("not a fox hunt report")
+    lat, lon, bearing, width = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4))
+    hz = int(round(float(m.group(5)) * 1e6)) if m.group(5) else 0
+    if abs(lat) > 90.0 or abs(lon) > 180.0 or bearing >= 360.0 or width > 90.0 or (hz and hz < 100_000):
+        raise ValueError("a fox hunt report with a number out of range")
+    return Report(lat, lon, bearing, width, hz)
+
+
+def take_in(hunt, sender: str, report: Report, me: str = "", fox_hz: int = 0, now: float = 0.0,
+            via: str = "radio", here: tuple[float, float] | None = None) -> tuple[str, int]:
+    """Put a report heard on the air into the hunt. Returns (what happened, the bearing's row):
+    "new" (a pin of its own), "replaced" (the same hunter's older report from the same spot), or
+    with row -1: "own" (it is this station's), "other fox" (it names a frequency that is not
+    this hunt's), "far" (it is from nowhere near here), "repeat" (it is held already). A report
+    typed in by hand is never replaced."""
+    who = sender.strip().upper()
+    if not who or who == me.strip().upper():
+        return "own", -1
+    if report.hz and fox_hz and abs(report.hz - fox_hz) > FREQ_APART_HZ:
+        return "other fox", -1
+    if here is not None and distance_bearing(here[0], here[1], report.lat, report.lon)[0] > FAR_M:
+        return "far", -1
+    older = -1
+    for i, b in enumerate(hunt.bearings):
+        if b.who.upper() != who or distance_bearing(b.lat, b.lon, report.lat, report.lon)[0] > SAME_SPOT_M:
+            continue
+        if _apart(b.bearing, report.bearing) < 0.05 and abs(cone_width(b) - report.width) < 0.5:
+            return "repeat", -1
+        if b.heard:
+            older = i
+    new = Bearing(report.lat, report.lon, report.bearing, when=now, by_hand=True, who=who, width=report.width,
+                  heard=via or "radio")
+    if older >= 0:
+        hunt.replace(older, new)
+        return "replaced", older
+    hunt.add(new)
+    return "new", len(hunt.bearings) - 1
+
+
 def describe(fix: Fix, here: tuple[float, float] | None) -> str:
     """A fix in words: how far and which way from where the operator is, and how sure."""
     where = f"{abs(fix.lat):.5f}{'N' if fix.lat >= 0 else 'S'} {abs(fix.lon):.5f}{'E' if fix.lon >= 0 else 'W'}"
@@ -187,6 +358,18 @@ class Hunt:
         if 0 <= i < len(self.bearings):
             del self.bearings[i]
             self.save()
+
+    def replace(self, i: int, b: Bearing) -> None:
+        if 0 <= i < len(self.bearings):
+            self.bearings[i] = b
+            self.save()
+
+    def others(self) -> list:
+        """(row, bearing) for each bearing another hunter reported."""
+        return [(i, b) for i, b in enumerate(self.bearings) if b.who]
+
+    def mine(self) -> list:
+        return [b for b in self.bearings if not b.who]
 
     def clear(self) -> None:
         self.bearings = []

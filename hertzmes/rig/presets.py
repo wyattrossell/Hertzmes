@@ -36,6 +36,19 @@ class Preset:
     audio_in: str = ""       # sound device carrying receive audio; blank = system default
     audio_out: str = ""      # sound device feeding transmit audio
     notes: str = ""          # the operator's reminders: settings on the radio itself the computer cannot make
+    favorite: bool = False   # listed first and marked, in SETUP and on the RIG page
+    connected: str = ""      # the day it last connected: a radio can be made a favourite once it has
+    # For old and unusual radios (SETUP > RADIOS > ADVANCED). 0 or "" = the model's own, the usual.
+    databits: int = 0        # 7 or 8
+    parity: str = ""         # "N", "E", "O"
+    stopbits: int = 0        # 1 or 2
+    handshake: str = ""      # "rtscts", "xonxoff" ("" = none)
+    dtr: str = ""            # "high": held on while connected (interfaces that take their power from it)
+    rts: str = ""
+    timeout_ms: int = 0      # how long to wait for the radio's answer
+    pace_ms: int = 0         # a pause after each command sent
+    hamlib_id: int = 0       # a Hamlib rig number to use (for "Hamlib, by its rig number")
+    hamlib_args: str = ""    # extra words for rigctld's command line
 
     @property
     def model(self) -> models.RadioModel:
@@ -81,6 +94,34 @@ class PresetStore:
     def names(self) -> list[str]:
         return [p.name for p in self.presets]
 
+    def ordered(self) -> list[Preset]:
+        """Favourites first, each group in the order the radios were added."""
+        return [p for p in self.presets if p.favorite] + [p for p in self.presets if not p.favorite]
+
+    def favorites(self) -> list[Preset]:
+        return [p for p in self.presets if p.favorite]
+
+    def mark_connected(self, name: str, day: str) -> bool:
+        """Note that the radio connected today. True if that is new (it may now be a favourite)."""
+        p = self.get(name)
+        if p is None:
+            return False
+        first = not p.connected
+        if p.connected != day:
+            p.connected = day
+            self.save()
+        return first
+
+    def set_favorite(self, name: str, on: bool) -> bool:
+        """Make a radio a favourite, or not. Refused (False) for one that has never connected."""
+        p = self.get(name)
+        if p is None or (on and not p.connected):
+            return False
+        if p.favorite != bool(on):
+            p.favorite = bool(on)
+            self.save()
+        return True
+
     def get(self, name: str) -> Preset | None:
         return next((p for p in self.presets if p.name == name), None)
 
@@ -117,7 +158,26 @@ def resolve_port(preset: Preset, ports=None) -> str:
     return matches[0]
 
 
+def serial_port(preset: Preset, port: str, default_stop: int = 1) -> SerialTransport:
+    """The radio's serial port, opened the way the preset (or else its model) says."""
+    model = preset.model
+    return SerialTransport(port, preset.baud or model.baud or 9600,
+                           stopbits=preset.stopbits or model.stopbits or default_stop,
+                           bytesize=preset.databits or 8, parity=preset.parity or "N", handshake=preset.handshake,
+                           # a line that keys the transmitter is never held on
+                           dtr=preset.dtr == "high" and not (preset.ptt == "dtr" and not preset.ptt_port),
+                           rts=preset.rts == "high" and not (preset.ptt == "rts" and not preset.ptt_port),
+                           pace=preset.pace_ms / 1000.0)
+
+
 def build_rig(preset: Preset) -> Rig:
+    rig = _build_rig(preset)
+    if preset.timeout_ms and hasattr(rig, "reply_timeout"):
+        rig.reply_timeout = max(0.1, preset.timeout_ms / 1000.0)
+    return rig
+
+
+def _build_rig(preset: Preset) -> Rig:
     model = preset.model
     proto = model.protocol
     if proto == "sim":
@@ -125,8 +185,19 @@ def build_rig(preset: Preset) -> Rig:
     if proto == "sdr":
         return SdrRig()
     if proto == "hamlib":
-        host, port = parse_hostport(preset.host, 4532)
-        return HamlibRig(lambda: TcpTransport(host, port), model)
+        number = preset.hamlib_id or model.hamlib_id
+        if number in (0, models.HAMLIB_NET):     # a rigctld that somebody else started
+            host, port = parse_hostport(preset.host, 4532)
+            return HamlibRig(lambda: TcpTransport(host, port), model)
+        if number < 0:
+            raise RigError("Type the radio's Hamlib rig number under ADVANCED (rigctl -l lists them).")
+        from . import hamlib_run                 # Hamlib's rigctld, started here for this radio
+
+        port = resolve_port(preset)
+        args = hamlib_run.arguments(number, preset, model, port)
+        rig = HamlibRig(lambda: hamlib_run.start(args), model)
+        rig.keys_line = hamlib_run.keys_for_us(preset, port)
+        return rig
     if proto == "tmv71" and preset.port.strip().upper() == "SIM":
         from . import tmv71_sim              # the pretend radio (tests and screen checks)
 
@@ -138,7 +209,7 @@ def build_rig(preset: Preset) -> Rig:
         if preset.ptt in ("rts", "dtr") and not preset.ptt_port:
             if not port:
                 raise RigError("select the serial port whose RTS or DTR line keys this radio")
-            return ManualRig(lambda: SerialTransport(port, 9600))
+            return ManualRig(lambda: serial_port(preset, port))
         return ManualRig()
     if not port:
         raise RigError("no serial port selected for this preset")
@@ -152,7 +223,7 @@ def build_rig(preset: Preset) -> Rig:
                 raise RigError(f"{port} is the radio's system console, not CAT: choose the other "
                                "USB serial port the radio provides")
         cls = XieguRig if model.maker == "Xiegu" else IcomRig
-        return cls(lambda: SerialTransport(port, baud), model, preset.civ or model.civ)
+        return cls(lambda: serial_port(preset, port), model, preset.civ or model.civ)
     if proto == "yaesu":
         from .detect import CP2105, list_ports
 
@@ -160,11 +231,11 @@ def build_rig(preset: Preset) -> Rig:
         if info and (info.vid, info.pid) == CP2105 and info.interface == "1":
             raise RigError(f"{port} is the radio's keying port (\"Standard COM Port\"), not CAT: choose the "
                            "other USB serial port the radio provides, the \"Enhanced COM Port\"")
-        return YaesuRig(lambda: SerialTransport(port, baud), model)
+        return YaesuRig(lambda: serial_port(preset, port), model)
     if proto in ("kenwood", "elecraft", "qrplabs"):
-        return KenwoodRig(lambda: SerialTransport(port, baud), model)
+        return KenwoodRig(lambda: serial_port(preset, port), model)
     if proto == "tmv71":
-        return TmV71Rig(lambda: SerialTransport(port, baud), model)
+        return TmV71Rig(lambda: serial_port(preset, port), model)
     if proto == "yaesu_legacy":
-        return YaesuLegacyRig(lambda: SerialTransport(port, baud, stopbits=2), model)
+        return YaesuLegacyRig(lambda: serial_port(preset, port, default_stop=2), model)
     raise RigError(f"unsupported protocol {proto}")

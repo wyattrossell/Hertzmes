@@ -55,6 +55,8 @@ class IcomRig(TransportRig):
     def __init__(self, open_transport, model=None, civ: int | None = None):
         super().__init__(open_transport, model)
         self.addr = civ or (model.civ if model else 0x94)
+        # the IC-735 (and the IC-731) send and take frequencies as four bytes, not five
+        self.freq_bytes = 4 if model is not None and "civ4" in getattr(model, "quirks", ()) else 5
         self.has_data = bool(model.data_mode) if model else True
         self.cat_ptt = bool(model.cat_ptt) if model else True
         self._ptt_read_ok = self.cat_ptt
@@ -67,7 +69,7 @@ class IcomRig(TransportRig):
     def _xfer(self, cmd: bytes, data: bytes = b"") -> bytes:
         self.t.flush_input()
         self.t.write(PRE + bytes([self.addr, CTRL]) + cmd + data + END)
-        deadline = time.monotonic() + TIMEOUT
+        deadline = time.monotonic() + self._wait(TIMEOUT)
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -125,7 +127,9 @@ class IcomRig(TransportRig):
         return st
 
     def set_freq(self, hz: int) -> None:
-        self._xfer(b"\x05", freq_to_bcd(hz))
+        if self.freq_bytes == 4 and hz > 99_999_999:
+            raise RigError("frequency out of range for this radio")
+        self._xfer(b"\x05", freq_to_bcd(hz)[:self.freq_bytes])
 
     def set_mode(self, mode: Mode) -> None:
         if mode in self.unsupported:

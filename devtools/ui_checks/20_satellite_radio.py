@@ -316,7 +316,8 @@ until(lambda: ctx.rig.connected, 3, "second handheld connected")
 sp.listen_btn.click()
 pump(0.3)
 assert told("SETUP > RADIOS", "error") and not sp.listen_btn.isChecked() and not ctx.voice.running
-# and the simulator has none at all
+# and the simulator has none at all (the RIG page's list shows whichever radio is connected, so choose it)
+rp.preset.select_data("SIMULATOR")
 rp.connect_selected()
 until(lambda: ctx.rig.connected and ctx.rig.preset.model_id == "sim", 3, "simulator again")
 sp.listen_btn.click()

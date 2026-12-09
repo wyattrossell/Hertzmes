@@ -166,9 +166,56 @@ has; its level read-out now sits in the bottom line.
 
 Native drivers: Icom CI-V, Yaesu "new CAT" (FT-991A/891/710, FTDX series), Yaesu
 FT-817/818/857/897, Kenwood, Elecraft, QRP Labs QMX/QDX, Xiegu X6100, Kenwood TM-V71A /
-TM-D710. Anything else works through Hamlib `rigctld`. `devtools/cat_check.py` checks CAT on a connected radio without ever
-keying it.
+TM-D710. Anything else works through Hamlib `rigctld`, which Hertzmes starts by itself for a
+radio chosen from the list (see the radio library below). `devtools/cat_check.py` checks CAT on a
+connected radio without ever keying it.
 The built-in SIMULATOR preset exercises every screen with no radio attached.
+
+**The radio library.** SETUP > RADIOS lists 379 radios from 83 makers, the way WSJT-X and
+JS8Call do. There are three kinds, and the form says which a radio is when you choose it:
+
+- **134 radios Hertzmes speaks to itself**: Icom (CI-V), Yaesu (the newer CAT and the
+  FT-817 family's), Kenwood, Elecraft, QRP Labs, Xiegu, and radios and programs that copy
+  Kenwood's commands (FlexRadio's SmartSDR CAT, Thetis, ExpertSDR, the FDM-DUO, the TX-500,
+  the (tr)uSDX). Their addresses and speeds are the makers' published ones as remembered;
+  only the radios named below have been tried. A wrong default costs nothing: BAUD and CI-V
+  ADDRESS are in the form, and AUTO-DETECT finds both.
+- **206 radios reached through Hamlib**: every radio in Hamlib's own list (release 4.7.1,
+  `hertzmes/rig/hamlib_rigs.txt`) that has no driver here. They show "(Hamlib)" after the
+  name. For these Hertzmes starts Hamlib's `rigctld` program by itself, on this computer
+  only, and stops it when the radio is let go. **rigctld is not part of Hertzmes**: it comes
+  with Hamlib (hamlib.github.io) and a copy comes with WSJT-X. If it is somewhere unusual,
+  ADVANCED has a box for its folder and FIND HAMLIB says what was found. This path has only
+  been run against a stand-in program: no rigctld was on the computer it was written on.
+- **28 radios with no computer control**: handhelds and FM mobiles on a sound-card interface.
+
+FIND RADIO (beside the list of saved radios) searches the whole library as you type: "ic
+7300", "ft817", "ts 440", "orion". Or pick MAKER and MODEL as before.
+
+**Favorites.** Once a radio has connected, it can be made a favorite: the star button beside
+the radio's name on the RIG page, or FAVORITE in SETUP > RADIOS. Favorites are marked with a
+star and listed first in the RIG page's list, in SETUP's list of saved radios, and at the top
+of the MAKER list (FAVORITES) and of their own maker's models. They are kept, so they are
+there when the program is next opened. A radio that has never connected cannot be made a
+favorite; the program says so.
+
+**A radio that is not in the list, or is very old.** Under MAKER > Generic there are ways in
+by the kind of commands the radio takes: Icom CI-V (and "older radio, no transmit command"),
+Kenwood (and "older radio, 4800 baud, 2 stop bits"), Elecraft-compatible, Yaesu new CAT,
+Yaesu 5-byte CAT (FT-817 family), "Hamlib, by its rig number" for a radio only a newer
+Hamlib knows, a rigctld that is already running, and "No CAT" for sound and a keying line
+alone. ADVANCED then holds what an old or home-made radio may need:
+
+- DATA BITS, PARITY, STOP BITS and HANDSHAKE (RTS/CTS or XON/XOFF) of the serial port;
+- DTR LINE and RTS LINE HELD ON, for a level converter that takes its power from one of
+  them (the program refuses to hold on the line that keys the transmitter);
+- WAIT FOR AN ANSWER, for a slow radio, and PAUSE AFTER A COMMAND, for one that cannot take
+  commands back to back;
+- HAMLIB RIG NUMBER and EXTRA OPTIONS FOR RIGCTLD.
+
+Everything left at USUAL changes nothing. With a separate PTT PORT, CI-V ADDRESS, the PTT
+METHOD and the BAUD already in the form, that covers the settings such radios are known to
+need. The IC-735's four-byte frequencies are allowed for in its own entry.
 
 The QRP Labs QMX driver has been checked on a real radio (auto-detect, frequency, mode,
 CAT PTT, receive audio and a tone transmission into a dummy load). The Xiegu X6100 driver
@@ -1200,10 +1247,34 @@ the same line: from how much stronger the signal became (in open country, twice 
 voltage is half the distance). Hills and buildings upset it badly; it is a check, not a
 measurement.
 
-BY HAND takes a bearing got another way (a hand-held antenna, or another hunter's report)
-with the place it was taken from. Bearings are from true north, so the rotator has to be
+TYPE ONE IN takes a bearing of your own got another way (by ear, or with a compass) with
+the place it was taken from. Bearings are from true north, so the rotator has to be
 set to true north. The hunt is kept in `foxhunt.json` in the data folder until NEW HUNT.
 FIND DIRECTION on the ROTOR page is the same sweep by itself, without the map.
+
+**COLLABORATE: hunting with other people.** The COLLABORATE button under the map takes the
+bearings other hunters report, by voice or any other way. For each one, ADD A HUNTER asks:
+
+- WHO: a callsign or a name (left empty it becomes HUNTER 1, HUNTER 2 ...).
+- BEARING, and whether it is FROM TRUE NORTH or BY COMPASS. A compass bearing is turned
+  into a true one for the place it was taken at (the program's own magnetic model, no
+  internet).
+- WHERE THEY ARE: latitude and longitude as a phone shows them (`37.1290, -84.0830`), in
+  degrees and minutes as a hand-held GPS does (`N37 07.740 W084 04.980`), in degrees,
+  minutes and seconds, or a grid locator. Or TAP THE MAP: the window steps aside, you tap
+  where they are standing, and it comes back with the place filled in. A place more than
+  300 km away is refused, because it nearly always means a forgotten minus sign.
+- HOW SURE: the width of the cone, 3, 5 or 10 degrees either side.
+
+Each report is a pin on the map with the hunter's name and a narrow cone along the
+bearing, each hunter in a colour of their own; your own bearings get a cone too. A cone
+tints the map. **Where the most cones overlap the map is left completely clear**, with a
+red edge round it and nothing drawn inside, so the roads and buildings where the fox most
+likely is can be read. With three hunters who agree that is the small patch all three
+cones cover; if one bearing is off, so that no place has all three, the patches where two
+agree are the clear ones. The other hunters' bearings count in the worked-out crossing
+like your own. The window also shows your own last bearing in the words to pass back to
+the others, true and by compass. CHANGE and DELETE are there for a report that was misheard.
 
 Tested with the simulated rotator and a stand-in receiver: never yet on a real signal.
 
@@ -1759,6 +1830,105 @@ picture; WHOLE PICTURE keeps everything and adds black bars.
 The receiver decodes pictures made by PySSTV, an unrelated encoder (one is in
 `tests/data/sstv`), and copes with mistuning and sound-card clock error. It has not yet
 been tried on off-air recordings or against MMSSTV.
+
+## Added on 8 and 9 December 2026
+
+Fourteen things the operator chose from a list. All of them were built and tested against stand-ins and
+the simulated radio. NONE has met a real radio, a real signal, a real rotator or the real services yet;
+each part says what was checked against something real.
+
+MORE now has seventeen tiles in three columns.
+
+**WSPR (MORE > WSPR).** Weak-signal beacon spots on a world map. RECEIVE decodes each two-minute slot
+from the radio's sound and lists what was heard; BEACON sends your callsign, grid and power in a share
+of the slots (it transmits: off at every start). BAND tunes a CAT radio to the WSPR frequency. Spots are
+dots, your station a red diamond; LINES draws the path of each spot, coloured by band; filter by time
+(15 minutes to 24 hours) and by band; tap a station for details. OPTIONS can fetch a band's activity and
+who hears you from wspr.live: both are off until switched on, and the second sends your callsign. WSPR
+needs the clock right to a second. The decoder (`hertzmes/wspr.py`) is written from WSJT-X's `wsprd`; in
+simulated noise it decodes down to about -28 dB. Spots heard here are not uploaded to WSPRnet.
+
+**SPOTS (MORE > SPOTS) and the band map.** Stations other operators report on the DX cluster, and parks
+on the air from POTA. Both are off until switched on; the cluster notice says what is sent: your
+callsign, to the node named. Filter by band, kind, age or NEEDED (a country or band you have not
+logged). TUNE moves the radio and sets the mode; STATION opens the card; LOG IT opens the log window
+filled in. ALERT announces new countries. On the RIG page the same spots sit as labels on the waterfall:
+tap one to tune. SOTA summits are not read: their service requires its approval first. No log-in to a
+real cluster node has been made yet.
+
+**CONTEST (MORE > CONTEST).** Contests and park or summit outings. EVENT starts one: a general contest
+(report and serial number), Field Day style, state QSO party, DX contest, a POTA or SOTA activation, or
+hunting. Type the callsign and what you are given; the big line says DUPE, WORKED ON ANOTHER BAND or NEW
+as you type. Enter or LOG IT saves the contact straight to the log, with no second window (the form is
+the check: the one place the confirm popup is not used); a duplicate needs a second press. Space or Tab
+moves between boxes, Esc wipes. F1 to F8 (keys or buttons) send editable Morse messages when the mode is
+CW. EXPORT writes a Cabrillo file, ADIF, and for POTA one file per park per UTC day, into
+Documents\Hertzmes. The score is a simple count, not the sponsor's rules, and the file layouts are from
+memory: no sponsor's checker has seen one.
+
+**ALE (MORE > ALE).** Finds the channel that works. Hertzmes sends and reads second-generation ALE
+(MIL-STD-188-141) with the sound card. Keep a list of channels, press SCAN, and every station heard is
+kept with how well it was heard. CALL picks the channel a station was last heard best on; SOUND
+announces you; SEND TEXT sends a short message once linked. ANSWER CALLS is off at every start. The
+waveform was checked against the standard and it decodes a real recording without error; it has not yet
+met a real ALE radio on the air, and its timing against hardware radios is not known.
+
+**TERRAIN (MORE > TERRAIN).** Whether hills stand between two stations. GET TERRAIN fetches elevation
+squares for 100, 200 or 400 km round you or a tapped place, only when you tap and confirm (about 10 MB a
+square to fetch, 1.4 MB kept: 400 km is some 680 MB); after that it works offline. Tap two places for a
+path profile: ground, the earth's curve, the sight line and the Fresnel zone for the radio's frequency,
+with a plain verdict. COVERAGE tints the ground an antenna at A can see. It is line of sight and Fresnel
+clearance only: trees, buildings, reflections and ducting are not counted.
+
+**Streets (MAP > STREETS).** The map that comes with Hertzmes stops at highways. STREETS fetches the
+streets inside towns, with their names, one county at a time from the US Census Bureau's public road
+files: GET THE COUNTIES ROUND ME (25, 50 or 100 km) or a whole state. It first says how many counties and
+megabytes and asks; nothing is fetched otherwise. Kentucky is about 100 MB to fetch and 20 MB kept.
+Afterwards no internet is needed: zoom in three steps past the old closest view on any map page to see
+streets with names written along them. United States only.
+
+**PLAN (MORE > PLAN).** Your comm plan (PACE): windows such as MORNING NET, each with a start time
+(every day, chosen weekdays or one date, in local time or UTC), a length, and PRIMARY, ALTERNATE,
+CONTINGENCY and EMERGENCY lines: a frequency and mode, or just a note. Hertzmes reminds you before each
+window and at its start on any page, shows what is on or next with a countdown, and tunes the radio when
+you tap P, A, C or E. AUTO TUNE puts it on PRIMARY at the start; it never transmits. EXPORT writes the
+plan as a table.
+
+**NET (MORE > NET).** Runs a net: START NET, type a callsign and ENTER (add MOBILE, SHORT, TRAFFIC
+PRIORITY or a remark) or tap the roll call, LOG LINE, CHECK OUT, END NET. ICS-309 writes the
+communications log, with that period's mail and APRS messages, as a printable page, text and CSV, or
+sends it as mail. The form's layout is from memory.
+
+**Moon and Sun (SAT page).** MOON and SUN head the SAT page's list and need no elements or internet.
+Choosing one shows its bearing and height, its next rises and sets, and the sky picture; ROTOR TRACK
+follows it and turns to the rise bearing beforehand. For the Moon the page adds distance, the delay and
+Doppler shift of your own echo, and how many dB worse the path is than at its closest. MY FREQUENCIES and
+DOPPLER work for the Moon. Positions agree with JPL Horizons to about 0.01 degrees.
+
+**COLLABORATE over the air, and SPEAK (MORE > FOX).** Agree a talk frequency with the other hunters and
+type it into COLLABORATE. SEND MINE transmits your last bearing as one short packet: the radio goes to
+the talk frequency, sends, and returns to the fox. Other hunters' Hertzmes shows it as a pin and cone
+marked ON AIR; theirs appear on your map the same way. SEND EACH BEARING I TAKE does it by itself (off at
+every start). TAKE IN REPORTS HEARD can be switched off. With encryption armed a report that cannot fit
+one packet is not sent at all. SPEAK, beside the map buttons, says the signal level while you swing a
+hand-held antenna, the bearing of a sweep, the distance to the fox and incoming reports, in Windows' own
+voice on the computer's speaker, never the radio's.
+
+**IMPORT A LOG (LOG > IMPORT / EXPORT).** IMPORT A LOG FILE reads an ADIF file from any logging program,
+shows what it would add, skip and confirm, and saves nothing until you press IMPORT. Imported contacts
+are not sent to your online logbooks unless you tick OFFER THESE FOR UPLOAD.
+
+**BACKUP / RESTORE (SETUP > STATION).** BACK UP NOW writes your log, radios, settings, keys and mail to
+one dated file; give a passphrase (8 characters or more) to include your passwords, which are otherwise
+left out. RESTORE FROM A BACKUP checks a file, shows what it replaces, and puts it in place at the next
+start, keeping the old data beside it in a `before-restore` folder. This is the way to move to another
+computer. Downloads (terrain, streets, the signal database) are not in a backup.
+
+**KNOB AND FOOT SWITCH (SETUP > STATION).** For USB dials and pedals that act as keyboards (not
+PowerMate or Shuttle). LEARN the four keys (right, left, press, pedal), then switch it ON. A click tunes
+by the step, a press changes the step, the pedal transmits while held and is let go if the window loses
+focus. Learned keys do nothing else in Hertzmes; choose F13 to F24 if you can. Volume keys are kept from
+Windows while it is on.
 
 ## Licence
 

@@ -313,7 +313,7 @@ class LogCoordinator(QObject):
             # HamQTH keeps one record per contact: a correction replaces it there rather than
             # adding a second one beside it, so remember what HamQTH has
             old = self.ctx.log.get(qso.id)
-            if old is not None and self.ctx.log.upload_marks().get(qso.id, {}).get("hamqth"):
+            if old is not None and self.ctx.log.upload_marks(sent_only=True).get(qso.id, {}).get("hamqth"):
                 logsync.hamqth_replaces(old)
         try:
             qso_id = self.ctx.log.save(qso)
@@ -556,7 +556,7 @@ class AccountsDialog(QDialog):
         """Where LoTW stands: when confirmations were last asked for, and how old the user list is."""
         s, users = self.ctx.settings, self.ctx.lotw_users
         asked = float(s.get("lotw_checked") or 0)
-        parts = [f"{len(self.ctx.log.confirmations())} contacts confirmed by LoTW"
+        parts = [f"{sum(1 for c in self.ctx.log.confirmations().values() if 'lotw' in c)} contacts confirmed by LoTW"
                  + (time.strftime(", last asked %d %b %H:%MZ", time.gmtime(asked)) if asked else ", never asked yet")]
         if users.last:
             parts.append(f"User list: {len(users.last):,} stations, {users.age_s() / 86400:.0f} days old")
@@ -626,7 +626,8 @@ class ExportDialog(QDialog):
         lay.addWidget(label("EXPORT LOG AS ADIF", "title"))
         note = label("An ADIF file can be uploaded on the websites of LoTW (after signing it with "
                      "TQSL), QRZ.com, eQSL.cc, Club Log, HRDLog.net and HamQTH, and imported by "
-                     "nearly every logging program.", "note")
+                     "nearly every logging program. To bring an old log IN from another program, "
+                     "tap IMPORT A LOG FILE.", "note")
         note.setWordWrap(True)
         lay.addWidget(note)
         row = QHBoxLayout()
@@ -643,9 +644,20 @@ class ExportDialog(QDialog):
         self.open_btn = button("OPEN FOLDER", on_click=self._open)
         self.open_btn.setEnabled(False)
         row2.addWidget(self.open_btn)
+        # the way in to the import window (old logs from other programs)
+        self.import_btn = button("IMPORT A LOG FILE", on_click=self._import)
+        row2.addWidget(self.import_btn)
         row2.addWidget(button("CLOSE", on_click=self.accept))
         lay.addLayout(row2)
         self.setMinimumWidth(min(700, parent.window().width() - 40))
+
+    def _import(self):
+        """Close this window and open the one that brings an old log in from an ADIF file."""
+        from .import_ui import ImportDialog
+
+        host = self.parent()
+        self.accept()
+        ImportDialog(host, self.ctx).exec()
 
     @staticmethod
     def _midnight() -> float:
@@ -779,6 +791,7 @@ class LogPage(QWidget):
         touch_scroll(self.table)
 
         self.info = label("", "status")
+        self.info.setMinimumWidth(10)        # a long line must not widen the window
         foot = QHBoxLayout()
         foot.setSpacing(6)
         foot.addWidget(self.info, 1)
@@ -792,7 +805,10 @@ class LogPage(QWidget):
         foot.addWidget(self.plan)
         foot.addWidget(button("EDIT", on_click=self._edit))
         foot.addWidget(button("DELETE", "danger", on_click=self._delete))
-        foot.addWidget(button("EXPORT", on_click=lambda: ExportDialog(self, ctx).exec()))
+        # one button for both ways (a seventh button would not fit the small screen): the window it
+        # opens exports the log, and its IMPORT A LOG FILE opens the import window
+        self.files_btn = button("IMPORT\nEXPORT", on_click=lambda: ExportDialog(self, ctx).exec())
+        foot.addWidget(self.files_btn)
         foot.addWidget(button("UPLOAD", "primary", on_click=lambda: ctx.logger.upload()))
         foot.addWidget(button("ACCOUNTS", on_click=self._accounts))
         foot.addWidget(button("NICKNAMES", on_click=self._nicknames))
@@ -865,7 +881,7 @@ class LogPage(QWidget):
 
     def _reload(self):
         rows = self.ctx.log.entries(limit=300, newest_first=True)
-        marks = self.ctx.log.upload_marks()
+        marks = self.ctx.log.upload_marks(sent_only=True)
         confirmed = self.ctx.log.confirmations()
         enabled = [k for k, c in self.ctx.logger.services().items() if c["enabled"]]
         self.table.setRowCount(len(rows))

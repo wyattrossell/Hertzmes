@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import df, foxhunt, openrotator, sat, sdr, timesync
+from .. import df, foxhunt, moonsun, openrotator, sat, sdr, timesync
 from ..rig import Mode
 from .rotator_tools import RotatorTools
 from .widgets import (FormDialog, PolarView, TouchCombo, button, confirm, field, grid_of, label, restyle,
@@ -371,6 +371,7 @@ class SatRadio(QDialog):
         self.setWindowModality(Qt.WindowModal)
         self.ctx, self.satrec, self.next_pass = ctx, satrec, next_pass
         self.name = name
+        self.body = satrec if moonsun.is_body(satrec) else None      # the Moon: nothing on file, no dial plan
         self.found = self._all()
         self.chosen = current
         self.plan: list = []
@@ -395,6 +396,7 @@ class SatRadio(QDialog):
         self.rows.setSelectionMode(QListWidget.NoSelection)
         self.rows.setMinimumHeight(132)
         touch_scroll(self.rows)
+        self.rows.setVisible(not self.body)      # no dial plan for the Moon: no empty box either
         top = QHBoxLayout()
         top.setSpacing(10)
         top.addLayout(field("TRANSPONDER", self.pick), 2)
@@ -428,12 +430,17 @@ class SatRadio(QDialog):
         down = old.get("down") or (base.down if base else 0)
         up = old.get("up") if old else (base.up if base else 0)
         tone = old.get("tone") if old else (base.tone if base else 0)
-        mode = old.get("mode") or (base.mode if base and base.kind == sat.LINEAR else "FM")
+        mode = old.get("mode") or (base.mode if base and base.kind == sat.LINEAR else "USB" if self.body else "FM")
         v = FormDialog.ask(self.window(), f"{self.name}: MY FREQUENCIES", [
-            ("down", "DOWNLINK, MHz (EMPTY = FORGET MY FREQUENCIES)", f"{down / 1e6:.4f}" if down else "", False),
-            ("up", "UPLINK, MHz (EMPTY = RECEIVE ONLY)", f"{up / 1e6:.4f}" if up else "", False),
+            ("down", "RECEIVE ON, MHz (EMPTY = FORGET MY FREQUENCIES)" if self.body else
+             "DOWNLINK, MHz (EMPTY = FORGET MY FREQUENCIES)", f"{down / 1e6:.4f}" if down else "", False),
+            ("up", "TRANSMIT ON, MHz (EMPTY = RECEIVE ONLY)" if self.body else
+             "UPLINK, MHz (EMPTY = RECEIVE ONLY)", f"{up / 1e6:.4f}" if up else "", False),
             ("tone", "UPLINK TONE, Hz (EMPTY = NONE)", f"{tone:g}" if tone else "", False),
-            ("mode", "FM, OR USB FOR A LINEAR TRANSPONDER", mode, False)], "SAVE",
+            ("mode", "USB (CW AND DIGITAL MOONBOUNCE), OR FM" if self.body else
+             "FM, OR USB FOR A LINEAR TRANSPONDER", mode, False)], "SAVE",
+            "The Moon has no frequencies of its own: these are the ones you work on. For moonbounce, transmit on "
+            "the frequency you receive on." if self.body else
             "These replace the built-in frequencies for this satellite, which change from time to time.")
         if v is None:
             return
@@ -448,6 +455,8 @@ class SatRadio(QDialog):
                          "mode": "USB" if v["mode"].strip().upper() in ("USB", "SSB", "LINEAR") else "FM"}
                 if not 1e6 <= entry["down"] <= 6e9 or (entry["up"] and not 1e6 <= entry["up"] <= 6e9):
                     raise ValueError
+                if self.body:
+                    entry["invert"] = False      # a mirror, not an inverting transponder: the same sideband both ways
                 saved[self.name] = entry
         except ValueError:
             self.ctx.error("Frequencies in MHz (such as 436.795) and the tone in Hz (such as 67).")
@@ -475,7 +484,8 @@ class SatRadio(QDialog):
         self.rows.clear()
         self.plan = []
         if tp is None:
-            self.info.setText("No frequencies are on file for this satellite. It can still be tracked.")
+            self.info.setText(self.body.about if self.body else
+                              "No frequencies are on file for this satellite. It can still be tracked.")
             self.plan_cap.setText("")
             return
         text = f"Downlink {tp.down / 1e6:.4f} MHz {tp.mode}"
@@ -483,6 +493,15 @@ class SatRadio(QDialog):
             text += f", uplink {tp.up / 1e6:.4f} MHz {tp.tx_mode}"
         self.info.setText(f"{text}. {tp.describe()}".strip())
         obs = self.ctx.observer()
+        if self.body:
+            self.info.setText(f"Receive on {tp.down / 1e6:.4f} MHz {tp.mode}, "
+                              + (f"transmit on {tp.up / 1e6:.4f} MHz {tp.tx_mode}" if tp.up else "receive only")
+                              + f". {self.body.about}")
+            self.plan_cap.setText(f"No list of frequencies to set for the {self.name.title()}: it is up for hours and "
+                                  "its Doppler shift changes slowly. With DIAL PROMPTS on, a radio tuned by hand is "
+                                  "told each time it has to be moved.")
+            self.adjustSize()                    # the words are all there is: the window takes their height
+            return
         if p is None or obs is None:
             self.plan_cap.setText("No pass above 5° in the next 24 hours to plan for.")
             return
@@ -493,6 +512,18 @@ class SatRadio(QDialog):
         for s in self.plan:
             tx = f"transmit {s.tx / 1e6:.4f}" if s.tx else "receive only"
             self.rows.addItem(f"{s.at:%H:%M:%S}   receive {s.rx / 1e6:.4f}   {tx}   at {max(0.0, s.el):2.0f}°")
+
+
+class _Pinned(QListWidget):
+    """A short list that is exactly as tall as its rows: the Moon and the Sun, kept in view above
+    the satellites, which scroll."""
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        hint.setHeight(self.count() * max(1, self.sizeHintForRow(0)) + 2 * self.frameWidth())
+        return hint
+
+    minimumSizeHint = sizeHint
 
 
 class SatPage(QWidget):
@@ -514,11 +545,25 @@ class SatPage(QWidget):
         self.list = QListWidget()
         self.list.setFixedWidth(180)
         touch_scroll(self.list)
-        self.list.currentTextChanged.connect(self._select)
+        # the Moon and the Sun head the list. They need no orbital elements, so they are there from
+        # the first start, and they stay in view while the satellites under them scroll.
+        self.sky = _Pinned()
+        self.sky.setFixedWidth(180)
+        self.sky.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        self.sky.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sky.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.sky.addItems(list(moonsun.BODIES))
+        self.list.currentTextChanged.connect(lambda name: self._picked(name, self.sky))
+        self.sky.currentTextChanged.connect(lambda name: self._picked(name, self.list))
+        self._pass_text = ""                     # the rises and sets, under the Moon's own line
         self.update_btn = button("UPDATE ELEMENTS", on_click=self._fetch)
         left = QVBoxLayout()
         left.setSpacing(6)
-        left.addWidget(self.list, 1)
+        both = QVBoxLayout()
+        both.setSpacing(2)
+        both.addWidget(self.sky)
+        both.addWidget(self.list, 1)
+        left.addLayout(both, 1)
         left.addWidget(self.update_btn)
 
         self.view = PolarView(ctx.colors)
@@ -639,11 +684,27 @@ class SatPage(QWidget):
         self.list.clear()
         self.list.addItems(names)
         self.list.blockSignals(False)
-        if names:
+        if keep in moonsun.BODIES:
+            self._select(keep)                   # the Moon or the Sun stays chosen
+        elif names:
             self.list.setCurrentRow(names.index(keep) if keep in names else 0)
         else:
-            self.passes_lbl.setText("No orbital elements stored.\nTap UPDATE ELEMENTS while "
-                                    "online; they are kept for offline use.")
+            self.sky.setCurrentRow(0)            # no satellites yet: the Moon needs no elements
+
+    def _picked(self, name: str, other) -> None:
+        """A row was chosen in the satellites' list or among the Moon and the Sun above it: the
+        two are one list to the operator, so the other one lets go of its row."""
+        if not name:
+            return
+        other.blockSignals(True)
+        other.setCurrentRow(-1)
+        other.clearSelection()
+        other.blockSignals(False)
+        self._select(name)
+
+    def _object(self):
+        """What is being tracked: a satellite's orbital elements, or the Moon or the Sun."""
+        return moonsun.BODIES.get(self.current) or self.sats[self.current]
 
     def _fetch(self):
         self.update_btn.setEnabled(False)
@@ -681,11 +742,13 @@ class SatPage(QWidget):
         self._parked = nxt.aos
         self._last_rotor = (None, None)
         self.ctx.rotor.goto(nxt.aos_az % 360.0, 0.0)
-        self.ctx.info(f"Rotator turning to {nxt.aos_az:03.0f}° for the {nxt.aos:%H:%M} UTC pass of {self.current}.")
+        what = f"rise of the {self.current.title()}" if self.current in moonsun.BODIES else f"pass of {self.current}"
+        self.ctx.info(f"Rotator turning to {nxt.aos_az:03.0f}° for the {nxt.aos:%H:%M} UTC {what}.")
 
     def _select(self, name):
         changed = name != self.current
-        self.current = name if name in self.sats else None
+        self.current = name if name in self.sats or name in moonsun.BODIES else None
+        body = moonsun.BODIES.get(self.current)
         self._parked = None
         self.passes, self.view.track = [], []
         obs = self.ctx.observer()
@@ -699,8 +762,9 @@ class SatPage(QWidget):
         if not obs:
             self.passes_lbl.setText("Set your grid locator in SETUP > STATION.")
             return
-        s = self.sats[self.current]
-        self.passes = sat.next_passes(s, obs, hours=24, min_el=5, limit=5)
+        s = self._object()
+        # a satellite: the next day's passes. The Moon and the Sun: the next three days' rises and sets
+        self.passes = sat.next_passes(s, obs, hours=72 if body else 24, min_el=5, limit=3 if body else 5)
         now = sat.utcnow()
         lines = []
         for p in self.passes:
@@ -709,17 +773,22 @@ class SatPage(QWidget):
                                                 else f"in {mins / 60:3.0f}h")
             lines.append(f"{when} {p.aos:%H:%M}-{p.los:%H:%M} max {p.max_el:2.0f}° "
                          f"{p.aos_az:03.0f}>{p.los_az:03.0f}")
-        text = "\n".join(lines) or "No passes above 5° in the next 24 h."
+        text = "\n".join(lines) or ("Not above 5° in the next 3 days." if body else
+                                    "No passes above 5° in the next 24 h.")
         age = sat.elements_age_days(s)
         if age > 14:
             text = f"ELEMENTS {age:.0f} DAYS OLD - UPDATE\n" + text
+        if body and not self.sats:
+            text += "\nNo satellites yet: tap UPDATE ELEMENTS while online; they are kept for offline use."
+        self._pass_text = text
         self.passes_lbl.setText(text)
         if self.passes:
             p, pts, t = self.passes[0], [], self.passes[0].aos
+            every = timedelta(seconds=max(20.0, (p.los - p.aos).total_seconds() / 90))     # hours for the Moon
             while t <= p.los:
                 lk = sat.look(s, obs, t)
                 pts.append((lk.az, lk.el))
-                t += timedelta(seconds=20)
+                t += every
             self.view.track = pts
         self._tick()
 
@@ -728,11 +797,14 @@ class SatPage(QWidget):
         """Pick the transponder for the satellite now selected and name it on its button."""
         chosen = (self.ctx.settings.get("sat_radio") or {}).get(self.current or "", "")
         mine = (self.ctx.settings.get("sat_custom") or {}).get(self.current or "")
-        self.tp = sat.transponder_for(self.current, chosen, mine) if self.current else None
+        body = moonsun.BODIES.get(self.current or "")
+        tunable = bool(self.current) and (body is None or body.tunable)
+        self.tp = sat.transponder_for(self.current, chosen, mine) if tunable else None
         self._sent = (None, None)
         tp = self.tp
         if tp is None:
-            self.radio_btn.setText("NO FREQUENCIES ON FILE")
+            self.radio_btn.setText("NO FREQUENCIES ON FILE" if body is None else
+                                   "MY FREQUENCIES: NOT SET" if body.tunable else "NOTHING TO TUNE")
         else:
             self.radio_btn.setText(tp.label + (f"   TONE {tp.tone:g}" if tp.tone else ""))
         for key in ("rx", "tx"):
@@ -741,7 +813,11 @@ class SatPage(QWidget):
     def _radio(self) -> None:
         if not self.current:
             return
-        dlg = SatRadio(self, self.ctx, self.current, self.sats[self.current], self.tp,
+        body = moonsun.BODIES.get(self.current)
+        if body is not None and not body.tunable:
+            self.ctx.info(body.about)
+            return
+        dlg = SatRadio(self, self.ctx, self.current, self._object(), self.tp,
                        next((p for p in self.passes if p.los > sat.utcnow()), None))
         dlg.exec()
         if dlg.chosen != self.tp:
@@ -827,7 +903,10 @@ class SatPage(QWidget):
             return
         rig.pass_alive()                         # from here on, transmitting depends on this page's updates
         if not self.current or self.tp is None:
-            self.ctx.error("No frequencies on file for this satellite.")
+            body = moonsun.BODIES.get(self.current or "")
+            self.ctx.error("No frequencies on file for this satellite." if body is None else
+                           "Set MY FREQUENCIES for the Moon first: the button above RISES AND SETS."
+                           if body.tunable else body.about)
             self.doppler_btn.setChecked(False)
         elif not rig.connected:
             self.ctx.error("Connect a radio first.")
@@ -891,7 +970,10 @@ class SatPage(QWidget):
         if not on:
             self._auto_finish("AUTO was switched off")
             return
-        if not self.current or self.tp is None:
+        if self.current in moonsun.BODIES:
+            self.ctx.error(f"AUTO records a satellite's pass by itself: it is not for the {self.current.title()}. "
+                           "ROTOR TRACK follows it for as long as it is up.")
+        elif not self.current or self.tp is None:
             self.ctx.error("AUTO needs a satellite with a downlink on file.")
         elif not self.ctx.sdr_rx():
             self.ctx.error("AUTO records with an SDR receiver: connect one on the RIG page (a preset of maker SDR).")
@@ -993,13 +1075,20 @@ class SatPage(QWidget):
                 self.track_btn.isChecked() or self.doppler_btn.isChecked() or self.auto_btn.isChecked()):
             return
         try:
-            lk = sat.look(self.sats[self.current], obs)
+            lk = sat.look(self._object(), obs)
         except ValueError as e:
             self.passes_lbl.setText(str(e))
             return
         self.vals["az"].setText(f"{lk.az:05.1f}°")
         self.vals["el"].setText(f"{lk.el:+05.1f}°")
-        self.passes_cap.setText(f"NEXT PASSES (UTC)   RANGE {lk.range_km:,.0f} km")
+        if self.current in moonsun.BODIES:
+            self.passes_cap.setText("RISES AND SETS (UTC)")
+            if self.current == "MOON":           # how far, and what one's own echo does
+                text = moonsun.moon_line(lk, self.tp.down if self.tp else 0) + "\n" + self._pass_text
+                if text != self.passes_lbl.text():
+                    self.passes_lbl.setText(text)
+        else:
+            self.passes_cap.setText(f"NEXT PASSES (UTC)   RANGE {lk.range_km:,.0f} km")
         if self.doppler_btn.isChecked():
             self.ctx.rig.pass_alive()            # the pass is being worked out: the radio may stay keyed
         tp = self.tp

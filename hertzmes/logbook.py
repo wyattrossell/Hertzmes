@@ -20,7 +20,13 @@ _FIELDS = ("ts", "call", "freq", "mode", "rst_sent", "rst_rcvd", "grid", "name",
 # Further details of the other station, usually from a callbook lookup, kept under their
 # lower-case ADIF names. key -> ADIF tag, in the order they are exported.
 EXTRA = {"qth": "QTH", "country": "COUNTRY", "state": "STATE", "cnty": "CNTY", "dxcc": "DXCC", "cqz": "CQZ",
-         "ituz": "ITUZ", "cont": "CONT", "iota": "IOTA", "qsl_via": "QSL_VIA"}
+         "ituz": "ITUZ", "cont": "CONT", "iota": "IOTA", "qsl_via": "QSL_VIA",
+         # a contact made in a contest, or to or from a park or a summit (the CONTEST page fills these in)
+         "contest_id": "CONTEST_ID", "stx": "STX", "srx": "SRX", "stx_string": "STX_STRING",
+         "srx_string": "SRX_STRING", "class": "CLASS", "arrl_sect": "ARRL_SECT",
+         "sig": "SIG", "sig_info": "SIG_INFO", "pota_ref": "POTA_REF", "sota_ref": "SOTA_REF",
+         "my_sig": "MY_SIG", "my_sig_info": "MY_SIG_INFO", "my_pota_ref": "MY_POTA_REF",
+         "my_sota_ref": "MY_SOTA_REF"}
 
 
 def log_mode_for(rig_mode: str | None) -> str | None:
@@ -186,6 +192,44 @@ class Logbook:
                         (grid.strip().upper(), json.dumps(clean, sort_keys=True) if clean else "", qso_id))
         self.db.commit()
 
+    def add_many(self, qsos, dealt_with=(), confirmed=None, updates=(), detail: str = "imported") -> list[int]:
+        """An import: many contacts stored in ONE transaction (all of it or nothing), with one
+        insertion instead of save()'s write to disk per contact. Returns the new ids, in order.
+          qsos        new contacts (an id they carry is ignored)
+          dealt_with  the online logbooks (service keys) each NEW contact counts as already sent
+                      to, so that an old log brought in is not uploaded by surprise; `detail` is
+                      what their upload marks say
+          confirmed   {position in qsos: {service: date}}: confirmations that came with them
+          updates     for contacts already in the log: (id, grid, name, extra, {service: date}).
+                      Like set_details() this adds to what is known; no upload mark is touched."""
+        new = [q.cleaned() for q in qsos]
+        for q in new:
+            if not q.call:
+                raise ValueError("callsign required")
+            if q.freq <= 0:
+                raise ValueError("frequency required")
+        cols = ("id",) + _FIELDS + ("extra",)
+        now = int(time.time())
+        with self.db:                    # commits at the end, or undoes everything if anything fails
+            first = self.db.execute("SELECT COALESCE(MAX(id), 0) FROM qso").fetchone()[0] + 1
+            ids = list(range(first, first + len(new)))
+            self.db.executemany(
+                f"INSERT INTO qso({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                ((i,) + tuple(getattr(q, k) for k in _FIELDS)
+                 + (json.dumps(q.extra, sort_keys=True) if q.extra else "",) for i, q in zip(ids, new)))
+            self.db.executemany("INSERT OR REPLACE INTO upload(qso_id,service,ok,detail,ts) VALUES(?,?,1,?,?)",
+                                ((i, service, detail[:300], now) for service in dealt_with for i in ids))
+            marks = [(ids[n], service, date) for n, found in (confirmed or {}).items()
+                     for service, date in found.items()]
+            for qso_id, grid, name, extra, found in updates:
+                clean = {k: str(v).strip() for k, v in (extra or {}).items() if k in EXTRA and str(v).strip()}
+                self.db.execute("UPDATE qso SET grid=?, name=?, extra=? WHERE id=?",
+                                (grid.strip().upper(), name.strip(),
+                                 json.dumps(clean, sort_keys=True) if clean else "", qso_id))
+                marks += [(qso_id, service, date) for service, date in (found or {}).items()]
+            self.db.executemany("INSERT OR REPLACE INTO confirm(qso_id, service, date) VALUES(?,?,?)", marks)
+        return ids
+
     # ---- export ------------------------------------------------------------------
     def export_adif(self, path: Path, my_call: str = "", my_grid: str = "",
                     since: float = 0) -> int:
@@ -207,9 +251,13 @@ class Logbook:
         return self._rows("WHERE id NOT IN (SELECT qso_id FROM upload WHERE service=? AND ok=1)",
                           (service,))
 
-    def upload_marks(self) -> dict[int, dict[str, bool]]:
-        """qso id -> {service: accepted}"""
+    def upload_marks(self, sent_only: bool = False) -> dict[int, dict[str, bool]]:
+        """qso id -> {service: accepted}. sent_only: without the marks an import put on contacts so that
+        they are not uploaded (those were never sent from here, and the LOG page must not say they were)."""
         out: dict[int, dict[str, bool]] = {}
-        for qso_id, service, ok in self.db.execute("SELECT qso_id, service, ok FROM upload"):
+        from .adif_import import IMPORTED    # an imported contact was never sent from here: no mark
+
+        for qso_id, service, ok in self.db.execute("SELECT qso_id, service, ok FROM upload WHERE detail IS NOT ?",
+                                                   (IMPORTED if sent_only else "(none)",)):
             out.setdefault(qso_id, {})[service] = bool(ok)
         return out

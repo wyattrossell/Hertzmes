@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QButtonGroup, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import sdr, simband
+from .. import cluster, sdr, simband, timesync
 from ..audio import SPAN_BINS, SPAN_HZ
 from ..geo import BANDS, FM_CALLING, band_for
 from ..rig import Mode
@@ -45,8 +45,13 @@ class RigPage(QWidget):
         # the operator's own reminders for the radio chosen (SETUP > RADIOS > NOTES)
         self.notes_btn = button("NOTES", on_click=self._notes)
         self.notes_btn.setFixedWidth(90)
+        # a radio that has connected can be made a favourite: listed first, here and in SETUP > RADIOS
+        self.fav_btn = button("★", checkable=True)
+        self.fav_btn.setFixedWidth(56)
+        self.fav_btn.clicked.connect(self._favorite)
         top = QHBoxLayout()
         top.addWidget(self.preset, 1)
+        top.addWidget(self.fav_btn)
         top.addWidget(self.notes_btn)
         top.addWidget(self.connect_btn)
 
@@ -83,6 +88,13 @@ class RigPage(QWidget):
         self._fall_for = ""                      # the radio the sound was started for
         self.wideRow.connect(self._wide_row)
         ctx.audio.spectrum.connect(self._sound_row)
+        # the band map: stations reported on the DX cluster (MORE > SPOTS), named on the waterfall.
+        # The store is empty, and nothing is drawn, until something is switched on there.
+        self._spots = cluster.hub(ctx).store     # making the hub connects to nothing
+        self._spots.listeners.append(self._spots_changed)
+        self.fall.clock = timesync.now
+        self.fall.mark_life = self._spots.life_s
+        self.fall.spotPicked.connect(self._fall_spot)
 
         # --- bands ---
         self.band_group = QButtonGroup(self)
@@ -170,12 +182,33 @@ class RigPage(QWidget):
 
     # ---- presets / connection -------------------------------------------
     def _load_presets(self):
-        current = self.preset.currentText() or self.ctx.settings.get("last_preset")
+        rig = self.ctx.rig
+        # the radio that is connected, else the one chosen here, else the one used last
+        current = ((rig.preset.name if rig.connected and rig.preset is not None else "")
+                   or self.preset.currentData() or self.ctx.settings.get("last_preset"))
+        self.preset.blockSignals(True)
         self.preset.clear()
-        for p in self.ctx.presets.presets:
-            self.preset.addItem(f"{p.name}   [{p.model.label}]", p.name)
+        for p in self.ctx.presets.ordered():     # favourites first, and marked
+            self.preset.addItem(f"{'★ ' if p.favorite else ''}{p.name}   [{p.model.label}]", p.name)
         self.preset.select_data(current)
+        self.preset.blockSignals(False)
         self._show_notes_btn()
+
+    def _favorite(self) -> None:
+        """Make the radio chosen a favourite, or no longer one. Only a radio that has connected."""
+        p = self.selected_preset()
+        if p is None:
+            self.fav_btn.setChecked(False)
+            return
+        if not p.connected:
+            self.fav_btn.setChecked(False)
+            self.ctx.info(f"'{p.name}' has not connected yet: connect to it once, then it can be made a favorite.")
+            return
+        on = not p.favorite
+        self.ctx.presets.set_favorite(p.name, on)
+        self.ctx.presetsChanged.emit()
+        self.ctx.info(f"'{p.name}' is a favorite: listed first here and in SETUP > RADIOS." if on
+                      else f"'{p.name}' is no longer a favorite.")
 
     def selected_preset(self):
         return self.ctx.presets.get(self.preset.currentData() or "")
@@ -189,6 +222,8 @@ class RigPage(QWidget):
     def _show_notes_btn(self) -> None:
         p = self.selected_preset()
         self.notes_btn.setEnabled(bool(p and p.notes))
+        self.fav_btn.setEnabled(p is not None)
+        self.fav_btn.setChecked(bool(p and p.favorite))
 
     def _notes(self) -> None:
         p = self.selected_preset()
@@ -216,6 +251,13 @@ class RigPage(QWidget):
 
     def _connection(self, connected, _name):
         self.connect_btn.setText("DISCONNECT" if connected else "CONNECT")
+        p = self.ctx.rig.preset if connected else None
+        if p is not None and self.preset.currentData() != p.name and self.preset.findData(p.name) >= 0:
+            # connected from somewhere else (SETUP > RADIOS): show which radio it is
+            self.preset.blockSignals(True)
+            self.preset.select_data(p.name)
+            self.preset.blockSignals(False)
+            self._show_notes_btn()
         self.freq.set_active(connected)
         for b in list(self.band_btns.values()) + list(self.mode_btns.values()) + [self.ptt]:
             b.setEnabled(connected)
@@ -400,6 +442,26 @@ class RigPage(QWidget):
         if rigfall.snaps(mode):                  # land on the signal tapped: a finger is many kHz wide in a wide view
             hz = self.fall.peak_near(hz, max(40.0, self.fall.span * 14 / max(1, self.fall.width())))
         self.freq.go(rigfall.tap_round(mode, hz, self._radio_step()))
+
+    def _spots_changed(self, changed, removed) -> None:
+        """The spots that are new, changed or gone: only those are handed to the waterfall."""
+        self.fall.drop_marks(removed)
+        self.fall.put_marks([rigfall.Mark(s.key, s.freq, s.call, {cluster.NEW_COUNTRY: 2, cluster.NEW_BAND: 1}.get(s.needed, 0),
+                                          s.when) for s in changed])
+
+    def _fall_spot(self, key) -> None:
+        """A tap on a station's label: tune to where it was reported, in the mode it is likely using."""
+        rig, spot = self.ctx.rig, self._spots.get(key)
+        if spot is None or not rig.connected:
+            return
+        step = self._radio_step()
+        self.freq.go(rigfall.tap_round(self._mode(), spot.freq, step) if step else spot.freq)
+        mode = cluster.rig_mode(spot)
+        if mode and rig.cat and mode != self._mode():
+            rig.set_mode(Mode(mode))
+        said = ", ".join(x for x in (spot.country, spot.ref, spot.comment) if x)
+        self.ctx.info(f"{self.ctx.nicknames.named(spot.call)} on {spot.khz} kHz"
+                      + (f" {spot.mode_text}" if spot.mode else "") + (f": {said[:70]}" if said else ""))
 
     def _fall_wheel(self, notches: int) -> None:
         """The mouse wheel over the waterfall: fine tuning."""

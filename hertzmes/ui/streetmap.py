@@ -1,16 +1,21 @@
 """A street map in colour, drawn from the program's own data (hertzmes/basemap.py): no
 internet. Drag to move, the buttons (or a mouse wheel) to zoom. The MAP page draws what
-has been heard on top of it."""
+has been heard on top of it.
+
+Close in (zoom 13 and beyond) the streets of the counties the operator has fetched
+(hertzmes/streets.py) are drawn as well, with their names written along them. Where none
+are held the map is what it always was."""
 
 from __future__ import annotations
 
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+import numpy as np
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from .. import basemap
+from .. import basemap, streets
 
 # three ways of colouring it: by day (like a printed street map), dark, and red-only for
 # the night theme
@@ -21,26 +26,45 @@ PALETTES = {
                 text="#262626", halo="#ffffff", town="#ffffff", town_edge="#444444", area="#7d6f96",
                 big_area="#6a6478", shield_i="#2b5fb3", shield_text="#ffffff", shield_box="#ffffff",
                 shield_edge="#333333", home="#d0021b", bar="#333333",
-                aprs="#1e8f2d", ship="#1757a6", plane="#c44d00", balloon="#8e24aa"),
+                aprs="#1e8f2d", ship="#1757a6", plane="#c44d00", balloon="#8e24aa",
+                lane="#a8a297", track="#b09a78"),
     "dark": dict(sea="#0d1822", land="#1d2225", urban="#272c30", waterline="#1f3a50", river="#17304a",
                  country="#9a94a8", state="#6e6a7a", county="#3f3d49",
                  fw="#b56e1d", fw_edge="#3b2a12", us="#8f7d38", us_edge="#2e2a16", st="#5d6266", st_edge="#24282b",
                  text="#e8e8e8", halo="#111416", town="#1d2225", town_edge="#c8c8c8", area="#8d86a0",
                  big_area="#9d98ad", shield_i="#2b5fb3", shield_text="#ffffff", shield_box="#d8d8d8",
                  shield_edge="#111111", home="#ff5a4e", bar="#d0d0d0",
-                 aprs="#4fd15c", ship="#59a8f0", plane="#ffb000", balloon="#dd8cff"),
+                 aprs="#4fd15c", ship="#59a8f0", plane="#ffb000", balloon="#dd8cff",
+                 lane="#565c61", track="#5e5544"),
     "night": dict(sea="#000000", land="#150000", urban="#210000", waterline="#3a0704", river="#2a0503",
                   country="#8a1a12", state="#5c100b", county="#360a07",
                   fw="#a81a10", fw_edge="#000000", us="#7c140d", us_edge="#000000", st="#551009", st_edge="#000000",
                   text="#ff4a3d", halo="#000000", town="#150000", town_edge="#ff4a3d", area="#8a1a12",
                   big_area="#a01f15", shield_i="#3a0704", shield_text="#ff4a3d", shield_box="#210000",
                   shield_edge="#ff4a3d", home="#ff4a3d", bar="#ff4a3d",
-                  aprs="#ff4a3d", ship="#ff4a3d", plane="#ff4a3d", balloon="#ff4a3d"),
+                  aprs="#ff4a3d", ship="#ff4a3d", plane="#ff4a3d", balloon="#ff4a3d",
+                  lane="#5c100b", track="#3a0704"),
 }
 # road widths in pixels at each zoom: (freeway, US highway, state highway)
 ROAD_WIDTHS = {5: (1.2, 0, 0), 6: (1.5, 0, 0), 7: (2.0, 0, 0), 8: (2.6, 0, 0), 9: (3.0, 1.8, 0), 10: (3.6, 2.4, 0),
-               11: (4.2, 3.0, 1.8), 12: (5.2, 3.8, 2.6), 13: (6.4, 4.8, 3.4)}
+               11: (4.2, 3.0, 1.8), 12: (5.2, 3.8, 2.6), 13: (6.4, 4.8, 3.4),
+               14: (7.6, 5.8, 4.4), 15: (9.0, 7.0, 5.6), 16: (11.0, 9.0, 7.4)}
+# the streets of a fetched county, in pixels at each zoom. "us", "state" and "road" are the three
+# kinds of highway a county's file has: with a US number, a state number, or a name only. A width
+# under 2.4 is one plain line (exactly 1.0 is far the quickest to draw: see the lines() note below).
+S = streets
+STREET_WIDTHS = {
+    13: {S.MAIN: 1.8, S.STREET: 1.0, S.RAMP: 1.0},
+    14: {S.FREEWAY: 7.6, "us": 5.8, "state": 4.4, "road": 4.4, S.MAIN: 3.2, S.STREET: 1.0, S.RAMP: 2.4},
+    15: {S.FREEWAY: 9.0, "us": 7.0, "state": 5.6, "road": 5.6, S.MAIN: 4.6, S.STREET: 3.2, S.RAMP: 3.2,
+         S.SERVICE: 1.0, S.TRACK: 1.0},
+    16: {S.FREEWAY: 11.0, "us": 9.0, "state": 7.4, "road": 7.4, S.MAIN: 7.0, S.STREET: 5.6, S.RAMP: 4.6,
+         S.SERVICE: 2.6, S.TRACK: 1.0, S.PATH: 1.0},
+}
+FIT_ZOOM = 13                       # ALL and the like never go closer than the map that comes with the program
 MAX_CACHED_POINTS = 1_500_000
+NAME_APART = 300                    # a street's name again only this many pixels on
+MOST_NAMES = 70                     # street names on the screen at once
 
 
 class StreetMap(QWidget):
@@ -62,6 +86,10 @@ class StreetMap(QWidget):
         self._press = None
         self._dragged = False
         self.last_render_ms = 0.0
+        self.street_labels: list = []               # (name, x, y, degrees) of each street name in the picture
+        self.streets_drawn = 0                      # stretches of fetched street in the picture
+        self.no_streets = False                     # close in, and no county's streets are held for this view
+        self._glyphs: dict = {}                     # (font key, text) -> QPainterPath at the origin
         self._later = QTimer(self)                  # while the map is being dragged: redraw now and then
         self._later.setSingleShot(True)
         self._later.setInterval(140)
@@ -145,7 +173,7 @@ class StreetMap(QWidget):
         w = [basemap.to_world(la, lo) for la, lo in points]
         xs, ys = [p[0] for p in w], [p[1] for p in w]
         span_x, span_y = max(xs) - min(xs), max(ys) - min(ys)
-        zoom = basemap.MAX_ZOOM
+        zoom = FIT_ZOOM
         while zoom > basemap.MIN_ZOOM and (span_x * 256 * 2 ** zoom > 0.8 * self.width()
                                            or span_y * 256 * 2 ** zoom > 0.8 * self.height()):
             zoom -= 1
@@ -206,26 +234,90 @@ class StreetMap(QWidget):
                 self._paths.clear()
                 self._path_points = 0
             polys = []
-            for ring in lay.rings(i):
+            for ring in ((lay.line(i),) if isinstance(lay, streets.Held) else lay.rings(i)):
                 polys.append(QPolygonF([QPointF(x, y) for x, y in ring.tolist()]))
                 self._path_points += len(ring)
             self._paths[key] = polys
         return polys
 
-    def _gather(self, name: str | None, box: tuple, classes=None) -> list:
-        """The polygons of every piece of a layer in view."""
+    def _gather(self, name: str | None, box: tuple, classes=None, leave=()) -> list:
+        """The polygons of every piece of a layer in view (but for the pieces in `leave`)."""
         lay = basemap.layer(name) if name else None
         if lay is None:
             return []
         out = []
         for i in lay.pieces(*box, classes):
+            if leave and int(i) in leave:
+                continue
             out += self._polys(name, lay, i)
+        return out
+
+    # ---- the streets of the counties the operator has fetched -------------------------------------------
+    def _held(self, plan: dict, box: tuple) -> list:
+        """(county, its lines) for each fetched county in view, at a zoom that draws streets."""
+        if not plan.get("streets"):
+            return []
+        store = streets.store()
+        return store.layers(*box) if store.index else []
+
+    def _street_polys(self, held: list, box: tuple, classes: tuple) -> dict:
+        """The stretches of street of some classes in view as polygons, sorted by what they are:
+        a class of streets.py, or "us" / "state" / "road" for the three kinds of highway."""
+        out: dict = {}
+        gen = streets.store().generation
+        for fips, lay in held:
+            idx = lay.pieces(*box, classes)
+            kinds = lay.cls[idx]
+            routes = lay.route[idx]
+            key = ("streets", fips, gen)
+            for i, cls, route in zip(idx.tolist(), kinds.tolist(), routes.tolist()):
+                if cls == streets.HIGHWAY:               # (another name of a line is a class of its own: not asked for)
+                    cls = "us" if route in (streets.ROUTE_US, streets.ROUTE_I) else \
+                        "state" if route == streets.ROUTE_STATE else "road"
+                out.setdefault(cls, []).extend(self._polys(key, lay, i))
+        return out
+
+    def _twice(self, name: str | None, box: tuple, held: list) -> set:
+        """The pieces of the program's own highways that a fetched county has as well (and
+        truer: the program's are smoothed to 15 metres). Drawn both, a bend would show double."""
+        lay = basemap.layer(name) if name else None
+        if lay is None:
+            return set()
+        a, b = [], []
+        for _fips, county in held:
+            for i in county.pieces(*box, (streets.FREEWAY, streets.HIGHWAY)).tolist():
+                pts = county.line(i)
+                a.append(pts[:-1])
+                b.append(pts[1:])
+        if not a:
+            return set()
+        a, b = np.concatenate(a), np.concatenate(b)
+        ab = b - a
+        len2 = np.maximum((ab ** 2).sum(axis=1), 1e-30)
+        near = 25.0 / (40_075_017.0 * max(0.05, math.cos(math.radians(self.centre[0]))))
+        out = set()
+        for i in lay.pieces(*box).tolist():
+            ring = lay.rings(i)[0]
+            run = streets.in_view(ring[:, 0] - box[0], ring[:, 1] - box[1], box[2] - box[0], box[3] - box[1])
+            if run is None:
+                continue
+            # five places along the part of it that is in view: all of them on the county's own line?
+            cum = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(run[0]), np.diff(run[1])))])
+            at = np.linspace(0.0, cum[-1], 5)
+            pts = np.column_stack([np.interp(at, cum, run[0]) + box[0], np.interp(at, cum, run[1]) + box[1]])
+            ap = pts[:, None, :] - a[None, :, :]
+            t = np.clip((ap * ab[None, :, :]).sum(axis=2) / len2[None, :], 0.0, 1.0)
+            d = np.hypot(ap[:, :, 0] - t * ab[None, :, 0], ap[:, :, 1] - t * ab[None, :, 1]).min(axis=1)
+            if (d <= near).all():
+                out.add(i)
         return out
 
     # ---- drawing the map itself (into a picture that is kept until the view changes) ----------------
     def _key(self) -> tuple:
         cx, cy = self._centre_world()
-        return (self.zoom, round(cx, 9), round(cy, 9), self.width(), self.height(), self.palette_name())
+        # close in, the picture also depends on which counties' streets are held
+        held = streets.store().generation if self.zoom >= basemap.STREETS_FROM else 0
+        return (self.zoom, round(cx, 9), round(cy, 9), self.width(), self.height(), self.palette_name(), held)
 
     def _redraw(self) -> None:
         if self.isVisible() and self._pix_key != self._key():
@@ -294,11 +386,32 @@ class StreetMap(QWidget):
         widths = ROAD_WIDTHS.get(z, (0, 0, 0))
         styles = ((basemap.ROAD_STATE, c["st"], c["st_edge"]), (basemap.ROAD_US, c["us"], c["us_edge"]),
                   (basemap.ROAD_FREEWAY, c["fw"], c["fw_edge"]))
+        # close in, the streets of the counties fetched: the lesser ones go under the highways
+        held = self._held(plan, box)
+        self.no_streets = z >= basemap.NAMES_FROM and not held
+        sw = STREET_WIDTHS.get(z, {})
+        twice = set()
+        self.streets_drawn = 0
+        if held:
+            found = self._street_polys(held, box, plan["streets"])
+            self.streets_drawn = sum(len(v) for v in found.values())
+            lines(found.get(streets.PATH, ()) if streets.PATH in sw else (), c["track"], 1.0, Qt.DotLine, Qt.FlatCap)
+            lines(found.get(streets.TRACK, ()) if streets.TRACK in sw else (), c["track"], 1.0, Qt.DashLine, Qt.FlatCap)
+            lesser = [(found.get(k, ()), sw[k]) for k in (streets.SERVICE, streets.STREET, streets.RAMP, streets.MAIN)
+                      if k in sw]
+            for polys, width in lesser:
+                if width >= 2.4:
+                    lines(polys, c["st_edge"], width + 1.6)
+            for polys, width in lesser:
+                lines(polys, c["st"] if width >= 2.4 else c["lane"], width)
+            if streets.HIGHWAY in plan["streets"]:
+                twice = self._twice(plan["roads"], box, held)
         roads = []
         if plan["roads"]:
             for cls, fill, edge in styles:
                 if cls in plan["road_classes"] and widths[cls] > 0:
-                    roads.append((self._gather(plan["roads"], box, (cls,)), widths[cls], fill, edge))
+                    polys = self._gather(plan["roads"], box, (cls,), twice)
+                    roads.append((polys, widths[cls], fill, edge))
             for polys, width, _fill, edge in roads:
                 if width >= 2.4:
                     lines(polys, edge, width + 1.6)
@@ -309,8 +422,17 @@ class StreetMap(QWidget):
                     lines(polys, fill if fill != c["st"] else edge, width)
                 else:
                     lines(polys, c["fw_edge"] if fill == c["fw"] else edge, 1.0)
+        if held and streets.HIGHWAY in plan["streets"]:
+            # the county's own highways, which are truer than the ones that come with the program
+            greater = [(found.get(k, ()), sw[k], fill, edge) for k, fill, edge in (
+                ("road", c["st"], c["st_edge"]), ("state", c["st"], c["st_edge"]), ("us", c["us"], c["us_edge"]),
+                (streets.FREEWAY, c["fw"], c["fw_edge"]))]
+            for polys, width, _fill, edge in greater:
+                lines(polys, edge, width + 1.6)
+            for polys, width, fill, _edge in greater:
+                lines(polys, fill, width)
         p.resetTransform()
-        self._labels(p, plan, box, world)
+        self._labels(p, plan, box, world, held)
         p.end()
         self.last_render_ms = (time.perf_counter() - t0) * 1000
         return pix
@@ -323,8 +445,9 @@ class StreetMap(QWidget):
         p.strokePath(path, QPen(QColor(halo), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.fillPath(path, QColor(colour))
 
-    def _labels(self, p: QPainter, plan: dict, box: tuple, world: QTransform) -> None:
+    def _labels(self, p: QPainter, plan: dict, box: tuple, world: QTransform, held=()) -> None:
         c, z = self.pal, self.zoom
+        self.street_labels = []
         s = self.scale()
         view = QRectF(0, 0, self.width(), self.height())
         taken: list[QRectF] = []
@@ -398,6 +521,136 @@ class StreetMap(QWidget):
                 if free(r):
                     taken.append(r)
                     self._text(p, r.x() + 2, pt.y() + 5, text, font, c["big_area"], c["halo"], 2.4)
+        if held and plan.get("street_names"):
+            self._street_names(p, plan, box, held, taken)
+
+    # ---- the names of streets, written along them -------------------------------------------------------
+    def _glyph(self, font: QFont, key, text: str) -> QPainterPath:
+        path = self._glyphs.get((key, text))
+        if path is None:
+            if len(self._glyphs) > 4000:
+                self._glyphs.clear()
+            path = QPainterPath()
+            path.addText(0, 0, font, text)
+            self._glyphs[(key, text)] = path
+        return path
+
+    def _street_names(self, p: QPainter, plan: dict, box: tuple, held: list, taken: list) -> None:
+        """Each name once along a stretch of its street that is in view and long enough: upright
+        (never upside down), bent with the street where it bends, with a halo, clear of the
+        names already there and of each other, and not again until NAME_APART pixels on."""
+        c, z = self.pal, self.zoom
+        w, h = self.width(), self.height()
+        s = self.scale()
+        cx, cy = self._centre_world()
+        room = np.zeros((h // 8 + 2, w // 8 + 2), bool)          # the screen in squares of 8 pixels: taken or not
+        for r in taken:
+            room[max(0, int(r.top()) // 8):max(0, int(r.bottom()) // 8 + 1),
+                 max(0, int(r.left()) // 8):max(0, int(r.right()) // 8 + 1)] = True
+        fonts = {}
+        for big in (False, True):
+            f = QFont("Segoe UI")
+            f.setPixelSize(12 if big or z >= 16 else 11)
+            if big:
+                f.setWeight(QFont.DemiBold)
+            fm = QFontMetricsF(f)
+            fonts[big] = (f, fm, fm.capHeight() / 2, (f.pixelSize(), big))
+        widths: dict = {}
+        cands = []
+        for n, (_fips, lay) in enumerate(held):
+            idx = lay.named(*box, plan["street_names"])
+            if not len(idx):
+                continue
+            b = lay.bbox[idx]
+            reach = np.hypot(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]) * s
+            keep = reach * 1.6 >= 36                             # too short on the screen to hold any name
+            for i, cls, r in zip(idx[keep].tolist(), lay.base[idx[keep]].tolist(), reach[keep].tolist()):
+                cands.append((cls, -r, n, i))
+        cands.sort()
+        inks = []
+        placed: dict[str, list] = {}
+        for cls, reach, n, i in cands[:900]:
+            if len(self.street_labels) >= MOST_NAMES:
+                break
+            lay = held[n][1]
+            name = lay.name(i)
+            font, fm, drop, fkey = fonts[cls <= streets.MAIN]
+            tw = widths.get((fkey, name))
+            if tw is None:
+                tw = widths[(fkey, name)] = fm.horizontalAdvance(name)
+            if -reach * 1.6 < tw + 12:
+                continue
+            pts = lay.line(i)
+            run = streets.in_view((pts[:, 0] - cx) * s + w / 2, (pts[:, 1] - cy) * s + h / 2, w, h, 8.0)
+            if run is None:
+                continue
+            xs, ys = run
+            cum = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(xs), np.diff(ys)))])
+            length = float(cum[-1])
+            if length < tw + 12:
+                continue
+            for share in ((0.5,) if length < 2.2 * tw else (0.5, 0.25, 0.75)):
+                d0 = max(6.0, min(length - tw - 6.0, length * share - tw / 2))
+                steps = max(3, int(tw // 10) + 2)
+                d = np.linspace(d0, d0 + tw, steps)
+                px, py = np.interp(d, cum, xs), np.interp(d, cum, ys)
+                chord = math.hypot(px[-1] - px[0], py[-1] - py[0])
+                if chord < 0.85 * tw:
+                    continue                             # the street doubles back here: no place for a name
+                mx, my = float(px[steps // 2]), float(py[steps // 2])
+                if any(abs(mx - qx) + abs(my - qy) < NAME_APART for qx, qy in placed.get(name, ())):
+                    break
+                cells = {(int(y) // 8 + dy, int(x) // 8 + dx) for x, y in zip(px.tolist(), py.tolist())
+                         for dy in (-1, 0, 1) for dx in (-1, 0, 1)}
+                if any(gy < 0 or gx < 0 or gy >= room.shape[0] or gx >= room.shape[1] or room[gy, gx]
+                       for gy, gx in cells):
+                    continue
+                if px[-1] < px[0] - 0.5 or (abs(px[-1] - px[0]) <= 0.5 and py[-1] > py[0]):
+                    xs, ys = xs[::-1], ys[::-1]          # so that it reads from the left (or upward)
+                    cum = float(cum[-1]) - cum[::-1]
+                    d0 = length - d0 - tw
+                    d = np.linspace(d0, d0 + tw, steps)
+                    px, py = np.interp(d, cum, xs), np.interp(d, cum, ys)
+                ux, uy = (px[-1] - px[0]) / chord, (py[-1] - py[0]) / chord
+                bend = float(np.abs((px - px[0]) * uy - (py - py[0]) * ux).max())
+                if bend <= 1.5:                          # straight: the whole name as one
+                    t = QTransform()
+                    t.translate(float(px[0]), float(py[0]))
+                    t.rotate(math.degrees(math.atan2(uy, ux)))
+                    t.translate(0, drop)
+                    inks.append(t.map(self._glyph(font, fkey, name)))
+                else:                                    # letter by letter round the bend
+                    ink = QPainterPath()
+                    adv = [fm.horizontalAdvance(ch) for ch in name]
+                    at = d0 + np.concatenate([[0.0], np.cumsum(adv)])
+                    gx, gy = np.interp(at, cum, xs), np.interp(at, cum, ys)
+                    for k, ch in enumerate(name):
+                        if ch == " ":
+                            continue
+                        t = QTransform()
+                        t.translate(float(gx[k]), float(gy[k]))
+                        t.rotate(math.degrees(math.atan2(gy[k + 1] - gy[k], gx[k + 1] - gx[k])))
+                        t.translate(0, drop)
+                        ink.addPath(t.map(self._glyph(font, fkey, ch)))
+                    inks.append(ink)
+                for gy_, gx_ in cells:
+                    room[gy_, gx_] = True
+                placed.setdefault(name, []).append((mx, my))
+                self.street_labels.append((name, mx, my, math.degrees(math.atan2(uy, ux))))
+                break
+        if self.street_labels:
+            p.setRenderHint(QPainter.Antialiasing, True)
+            # The halo is the letters themselves in the halo's colour, put down eight times a little
+            # to every side: stroking the outline of so many letters takes ten times as long.
+            # (And a name at a time: one shape with every name in it is as wide as the screen, and
+            # filling that is slow too.)
+            light, dark = QColor(c["halo"]), QColor(c["text"])
+            for path in inks:
+                for dx, dy in ((1.4, 0), (-1.4, 0), (0, 1.4), (0, -1.4), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                    p.translate(dx, dy)
+                    p.fillPath(path, light)
+                    p.translate(-dx, -dy)
+                p.fillPath(path, dark)
 
     def _shields(self, p: QPainter, plan: dict, box: tuple, world: QTransform, taken: list, free) -> None:
         c, z = self.pal, self.zoom
@@ -498,6 +751,9 @@ class StreetMap(QWidget):
         font.setPixelSize(10)
         km = miles * 1.609344
         self._text(p, x0, y0 - 5, f"{miles:g} mi  ({km:.3g} km)", font, c["bar"], c["halo"], 2.4)
+        if self.no_streets and self.zoom >= basemap.NAMES_FROM:
+            self._text(p, x0, 16, "No streets held here. MAP > STREETS fetches them (US only).", font, c["bar"],
+                       c["halo"], 2.4)
         credit = QFont("Segoe UI")
         credit.setPixelSize(9)
         p.setFont(credit)

@@ -117,10 +117,16 @@ class Rig(ABC):
 class TransportRig(Rig):
     """Base for drivers that talk over a byte Transport (serial or TCP)."""
 
+    #: how long to wait for an answer, seconds; None = the driver's own (an old radio may need longer)
+    reply_timeout: float | None = None
+
     def __init__(self, open_transport, model=None):
         self._open_transport = open_transport
         self.model = model
         self.t = None
+
+    def _wait(self, usual: float) -> float:
+        return self.reply_timeout or usual
 
     def open(self) -> None:
         self.t = self._open_transport()

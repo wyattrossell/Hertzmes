@@ -79,7 +79,7 @@ for i, (kind, colour, size) in enumerate((("fax", "#808080", (1809, 300)), ("met
 win.more_btn.click()
 pump(0.3)
 tile = win.nav.button(win.page_index["PICTURES"])
-assert tile.isVisible() and tile.height() >= 64
+assert tile.isVisible() and tile.height() >= 56
 last = win.nav.button(win.page_index["SETUP"])
 assert last.mapTo(win, QPoint(0, 0)).y() + last.height() <= win.height() - m, "a MORE tile runs off the screen"
 pp = win.pictures_page

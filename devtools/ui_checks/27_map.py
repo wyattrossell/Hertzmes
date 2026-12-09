@@ -74,7 +74,7 @@ assert win.size().toTuple() == (853, 533)
 win.more_btn.click()
 pump(0.3)
 tile = win.nav.button(win.page_index["MAP"])
-assert tile.isVisible() and tile.height() >= 64 and "APRS, SHIPS AND AIRCRAFT" in tile.text()
+assert tile.isVisible() and tile.height() >= 56 and "APRS, SHIPS AND AIRCRAFT" in tile.text()
 tl = tile.mapTo(win, QPoint(0, 0))
 last = win.nav.button(win.page_index["SETUP"])
 assert last.mapTo(win, QPoint(0, 0)).y() + last.height() <= win.height() - m, "a MORE tile runs off the screen"

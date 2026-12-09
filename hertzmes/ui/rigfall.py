@@ -10,17 +10,24 @@ What it can show depends on what delivers the picture:
 - in FM and AM the sound is speech, not a piece of the band: the picture then shows the pitch
   of the sound, and a tap cannot tune.
 
+The band map: stations other operators have reported (DX cluster spots, `Mark`) are named at
+their frequency in small labels above the spectrum line, and a tap on a label says which one
+was tapped. With no marks nothing is drawn and a tap does what it always did.
+
 No radio is touched from here: the page that owns the widget does the tuning."""
 
 from __future__ import annotations
 
 import math
+import time
+from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
+from .theme import ink
 from .waterfall import _lut
 
 COLS, ROWS = 1024, 120
@@ -31,6 +38,30 @@ SPANS = (500, 1_000, 3_000, 6_000, 12_000, 24_000, 48_000, 96_000, 240_000, 480_
 CW_PITCH = 700.0             # Hz a station on the dial frequency is heard at in CW (most radios' sidetone)
 
 BAND, SOUND = "band", "sound"       # what the picture is drawn against
+MARK_H = 13                  # px one row of spot labels is high
+MARK_ROWS = 4                # at most this many rows of them, however much is in view
+MARK_FADE = 0.55             # how faintly the oldest are drawn (1 = as the newest)
+MARK_REACH = 44              # px: a finger within a box this size round a label has tapped it
+
+
+@dataclass(frozen=True)
+class Mark:
+    """A station reported on a frequency, to be named in the picture."""
+    key: object                 # whatever its owner knows it by: handed back when it is tapped
+    hz: float
+    text: str                   # the callsign
+    level: int = 0              # 0 ordinary, 1 wanted on this band, 2 a country never worked
+    when: float = 0.0           # UTC seconds it was reported: old ones fade
+
+
+def mark_colors(c: dict, level: int) -> tuple[str, str, str]:
+    """(background, lettering, edge) of a label, from the theme: a country never worked is the
+    theme's accent filled in, one wanted on this band is lettered and edged in it."""
+    if level >= 2:
+        return c["accent"], ink(c["accent"]), c["accent"]
+    if level == 1:
+        return c["panel"], c["accent"], c["accent"]
+    return c["panel"], c["text"], c["line"]
 
 
 def nice_step(span_hz: float, most: int = 7) -> float:
@@ -98,11 +129,19 @@ class RigFall(QWidget):
     picked = Signal(float)          # a tap: the frequency under it, Hz (only when the picture is the band)
     wheeled = Signal(int)           # the mouse wheel: +1 or -1 notch
     refused = Signal()              # a tap that cannot tune (the picture is the sound)
+    spotPicked = Signal(object)     # a tap on a spot's label: that Mark's key
 
     def __init__(self, colors: dict, theme: str, parent=None):
         super().__init__(parent)
         self.colors = colors
         self._table = _lut(theme)
+        self.marks: dict = {}                    # key -> Mark: the band map (empty = nothing is drawn)
+        self.mark_life = 3600.0                  # seconds after which a mark is no longer drawn
+        self.clock = time.time                   # what "now" is, for the fading
+        self._mark_font = QFont("Consolas")
+        self._mark_font.setPixelSize(10)
+        self._mark_font.setBold(True)
+        self._laid: tuple = (None, [], 0)        # what the labels were worked out for, the labels, how many had no room
         self.kind = BAND
         self.centre, self.span = 14_074_000.0, 3_000.0
         self.dial = 0.0                          # where the radio is tuned (the marker)
@@ -202,6 +241,63 @@ class RigFall(QWidget):
         power = np.where(np.isnan(near) | (near < self._avg[k] - 12), 0.0, 10 ** (np.nan_to_num(near, nan=-200.0) / 10))
         return self.lo + (float((i * power).sum() / power.sum()) + 0.5) * self.span / COLS
 
+    # ---- the band map ------------------------------------------------------------------------------
+    def put_marks(self, marks) -> None:
+        """Add marks, or put newer ones in the place of those with the same key."""
+        for m in marks:
+            self.marks[m.key] = m
+        self._laid = (None, [], 0)
+        self.update()
+
+    def drop_marks(self, keys) -> None:
+        for key in keys:
+            self.marks.pop(key, None)
+        self._laid = (None, [], 0)
+        self.update()
+
+    def labels(self) -> tuple[list, int]:
+        """([(where its label is drawn, the Mark)], how many marks in view had no room). The
+        marks inside the view, those that matter most first (a country never worked, then the
+        newest), each in the first row where it does not run into one already there."""
+        if not self.marks or self.kind != BAND:
+            return [], 0
+        w, h = self.width(), self.height()
+        view = (self.lo, self.span, w, h)
+        if self._laid[0] == view:
+            return self._laid[1], self._laid[2]
+        now = self.clock()
+        inside = [m for m in self.marks.values() if self.lo <= m.hz <= self.hi and now - m.when <= self.mark_life]
+        inside.sort(key=lambda m: (-m.level, -m.when))
+        rows = max(1, min(MARK_ROWS, int((h - SCALE_H) * 0.5) // MARK_H))
+        metrics = QFontMetricsF(self._mark_font)
+        taken: list[list] = [[] for _ in range(rows)]
+        placed, left = [], 0
+        for m in inside:
+            tw = metrics.horizontalAdvance(m.text) + 8
+            x = max(2.0, min(self._x(m.hz) - tw / 2, w - 2.0 - tw))
+            for r in range(rows):
+                if all(x + tw + 3 <= a or b + 3 <= x for a, b in taken[r]):
+                    taken[r].append((x, x + tw))
+                    placed.append((QRectF(x, SCALE_H + 1 + r * MARK_H, tw, MARK_H - 1), m))
+                    break
+            else:
+                left += 1
+        self._laid = (view, placed, left)
+        return placed, left
+
+    def mark_at(self, pos) -> Mark | None:
+        """The mark whose label a tap at `pos` is on: a label is small, so a finger within
+        MARK_REACH px round it counts, and of several the nearest."""
+        best, best_d = None, 0.0
+        for rect, m in self.labels()[0]:
+            dx = max(rect.left() - pos.x(), 0.0, pos.x() - rect.right())
+            dy = max(rect.top() - pos.y(), 0.0, pos.y() - rect.bottom())
+            if dx <= max(0.0, (MARK_REACH - rect.width()) / 2) and dy <= max(0.0, (MARK_REACH - rect.height()) / 2):
+                d = math.hypot(pos.x() - rect.center().x(), pos.y() - rect.center().y())
+                if best is None or d < best_d:
+                    best, best_d = m, d
+        return best
+
     # ---- drawing ---------------------------------------------------------------------------------
     def _x(self, hz: float) -> float:
         return (hz - self.lo) / self.span * self.width()
@@ -268,6 +364,26 @@ class RigFall(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(c["tx"]))
             p.drawPolygon(QPolygonF([QPointF(x - 6, 0), QPointF(x + 6, 0), QPointF(x, SCALE_H - 2)]))
+        # the band map: who has been reported where
+        labels, left = self.labels()
+        if labels:
+            now = self.clock()
+            p.setFont(self._mark_font)
+            for rect, m in labels:
+                back, letters, edge = mark_colors(c, m.level)
+                age = min(1.0, max(0.0, (now - m.when) / self.mark_life))
+                p.setOpacity(1.0 - (1.0 - MARK_FADE) * age)
+                x = self._x(m.hz)
+                p.setPen(QPen(QColor(edge), 1))
+                if rect.bottom() < top - 1:      # a line down to the trace, exactly on the frequency
+                    p.drawLine(QPointF(x, rect.bottom()), QPointF(x, top - 1))
+                p.fillRect(rect, QColor(back))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(rect)
+                p.setPen(QColor(letters))
+                p.drawText(rect, Qt.AlignCenter, m.text)
+            p.setOpacity(1.0)
+            p.setFont(f)
         # the pointer
         if self.hover is not None and self.lo <= self.hover <= self.hi:
             x = self._x(self.hover)
@@ -281,7 +397,11 @@ class RigFall(QWidget):
         # how much is in view, and anything that has to be said
         p.setPen(QColor(c["dim"]))
         wide = ("SOUND " if sound else "") + span_text(self.span) + " WIDE"
-        p.drawText(QRectF(w - 150, top + 2, 146, 14), Qt.AlignRight | Qt.AlignVCenter, wide)
+        below = max([top + 2.0] + [r.bottom() + 2 for r, _m in labels if r.right() > w - 240])   # clear of the labels
+        p.drawText(QRectF(w - 150, below, 146, 14), Qt.AlignRight | Qt.AlignVCenter, wide)
+        if left:                                 # more stations reported here than there is room to name
+            p.drawText(QRectF(w - 240, below + 14, 236, 14), Qt.AlignRight | Qt.AlignVCenter,
+                       f"+{left} MORE SPOT{'S' if left != 1 else ''}: ZOOM IN (+)")
         if self.note:
             f.setPixelSize(12)
             p.setFont(f)
@@ -301,6 +421,12 @@ class RigFall(QWidget):
         self.update()
 
     def mousePressEvent(self, e):
+        mark = self.mark_at(e.position()) if self.marks else None
+        if mark is not None:                     # a station's label: its owner tunes to the station
+            self.hover = mark.hz
+            self.spotPicked.emit(mark.key)
+            self.update()
+            return
         hz = self.freq_at(e.position().x())
         self.hover = hz
         if self.kind == BAND:

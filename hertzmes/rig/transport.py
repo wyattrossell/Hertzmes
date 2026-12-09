@@ -74,20 +74,29 @@ class SerialTransport(Transport):
     before the port is opened rather than after.
     """
 
-    def __init__(self, port: str, baud: int, stopbits: int = 1):
+    def __init__(self, port: str, baud: int, stopbits: int = 1, bytesize: int = 8, parity: str = "N",
+                 handshake: str = "", dtr: bool = False, rts: bool = False, pace: float = 0.0):
+        """The extras are for old and unusual radios: 7 data bits, parity, RTS/CTS or XON/XOFF
+        handshake, a line held ON for as long as the port is open (many level converters take
+        their power from DTR or RTS: never the line that keys the transmitter), and a pause
+        after everything sent, for radios that cannot take commands back to back."""
         import serial
 
         self._serial_mod = serial
         s = serial.Serial()
         s.port = port
         s.baudrate = baud
-        s.bytesize = serial.EIGHTBITS
-        s.parity = serial.PARITY_NONE
+        s.bytesize = serial.SEVENBITS if bytesize == 7 else serial.EIGHTBITS
+        s.parity = {"E": serial.PARITY_EVEN, "O": serial.PARITY_ODD}.get((parity or "N").upper()[:1],
+                                                                         serial.PARITY_NONE)
         s.stopbits = serial.STOPBITS_TWO if stopbits == 2 else serial.STOPBITS_ONE
+        s.rtscts = handshake == "rtscts"
+        s.xonxoff = handshake == "xonxoff"
         s.timeout = 0.02
         s.write_timeout = 1.0
-        s.rts = False
-        s.dtr = False
+        s.rts = bool(rts)
+        s.dtr = bool(dtr)
+        self._pace = max(0.0, float(pace))
         try:
             s.open()
         except (serial.SerialException, OSError) as e:
@@ -101,6 +110,8 @@ class SerialTransport(Transport):
             self._s.flush()
         except (self._serial_mod.SerialException, OSError) as e:
             raise RigError(f"serial write failed: {e}") from e
+        if self._pace:
+            time.sleep(self._pace)
 
     def read_some(self, timeout: float) -> bytes:
         try:

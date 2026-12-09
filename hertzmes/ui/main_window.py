@@ -17,8 +17,19 @@ MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD
              "MAP": "MAP\nAPRS, SHIPS AND AIRCRAFT", "PICTURES": "PICTURES\nFAX, METEOR AND SSTV",
              "FOX": "FOX\nFIND A HIDDEN TRANSMITTER", "REPEATERS": "REPEATERS\nFIND, STORE, PROGRAM",
              "SIGNALS": "SIGNALS\nWHAT IS THIS SIGNAL?",
-"ROTOR": "ROTOR\nTURN THE ANTENNA", "SECURE": "SECURE\nSECURED MESSAGING",
+             "WSPR": "WSPR\nWEAK BEACONS, ON A MAP", "SPOTS": "SPOTS\nDX CLUSTER AND PARKS",
+             "CONTEST": "CONTEST\nCONTESTS, PARKS, SUMMITS", "ALE": "ALE\nFIND THE CHANNEL THAT WORKS",
+             "TERRAIN": "TERRAIN\nHILLS AND LINE OF SIGHT", "PLAN": "PLAN\nCOMM PLAN (PACE)",
+             "NET": "NET\nRUN A NET, ICS-309",
+             "ROTOR": "ROTOR\nTURN THE ANTENNA", "SECURE": "SECURE\nSECURED MESSAGING",
              "SETUP": "SETUP\nRADIOS, STATION, SDR"}
+MORE_COLUMNS = 3
+# Pages behind MORE that live in files of their own: (name, module in this package, class). One whose
+# file is not there is simply not offered.
+EXTRA_PAGES = (("WSPR", "pages_wspr", "WsprPage"), ("SPOTS", "pages_spots", "SpotsPage"),
+               ("CONTEST", "pages_contest", "ContestPage"), ("ALE", "pages_ale", "AlePage"),
+               ("TERRAIN", "pages_terrain", "TerrainPage"), ("PLAN", "pages_plan", "PlanPage"),
+               ("NET", "pages_net", "NetPage"))
 
 from .. import __version__, timesync
 from . import sound_ui, theme
@@ -40,6 +51,24 @@ from .pages_setup import SetupPage
 from .pages_track import RotorPage, SatPage
 from .time_ui import SOURCE_TAGS
 from .widgets import button, label, restyle
+
+
+def extra_pages(ctx) -> list:
+    """The pages of EXTRA_PAGES whose files are there, made: [(name, page)]."""
+    import importlib
+
+    made = []
+    for name, module, cls in EXTRA_PAGES:
+        full = f"{__package__}.{module}"
+        try:
+            mod = importlib.import_module(full)
+        except ModuleNotFoundError as e:
+            if e.name != full:               # the page is there, something it needs is not: say so
+                raise
+            continue
+        made.append((name, getattr(mod, cls)(ctx)))
+    return made
+
 
 class MainWindow(QWidget):
     def __init__(self, ctx):
@@ -89,8 +118,10 @@ class MainWindow(QWidget):
         self.signals_page.scan_choice = lambda: self.scan_page.selected
         pages += [("LOG", LogPage(ctx)), ("PROP", self.prop_page), ("GRID", self.grid_page), ("MAP", self.map_page),
                   ("PICTURES", self.pictures_page), ("FOX", self.fox_page), ("REPEATERS", self.repeaters_page),
-                  ("SIGNALS", self.signals_page),
-                  ("SAT", SatPage(ctx)), ("ROTOR", RotorPage(ctx)),
+                  ("SIGNALS", self.signals_page)]
+        self.extra = dict(extra_pages(ctx))      # name -> page, for the pages in files of their own
+        pages += list(self.extra.items())
+        pages += [("SAT", SatPage(ctx)), ("ROTOR", RotorPage(ctx)),
                   ("SECURE", SecurePage(ctx)), ("SETUP", self.setup_page)]
         self.stack = QStackedWidget()
         self.nav = QButtonGroup(self)
@@ -116,7 +147,7 @@ class MainWindow(QWidget):
                 self.rail_buttons.append(b)
             else:
                 k = tiles.count()
-                tiles.addWidget(b, k // 2, k % 2)
+                tiles.addWidget(b, k // MORE_COLUMNS, k % MORE_COLUMNS)
         tiles.setRowStretch(tiles.rowCount(), 1)
         self.more_index = self.stack.addWidget(self.more_page)
         self.more_btn = button("MORE", "nav", checkable=True)

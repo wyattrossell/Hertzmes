@@ -27,7 +27,7 @@ class YaesuLegacyRig(TransportRig):
     def _cmd(self, data: bytes, nreply: int) -> bytes:
         self.t.flush_input()
         self.t.write(data)
-        r = self.t.read_exact(nreply, TIMEOUT)
+        r = self.t.read_exact(nreply, self._wait(TIMEOUT))
         if len(r) < nreply:
             raise RigError("no reply from radio (check port, CAT RATE menu and cable)")
         return r

@@ -743,11 +743,14 @@ class DigiPage(QWidget):
         self.panel.resume()
 
     def hideEvent(self, e):
-        self.stop_tx()
+        keep = self.ctx.audio.keeping_tx()       # another page's long transmission (a WSPR beacon) goes on
+        if not keep:
+            self.stop_tx()
         self.panel.deactivate()
         self.ctx.audio.sink = None
         self.ctx.release_audio("digi")           # stops the engine unless the page taking over wants it
-        self._unkey()
+        if not keep:
+            self._unkey()
         super().hideEvent(e)
 
     def _sync_audio(self):

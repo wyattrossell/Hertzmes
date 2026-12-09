@@ -78,6 +78,7 @@ DEFAULTS: dict[str, Any] = {
     "sat_rate_hz": 2,        # SAT page: how often the pass is worked out and the radio's Doppler corrected
     "secure_enabled": False,  # secured messaging (SECURE page); off until the operator accepts the notice
     "last_preset": "",
+    "hamlib_dir": "",        # where Hamlib's rigctld is, if not in a usual place (SETUP > RADIOS > ADVANCED)
     "ptt_latch": False,
     "aprs_path": "WIDE1-1,WIDE2-1",   # digipeater path for packets sent from the PKT panel
     "aprs_ack": False,       # acknowledge packet messages addressed to this station (a transmission)
@@ -143,6 +144,7 @@ DEFAULTS: dict[str, Any] = {
     "aprsis_addr": "rotate.aprs2.net:14580",
     "fox_freqs": None,       # FOX page: the operator's saved frequencies, [{"name", "hz"}] (None = the two offered)
     "fox_tone": True,        # FOX page, hand-held: a tone that rises with the signal
+    "fox_bearing_way": "true",   # FOX > COLLABORATE: how the last report's bearing was given ("true" | "compass")
     "scan_keep_s": 30,       # SCAN: seconds of what the receiver delivers kept in memory, to hear again when frozen
     "rig_fall_span": 3000,   # RIG page waterfall: Hz in view for a radio heard through a sound card
     "rig_fall_span_sdr": 240000,     # ... and for an SDR receiver
@@ -195,6 +197,50 @@ DEFAULTS: dict[str, Any] = {
     "forms_hidden": [],           # standard forms taken off the FORMS list (their keys)
     "forms_group": "",            # the group of forms last looked at
     "packet_txdelay_ms": 400,     # flags sent before a packet-link frame: the transmitter and the far squelch settle
+    # MORE > PLAN (the PACE comm plan) and MORE > NET (net control)
+    "plan_remind_min": 5,         # minutes of warning before a window of the comm plan (0 = none)
+    "plan_auto_tune": False,      # put a CAT radio on PRIMARY when a window starts (it never transmits)
+    "net_309_local": False,       # ICS-309 times in local time instead of UTC
+    "net_operator_name": "",      # the operator's name on the ICS-309 (local files only, never sent)
+    # MORE > WSPR
+    "wspr_time": 3600,            # the map's time filter, seconds
+    "wspr_band_filter": "",       # ... and its band filter ("" = every band)
+    "wspr_lines": True,           # ... lines between the stations of a spot
+    "wspr_hears_me": False,       # ask wspr.live who heard this station (sends the callsign)
+    "wspr_net": False,            # fetch a band's activity from wspr.live (sends nothing about the operator)
+    "wspr_tx_pct": 20,            # the share of two-minute slots the beacon takes, percent
+    "wspr_dbm": 37,               # the power the beacon states (37 dBm = 5 W)
+    "wspr_band": "20 m",          # the band last tuned
+    # MORE > SPOTS (the DX cluster) and the band map on the RIG page
+    "cluster_on": False,          # the DX cluster: off unless switched on (logging in sends the callsign to the node)
+    "cluster_addr": "dxc.ve7cc.net:23",
+    "cluster_told": "",           # the node the notice was accepted for
+    "cluster_alert": False,       # a banner and sound for a country not in the log
+    "pota_spots": False,          # read Parks on the Air's public spot list while switched on
+    "sota_spots": False,          # (not read: SOTA's service wants its approval first)
+    "spots_band": "", "spots_kind": "", "spots_age_min": 30, "spots_needed": False,   # the list's filters
+    # MORE > TERRAIN
+    "terrain_view": "profile",    # "profile" or "coverage"
+    "terrain_ant_a_ft": 20,       # antenna height at A, feet
+    "terrain_ant_b_ft": 5,        # ... and at B
+    "terrain_freq": "radio",      # the frequency the Fresnel zone is worked out for: the radio's, or a band's in Hz
+    "terrain_cover_km": 50,       # coverage radius
+    "terrain_get_km": 100,        # GET TERRAIN: how far round
+    # MORE > ALE
+    "ale_answer": False,          # answer calls by itself (a transmission); off at every start
+    "ale_dwell_ms": 1000,         # how long SCAN stays on each channel
+    "ale_link_min": 10,           # idle minutes before a link is dropped (0 = never)
+    # MORE > FOX: reports over the air, and the spoken read-out
+    "fox_talk_hz": 0,             # the frequency hunters send reports on (0 = wherever the radio is)
+    "fox_take_reports": True,     # take in other hunters' reports that are heard
+    "fox_auto_send": False,       # send each bearing taken (a transmission); off at every start
+    "fox_speak": False,           # say levels, bearings and reports aloud (Windows' own voice)
+    # SETUP > STATION: the tuning knob and foot switch, and backups
+    "knob_enabled": False,        # a USB dial tunes and a pedal is push-to-talk (devices that act as keyboards)
+    "knob_keys": {},              # what was learned: role -> key
+    "knob_step": 100,             # Hz a click
+    "backup_folder": "",          # where backups were last written ("" = Documents/Hertzmes/backups)
+    "backup_last_ts": 0,          # when the last backup was made
     "rotor": {"type": "none", "port": "", "baud": 9600, "host": "127.0.0.1:4533"},
 }
 

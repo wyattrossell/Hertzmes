@@ -152,6 +152,7 @@ class AudioEngine(QObject):
         super().__init__(parent)
         self.running = False
         self.tx_active = False
+        self.keep_tx_until = 0.0     # time.monotonic(): until then a transmission in hand outlives a change of page
         self.sim = False
         self.sink = None                  # callable(np.ndarray 12 kHz block), RX thread
         self.scene = None                 # simulated band content (see simband.py)
@@ -174,7 +175,13 @@ class AudioEngine(QObject):
         self._sim_pos = 0
 
     # ---- lifecycle ---------------------------------------------------------
+    def keeping_tx(self) -> bool:
+        """A long transmission (a WSPR beacon: 111 s) is going out and must not be cut by a change of page."""
+        return self.tx_active and time.monotonic() < self.keep_tx_until
+
     def start(self, in_name: str = "", out_name: str = "", sim: bool = False) -> None:
+        if self.keeping_tx() and self.running and (in_name, out_name, sim) == (self._in_name, self._out_name, self.sim):
+            return                   # the same devices, already running, in the middle of that transmission
         self.stop()
         self._in_name, self._out_name, self.sim = in_name, out_name, sim
         self._stop.clear()

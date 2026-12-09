@@ -1,6 +1,7 @@
 """The offline base map behind the MAP page: coast, lakes and rivers, built-up areas, country,
 state and county lines, highways and towns, all kept in the program (the folder `basemap`
-beside this file) so that the map needs no internet. `devtools/build_basemap.py` makes
+beside this file) so that the map needs no internet. (The streets inside towns are not
+kept in the program: see streets.py, which fetches them a county at a time when asked.) `devtools/build_basemap.py` makes
 those files from public data: Natural Earth (public domain), the US Census Bureau's
 boundary and TIGER/Line road files (public domain) and GeoNames (CC BY 4.0).
 
@@ -22,8 +23,13 @@ import numpy as np
 
 DIR = Path(__file__).with_name("basemap")
 BREAK = -32768                      # in a filled piece: the next ring starts here
-MIN_ZOOM, MAX_ZOOM = 1, 13          # zoom z draws the world 256 * 2**z pixels wide
+MIN_ZOOM, MAX_ZOOM = 1, 16          # zoom z draws the world 256 * 2**z pixels wide
 ROAD_FREEWAY, ROAD_US, ROAD_STATE = 0, 1, 2
+# Beyond what comes with the program: the streets of the counties the operator has fetched
+# (streets.py). These are the kinds of line in a county's file.
+ST_FREEWAY, ST_HIGHWAY, ST_MAIN, ST_STREET, ST_RAMP, ST_SERVICE, ST_TRACK, ST_PATH = range(8)
+STREETS_FROM = 13                   # the zoom from which a town's streets are drawn, where they are held
+NAMES_FROM = 14                     # and from which roads have their names written along them
 ADMIN_COUNTRY, ADMIN_STATE, ADMIN_COUNTY = 0, 1, 2
 CREDIT = "Map: Natural Earth, US Census Bureau, GeoNames"
 
@@ -162,7 +168,21 @@ def plan(zoom: int) -> dict:
         "state_names": 4 <= z <= 7,
         "county_names": z >= 9,
         "least_population": least_population(z),
+        "streets": (), "street_names": (),
     }
+    # streets, where the operator has fetched them: first the main roads and a town's grid as
+    # fine lines, then everything, and names from the zoom at which they can be read
+    if z == 13:
+        out["streets"] = (ST_MAIN, ST_STREET, ST_RAMP)
+    elif z == 14:
+        out["streets"] = (ST_FREEWAY, ST_HIGHWAY, ST_MAIN, ST_STREET, ST_RAMP)
+        out["street_names"] = (ST_FREEWAY, ST_HIGHWAY, ST_MAIN)
+    elif z == 15:
+        out["streets"] = (ST_FREEWAY, ST_HIGHWAY, ST_MAIN, ST_STREET, ST_RAMP, ST_SERVICE, ST_TRACK)
+        out["street_names"] = (ST_FREEWAY, ST_HIGHWAY, ST_MAIN, ST_STREET)
+    elif z >= 16:
+        out["streets"] = (ST_FREEWAY, ST_HIGHWAY, ST_MAIN, ST_STREET, ST_RAMP, ST_SERVICE, ST_TRACK, ST_PATH)
+        out["street_names"] = (ST_FREEWAY, ST_HIGHWAY, ST_MAIN, ST_STREET, ST_SERVICE, ST_TRACK, ST_PATH)
     if 4 <= z < 7:
         out["rivers"], out["river_classes"] = "rivers_lo", (0,) if z < 6 else (0, 1)
     elif hi:

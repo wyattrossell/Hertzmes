@@ -5,7 +5,8 @@ from __future__ import annotations
 import threading
 
 from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import audio, bandplan, calib, openrotator, sdr, winsound
@@ -13,7 +14,7 @@ from ..geo import grid_to_latlon
 from ..rig import cm108, detect, models
 from ..rig.presets import PTT_METHODS, Preset, from_detection
 from ..rotor import ROTOR_TYPES
-from . import sound_ui
+from . import radio_ui, sound_ui
 from .theme import THEMES, label_of
 from .time_ui import TimeTab
 from .widgets import FormDialog, TouchCombo, button, confirm, field, label, restyle, touch_scroll
@@ -44,6 +45,15 @@ def fill_ports(combo: TouchCombo, current: str = "", blank: str | None = None) -
         combo.addItem(f"{current}  (not present)", current)
     combo.select_data(current)
     return ports
+
+
+FAVORITES = "*favorites"                   # the maker list's first entry, when there are favourite radios
+
+
+def uses_port(model) -> bool:
+    """The radio is reached through a serial port chosen in the form (a rigctld somebody else
+    started is not; one started here for the radio is)."""
+    return model.protocol not in ("sim", "sdr") and (model.protocol != "hamlib" or model.managed)
 
 
 class StationTab(QWidget):
@@ -98,10 +108,14 @@ class StationTab(QWidget):
         g.addLayout(field("THIS COMPUTER'S SPEAKER", self.own[winsound.OUT]), 3, 0)
         g.addLayout(field("THIS COMPUTER'S MICROPHONE", self.own[winsound.IN]), 3, 1)
         g.addLayout(field("WINDOWS SOUND", self.guard), 3, 2)
+        self.backup_btn = button("BACKUP / RESTORE", on_click=self._backup)
+        self.knob_btn = button("KNOB AND FOOT SWITCH", on_click=self._knob)
+        g.addLayout(field("MOVE TO ANOTHER COMPUTER, OR KEEP A COPY", self.backup_btn), 4, 0)
+        g.addLayout(field("USB TUNING DIAL AND PEDAL", self.knob_btn), 4, 1)
         self.note = label("", "note")
         self.note.setWordWrap(True)
-        g.addWidget(self.note, 4, 0, 1, 3)
-        g.setRowStretch(5, 1)
+        g.addWidget(self.note, 5, 0, 1, 3)
+        g.setRowStretch(6, 1)
 
         self.call.editingFinished.connect(
             lambda: ctx.set("callsign", self.call.text().strip().upper()))
@@ -157,6 +171,16 @@ class StationTab(QWidget):
             self.ctx.info("Hertzmes leaves Windows' default sound devices alone and only warns when one is a "
                           "radio's sound interface.")
 
+    def _backup(self) -> None:
+        from . import backup_ui
+
+        backup_ui.BackupDialog(self.window(), self.ctx).exec()
+
+    def _knob(self) -> None:
+        from . import knob
+
+        knob.KnobDialog(self.window(), self.ctx).exec()
+
     def _grid(self):
         g = self.grid.text().strip()
         if not g:
@@ -186,12 +210,21 @@ class RadiosTab(QWidget):
         self._ports: list = []
         self._serial_hint = self._iface_hint = ""
 
+        self._adv: dict = {}                 # the ADVANCED settings of the radio in the form
         self.list = QListWidget()
         self.list.setFixedWidth(160)
         touch_scroll(self.list)
-        self.list.currentTextChanged.connect(self._select)
+        self.list.currentItemChanged.connect(lambda item, _old=None: self._select(
+            item.data(Qt.UserRole) if item is not None else ""))
         left = QVBoxLayout()
         left.addWidget(self.list, 1)
+        # a radio that has connected can be made a favourite: listed first here and on the RIG page
+        self.fav_btn = button("\u2605 FAVORITE", checkable=True)
+        self.fav_btn.clicked.connect(self._favorite)
+        # every radio the program knows, searched by typing
+        self.find_btn = button("FIND RADIO", on_click=self._find)
+        left.addWidget(self.find_btn)
+        left.addWidget(self.fav_btn)
         row = QHBoxLayout()
         row.addWidget(button("NEW", on_click=self._new))
         row.addWidget(button("DELETE", "danger", on_click=self._delete))
@@ -199,7 +232,8 @@ class RadiosTab(QWidget):
 
         self.name = QLineEdit()
         self.name.setMaxLength(24)
-        self.maker = TouchCombo(models.makers())
+        self.maker = TouchCombo()
+        self._fill_makers()
         self.model = TouchCombo()
         self.port = TouchCombo()
         self.baud = TouchCombo()
@@ -238,7 +272,7 @@ class RadiosTab(QWidget):
         self.notes.setPlaceholderText("Notes for this radio: settings to make on the radio itself before digital "
                                       "modes, e.g. \"Menu 31 DATA SPEED 1200; squelch fully open; power 10 W\". "
                                       "Shown on the RIG page, and once when the DIGI page is first opened.")
-        self.notes.setFixedHeight(66)
+        self.notes.setFixedHeight(44)
         g.addLayout(field("NOTES FOR THIS RADIO", self.notes), 4, 0, 1, 3)
         for col in range(3):
             g.setColumnStretch(col, 1)
@@ -246,8 +280,12 @@ class RadiosTab(QWidget):
         self.status = label("", "note")
         self.status.setWordWrap(True)        # a long hint must not push the window wider than a 7-inch screen
         self.scan_btn = button("AUTO-DETECT", "primary", on_click=self._scan)
+        # what an old or home-made radio may need that the form has no room for
+        self.adv_btn = button("ADVANCED", on_click=self._advanced)
         btns = QHBoxLayout()
+        btns.setSpacing(6)
         btns.addWidget(self.scan_btn)
+        btns.addWidget(self.adv_btn)
         btns.addWidget(button("REFRESH", on_click=self._refresh_ports))
         btns.addWidget(button("SAVE", on_click=self._save))
         btns.addWidget(button("SAVE + CONNECT", "primary", on_click=lambda: self._save(True)))
@@ -274,19 +312,99 @@ class RadiosTab(QWidget):
         keep = self._editing
         self.list.blockSignals(True)
         self.list.clear()
-        self.list.addItems(self.ctx.presets.names())
+        accent = QColor(self.ctx.colors.get("accent", "#ffb000"))
+        for p in self.ctx.presets.ordered():     # favourites first, and marked
+            item = QListWidgetItem((radio_ui.STAR if p.favorite else "") + p.name)
+            item.setData(Qt.UserRole, p.name)
+            if p.favorite:
+                item.setForeground(accent)
+            self.list.addItem(item)
         self.list.blockSignals(False)
-        names = self.ctx.presets.names()
+        names = [p.name for p in self.ctx.presets.ordered()]
         if keep in names:
             self.list.setCurrentRow(names.index(keep))
         elif names and keep is None and self.list.currentRow() < 0 and not self.name.text():
             self.list.setCurrentRow(0)
+        # the favourites head the maker list too
+        maker, mid = self.maker.currentData(), self.model.currentData() if hasattr(self, "model") else None
+        self._fill_makers(maker)
+        if hasattr(self, "model") and mid:
+            self._maker_changed(select=mid)
+        self._show_favorite()
 
     def _select(self, name):
         p = self.ctx.presets.get(name)
         if p:
             self._editing = p.name
             self._show(p)
+
+    # ---- favourites ----------------------------------------------------------
+    def _favorite_models(self) -> list:
+        """The models of the radios made favourites, in their order, once each."""
+        return list(dict.fromkeys(p.model_id for p in self.ctx.presets.favorites()))
+
+    def _fill_makers(self, select: str | None = None) -> None:
+        self.maker.blockSignals(True)
+        self.maker.clear()
+        if self.ctx.presets.favorites():
+            self.maker.addItem("\u2605 FAVORITES", FAVORITES)
+        for name in models.makers():
+            self.maker.addItem(name, name)
+        if select is not None and self.maker.findData(select) >= 0:
+            self.maker.select_data(select)
+        elif select == FAVORITES:                # the last favourite went: show the first maker instead
+            self.maker.setCurrentIndex(0)
+        self.maker.blockSignals(False)
+
+    def _show_favorite(self) -> None:
+        p = self.ctx.presets.get(self._editing or "")
+        self.fav_btn.setChecked(bool(p and p.favorite))
+        self.fav_btn.setEnabled(p is not None)
+
+    def _favorite(self) -> None:
+        p = self.ctx.presets.get(self._editing or "")
+        if p is None:
+            self.fav_btn.setChecked(False)
+            self.status.setText("SAVE the radio first; it can be made a favorite once it has connected.")
+            return
+        if not p.connected:
+            self.fav_btn.setChecked(False)
+            self.status.setText(f"'{p.name}' has not connected yet. Connect to it once (SAVE + CONNECT) and it "
+                                "can be made a favorite: favorites are listed first, here and on the RIG page.")
+            return
+        on = not p.favorite
+        self.ctx.presets.set_favorite(p.name, on)
+        self.ctx.presetsChanged.emit()
+        self.status.setText(f"'{p.name}' is a favorite: first in this list, in the maker list and on the RIG page."
+                            if on else f"'{p.name}' is no longer a favorite.")
+
+    # ---- the library and the unusual ---------------------------------------------
+    def _find(self) -> None:
+        dlg = radio_ui.RadioPicker(self.window(), self.ctx, self._favorite_models(), self.model.currentData() or "")
+        if dlg.exec() != QDialog.Accepted or not dlg.chosen:
+            return
+        m = models.get(dlg.chosen)
+        self.maker.select_data(m.maker)
+        self._maker_changed(select=m.id)
+        self._model_changed(apply_defaults=True)
+        if not self.name.text().strip():
+            self.name.setText(m.name.split("  (")[0].split(" (")[0].upper()[:24])
+
+    def _advanced(self) -> None:
+        mid = self.model.currentData()
+        if not mid:
+            return
+        dlg = radio_ui.AdvancedDialog(self.window(), self.ctx, self._adv, models.get(mid))
+        if dlg.exec() == QDialog.Accepted:
+            self._adv = dlg.result_values()
+            self._show_advanced()
+            words = radio_ui.advanced_words(self._adv)
+            self.status.setText(("ADVANCED: " + words + ". SAVE keeps it.") if words else
+                                "ADVANCED: everything at the usual. SAVE keeps it.")
+
+    def _show_advanced(self) -> None:
+        changed = bool(radio_ui.advanced_words(self._adv))
+        self.adv_btn.setText("ADVANCED \u2022" if changed else "ADVANCED")
 
     def _show(self, p: Preset):
         m = p.model
@@ -301,8 +419,11 @@ class RadiosTab(QWidget):
         self.ptt.select_data(p.ptt)
         self.host.setText(p.host)
         self.notes.setPlainText(p.notes)
+        self._adv = radio_ui.advanced_of(p)
+        self._show_advanced()
         self._fill_audio(p.audio_in, p.audio_out)
         self._model_changed()
+        self._show_favorite()
 
     def _fill_audio(self, cur_in: str, cur_out: str):
         ins, outs = audio.list_devices()
@@ -321,6 +442,8 @@ class RadiosTab(QWidget):
         self._editing = None
         self.list.clearSelection()
         self.list.setCurrentRow(-1)
+        if self.maker.currentData() == FAVORITES:
+            self.maker.select_data("Icom")
         self._show(Preset("", "icom-ic7300"))
         self._model_changed(apply_defaults=True)
         self.status.setText("New preset: pick the model and port, or tap AUTO-DETECT.")
@@ -338,10 +461,15 @@ class RadiosTab(QWidget):
     # ---- form ----------------------------------------------------------------
     def _maker_changed(self, select: str | None = None):
         maker = self.maker.currentData()
+        favs = self._favorite_models()
         self.model.clear()
-        for m in models.MODELS:
-            if m.maker == maker:
-                self.model.addItem(m.name, m.id)
+        if maker == FAVORITES:                   # the radios made favourites, whoever made them
+            for mid in favs:
+                self.model.addItem(radio_ui.STAR + models.get(mid).label, mid)
+        else:
+            mine = models.of_maker(maker)
+            for m in [m for m in mine if m.id in favs] + [m for m in mine if m.id not in favs]:
+                self.model.addItem((radio_ui.STAR if m.id in favs else "") + m.name, m.id)
         if select:
             self.model.select_data(select)
         else:
@@ -352,11 +480,13 @@ class RadiosTab(QWidget):
         if not mid:
             return
         m = models.get(mid)
-        serial = m.protocol not in ("hamlib", "sim", "sdr")
+        serial = uses_port(m)
         if apply_defaults:
             if m.baud:
                 self.baud.select_data(m.baud)
             self.civ.setText(f"{m.civ:02X}" if m.protocol == "icom" else "")
+            if m.note:
+                self.status.setText(m.note)      # what is particular about this radio
             self.ptt.select_data("none" if m.protocol == "sdr" else "cat" if m.cat_ptt else "rts")
             if m.protocol == "manual":
                 lite = self._lite()
@@ -375,7 +505,8 @@ class RadiosTab(QWidget):
         self.ptt.setEnabled(m.protocol != "sdr")
         for w in (self.audio_in, self.audio_out):
             w.setEnabled(m.protocol not in ("sim", "sdr"))
-        self.civ.setEnabled(m.protocol == "icom")
+        # a radio reached through Hamlib may want its CI-V address passed on, or sit on the network
+        self.civ.setEnabled(m.protocol == "icom" or m.managed)
         self.host.setEnabled(m.protocol == "hamlib")
 
     def _ptt_changed(self):
@@ -385,7 +516,7 @@ class RadiosTab(QWidget):
         if not mid:
             return
         m = models.get(mid)
-        serial = m.protocol not in ("hamlib", "sim", "sdr")
+        serial = uses_port(m)
         pin = self.ptt.currentData() == "cm108"
         self.port.setEnabled(serial and not (pin and m.protocol == "manual"))
         self.ptt_port.setEnabled(serial and not pin)
@@ -436,7 +567,7 @@ class RadiosTab(QWidget):
             return None
         m = models.get(mid)
         civ = 0
-        if m.protocol == "icom":
+        if m.protocol == "icom" or (m.managed and self.civ.text().strip()):
             try:
                 civ = int(self.civ.text().strip() or f"{m.civ:02X}", 16)
             except ValueError:
@@ -458,6 +589,16 @@ class RadiosTab(QWidget):
         elif m.protocol not in ("hamlib", "sim") and not port:
             self.ctx.error("Select the CAT serial port.")
             return None
+        elif m.id == "hamlib-custom" and not self._adv.get("hamlib_id"):
+            self.ctx.error("Type the radio's Hamlib rig number under ADVANCED.")
+            return None
+        adv = dict(self._adv)
+        if adv.get(self.ptt.currentData()) == "high" and not self.ptt_port.currentData():
+            self.ctx.error(f"ADVANCED holds {self.ptt.currentData().upper()} on, and that is the line chosen to key "
+                           "the transmitter: it would transmit as soon as it connected. Change one of the two.")
+            return None
+        stored = self.ctx.presets.get(self._editing or "")
+        keep = {"favorite": stored.favorite, "connected": stored.connected} if stored else {}
         if self.ptt.currentData() == "cm108" and not (self.audio_in.currentData() or self.audio_out.currentData()):
             self.ctx.error("Choose the sound interface's two sound devices: they tell the program which "
                            "interface keys this radio.")
@@ -470,7 +611,7 @@ class RadiosTab(QWidget):
                       host=self.host.text().strip() or "127.0.0.1:4532",
                       audio_in=self.audio_in.currentData() or "",
                       audio_out=self.audio_out.currentData() or "",
-                      notes=self.notes.toPlainText().strip())
+                      notes=self.notes.toPlainText().strip(), **adv, **keep)
 
     def _save(self, connect: bool = False):
         p = self._form_preset()

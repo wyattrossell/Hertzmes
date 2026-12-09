@@ -65,6 +65,16 @@ data folder, never your real Hertzmes settings.
   its key, a message sealed with ENCRYPT once secured messaging is on, and a sealed message
   shown as it came when that is off; a few seconds.
 
+- `51_fox_collaborate.py` drives COLLABORATE on the FOX page: a hunter's report typed in (a compass bearing,
+  the place in degrees and minutes, the mistakes refused), another whose place is tapped on the map, the
+  picture itself looked at pixel by pixel (shaded inside one cone, untouched where all three overlap),
+  CHANGE, DELETE, the night colours, NEW HUNT. A few seconds.
+
+- `50_radio_library.py` drives SETUP > RADIOS: FIND RADIO over the whole library, ADVANCED (serial framing,
+  lines held on, Hamlib), a radio only Hamlib knows connected through a rigctld the program starts (a
+  stand-in, `tests/fake_rigctld.py`, on a port that does not exist), and favorites: refused before a radio
+  has connected, then first and starred in SETUP's lists and on the RIG page, and kept. About 20 seconds.
+
 - `49_rotator_v2.py` connects to the pretend V2 rotator controller (GPS, heading sensor, battery monitor)
   and looks at the STATUS tab, the telemetry line on the ROTOR page, the station position and clock taken
   from the rotator's GPS, true north from the heading, colours on the SETTINGS tab, the sensor scan, and
@@ -236,3 +246,18 @@ A check that opens a form must put a stand-in in `forms_ui.opener` first, or the
 started; `47` shows one that fetches the page and posts the fields as a browser would. Forms are looked for
 in the scratch data folder (`forms\Standard_Forms`) before the real folder beside the program, so a check
 that makes its own tree there never reads the real one.
+
+Checks of 8 and 9 December 2026 (each about half a minute unless said; all use stand-ins for the internet):
+- `52_wspr.py`: WSPR spots on the map, LINES, filters, a slot decoded with the real decoder, the beacon.
+- `53_contest.py`: a general contest and a POTA activation logged, duplicates, exports, a Morse message.
+- `54_adif_import.py`: a made-up ADIF file through the LOG page; nothing left pending for upload.
+- `55_backup.py`: back up, restore into an empty data folder, the second start shows the data (each start a process of its own).
+- `56_spots.py`: the DX cluster against `tests/cluster_server.py`, filters, TUNE, LOG IT, labels on the RIG waterfall.
+- `57_ale.py`: sounding, a station heard, a call answered and linked, a text (about two minutes; it loads only the ALE page).
+- `58_fox_on_air.py`: SEND MINE decoded back, a report taken in as a pin and cone, SPEAK with a stand-in voice.
+- `59_terrain.py`: GET TERRAIN from a stand-in, a profile, coverage tint, delete.
+- `60_streets.py`: counties from a stand-in, streets and a name drawn on the MAP page.
+- `61_moon_sun.py`: MOON and SUN in the SAT list with no elements, the rotator following.
+- `62_knob_pedal.py`: keys learned, tuning, the pedal keying and let go when the window is deactivated.
+- `63_comm_plan.py`, `64_net_control.py`: the PLAN page with an injected clock; a net run and its ICS-309 files.
+A failed assertion in these ends with exit code 139 (a crash on the way out), not 1: any code but 0 is a failure.

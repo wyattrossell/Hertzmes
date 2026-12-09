@@ -103,6 +103,12 @@ class MapPage(QWidget):
         self.map = TrackMap(ctx.colors, ctx.settings.get("theme"), ctx.settings.get("map_style") or "day")
         self.map.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.map.on_pick = self._picked
+        # the streets inside towns are fetched a county at a time, from a window of their own: its
+        # button sits on the map's corner (the row under the map has no room for one more)
+        self.streets_btn = button("STREETS", on_click=self._streets)
+        corner = QVBoxLayout(self.map)
+        corner.setContentsMargins(8, 8, 8, 8)
+        corner.addWidget(self.streets_btn, 0, Qt.AlignTop | Qt.AlignRight)
         zoom = QHBoxLayout()
         zoom.setSpacing(6)
         for text, step in (("-", -1), ("+", 1)):
@@ -642,6 +648,12 @@ class MapPage(QWidget):
         when = "just now" if ago < 60 else f"{ago / 60:.0f} minutes ago"
         what = aprs_symbols.describe(t.symbol) if t.kind == tracks.APRS and t.symbol else ""
         self.info.setText(f"{t.detail or t.label}\n{where}. Heard {when}." + (f" Symbol: {what}." if what else ""))
+
+    def _streets(self) -> None:
+        from .streets_ui import open_streets
+
+        if open_streets(self.window(), self.ctx, self.my_place()):
+            self.map.update()
 
     # ---- moving the map --------------------------------------------------------------------------
     def _home(self) -> None:

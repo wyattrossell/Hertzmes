@@ -481,7 +481,7 @@ assert len(nav) == 7 and all(b.height() >= 44 for b in nav) and win.kbd_btn.heig
 win.more_btn.click()
 pump(0.3)
 tiles = [win.nav.button(win.page_index[n]) for n in ("PROP", "GRID", "ROTOR", "SECURE", "SETUP")]
-assert win.stack.currentIndex() == win.more_index and all(t.isVisible() and t.height() >= 64 for t in tiles)
+assert win.stack.currentIndex() == win.more_index and all(t.isVisible() and t.height() >= 56 for t in tiles)
 assert win.nav.checkedButton() is None and win.more_btn.isChecked()
 tiles[3].click()
 pump(0.3)

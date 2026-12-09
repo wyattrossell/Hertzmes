@@ -28,6 +28,8 @@ class HamlibRig(TransportRig):
         self._smeter_ok = True
         self._split_on = False
         self._tx_hz = 0
+        #: rigctld was started here and told to work the RTS / DTR keying line on the radio's port
+        self.keys_line = False
         #: where this radio may transmit, if the model says (a radio opened up beyond the amateur bands)
         self.tx_bands = tuple(getattr(model, "tx_bands", ()) or ())
 
@@ -36,7 +38,7 @@ class HamlibRig(TransportRig):
         self.t.write(line.encode("ascii") + b"\n")
         out: list[str] = []
         while len(out) < nlines:
-            raw = self.t.read_until(b"\n", TIMEOUT)
+            raw = self.t.read_until(b"\n", self._wait(TIMEOUT))
             if not raw.endswith(b"\n"):
                 raise RigError(f"rigctld did not answer '{line}'")
             s = raw.decode("ascii", "replace").strip()
@@ -47,6 +49,13 @@ class HamlibRig(TransportRig):
                 break
             out.append(s)
         return out
+
+    def set_line(self, line: str, on: bool) -> None:
+        """Keying by RTS or DTR on the port rigctld holds: rigctld has the line, so ask it."""
+        if not self.keys_line:
+            raise RigError("this radio is reached through rigctld: choose CAT as the PTT method, or a "
+                           "separate PTT PORT for RTS / DTR keying")
+        self._cmd(f"T {1 if on else 0}")
 
     def poll(self) -> RigState:
         try:
