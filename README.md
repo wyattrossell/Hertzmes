@@ -1,5 +1,7 @@
 # Hertzmes
 
+<p align="center"><img src="hertzmes/art/splash_04.jpg" alt="Hertzmes ham radio" width="294"></p>
+
 One touch-first program for running an amateur radio station: rig control, digital
 modes, pictures, mail, logging, propagation, satellite tracking, rotator control and
 message protection. Built for small rugged tablets such as the
