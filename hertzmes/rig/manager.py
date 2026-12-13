@@ -55,6 +55,7 @@ class RigManager(QObject):
         self._rig: Rig | None = None
         self._ptt_line = None                # separate SerialTransport for RTS/DTR keying
         self._ptt_on = False
+        self.ptt_asked = 0.0                 # when PTT was last asked for (the state says so a moment later)
         self._keyed_by = ""                  # the method the radio was keyed by, so it is unkeyed the same way
         self._fault_told = False             # this keying's fault has been reported
         self._tx_logged = True               # this keying's frequency has been written to the event log
@@ -173,6 +174,8 @@ class RigManager(QObject):
         self._alive_until = 0.0
 
     def set_ptt(self, on: bool) -> None:
+        if on:
+            self.ptt_asked = time.monotonic()
         self._q.put(lambda: self._set_ptt(on))
 
     def split_off(self) -> None:

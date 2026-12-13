@@ -857,7 +857,7 @@ class WsprPage(QWidget):
             self.ctx.error("Connect the radio on the RIG page first.")
             return False
         model = rig.preset.model
-        want = Mode.DATA_U if model.data_mode and model.protocol not in ("sim", "sdr", "manual") else Mode.USB
+        want = Mode.DATA_U if model.data_modes else Mode.USB
         rig.set_freq(hz)
         rig.set_mode(want)
         self.ctx.set("wspr_band", band)

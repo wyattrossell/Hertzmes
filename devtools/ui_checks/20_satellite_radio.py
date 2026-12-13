@@ -149,6 +149,8 @@ assert "SPLIT: TX 145.84" in win.freq_lbl.text(), win.freq_lbl.text()
 clock["base"] += timedelta(seconds=120)
 before = st.freq
 until(lambda: ctx.rig.state.freq < before - 500, 4, "followed the Doppler shift down")
+before_tx = st.tx_freq          # (the transmit side is read back a poll later: wait for it too, or the
+until(lambda: ctx.rig.state.tx_freq > before_tx + 100, 4, "the uplink followed too")      # next step sees it "move")
 # ...but never in the middle of a transmission
 ctx.rig.set_ptt(True)
 until(lambda: ctx.rig.state.ptt, 2, "keyed")

@@ -530,14 +530,15 @@ class RigPage(QWidget):
 
     def _latch_toggled(self, on):
         self.ctx.settings.set("ptt_latch", on)
-        if not on and self._tx:
+        if not on and self._tx and self._mic_on:
             self.ctx.rig.set_ptt(False)
             self._mic(False)
 
     def hideEvent(self, e):
         QTimer.singleShot(0, self._sync_fall)    # the receiver and the sound are the next page's now
-        # never leave a momentary PTT keyed when the operator leaves this page
-        if self._tx and not self.latch.isChecked():
+        # never leave a momentary PTT keyed when the operator leaves this page (only this page's own PTT:
+        # a digital mode, a WSPR beacon or the mail gateway keyed from elsewhere is not this page's to end)
+        if self._tx and self._mic_on and not self.latch.isChecked():
             self.ctx.rig.set_ptt(False)
         self._mic(False)                         # the microphone never stays open behind another page
         super().hideEvent(e)

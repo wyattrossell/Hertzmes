@@ -1471,6 +1471,142 @@ Open: the user's word on a SOTA approval request; streetmap's scale bar reads "5
 world zoom; an alert sound and a spoken sentence cut each other short; `ctx.logger._save` wants a public
 name.
 
+## Everything together, before the QMX goes on the air (2026-12-09, after the batch was pushed as 5630d26)
+
+The user: "run checks on everything that we can. use a radio simulation ... If you find errors or problems with
+the way things work together go ahead and fix them. I plan on giving you the QMX later with an antenna so that
+we can test our program on real world frequencies by listening first and performing some test transmission with
+items like WSPR." (That is a plan, NOT permission: do not key the QMX until they say the antenna is on it.)
+- Check `65_everything_together.py` (new): every page with the simulated radio, then with a pretend QMX
+  (`tests.test_qrplabs.QmxEmu` behind `presets.serial_port`, `ctx.audio.start` forced to the simulated band).
+- FOUND BY IT, all older than it, all put right:
+  1. THE RIG PAGE UNKEYED ANY TRANSMISSION WHEN IT WAS LEFT. Its `hideEvent` (and the LATCH switch) went by
+     "the radio is transmitting", not "this page's PTT button keyed it": a WSPR beacon, the mail gateway or a
+     packet link keyed while the RIG page showed lost its carrier on the next page change, with the sound still
+     playing. Now only when `_mic_on` (this page's own PTT).
+  2. WSPR, ALE and SSTV took a QMX (and an Elecraft) OUT of its digital mode: they asked for plain USB (`MD2`)
+     because the model's `data_mode` flag is off for radios whose digital mode is a mode number. New
+     `RadioModel.data_modes`; those pages ask for DATA-U, which the driver sends as `MD6`. Whether the real QMX
+     firmware accepts `MD2` at all was never known; `MD6` is the mode it was found in on 2026-11-22.
+  3. After "Lost contact with radio" in mid transmission the DIGI page added a second red banner, "no radio
+     connected" (`DigiPage._unkey` now leaves a radio that has gone alone).
+  4. The SAT page's retune race noted on 2026-12-02: a Doppler retune could be queued between PTT being asked
+     for and the radio's state saying so. `RigManager.ptt_asked` (the moment `set_ptt(True)` was called); the
+     SAT page counts the radio as keyed for a second after it.
+- TWO CHECKS WERE AT FAULT THEMSELVES, and are put right: `20` keyed before the uplink frequency had been read
+  back, so it looked as if the transmitter moved (that, not the race above, was its line-158 failure); `25` fed
+  its fax chart while the RIG page's simulated band was also reaching the decoders, which is where the charts
+  of 46 to 56 lines came from. Neither was a fault in the program. Check 25's "flake" is closed.
+- After all of it: 1,617 tests pass; the 66 screen checks run one after another gave 64 clean, and 20 and 25
+  each pass five or six times running since.
+- For the QMX session: the transmit watchdog must be 120 s or more for BEACON (the page says so); its S-meter
+  is still off (`SM0;` refused); listen first (RECEIVE decodes each two-minute slot, needs the clock right to
+  about a second); WSPR dial 14.0956 MHz, tones at 1500 Hz. Read `IF;` first: do not move a radio in use.
+
+## The repository is PUBLIC now; update check; offline installers in `setup/` (2026-12-10 to 13)
+
+The user: "I no longer vertex standard in this folder of the github repo. I want only the relevant information
+from this project to be kept ... I want to make sure that my software checks github for updates ... create a
+folder called "setup". place everything into this folder that I need to run my software completely offline.
+Offline install on a windows, Linux or Mac. Installable files that give the user a desktop icon ... I have made
+the repo public as well. Once we have created our installers I can place them into the assests of github."
+- PUBLIC: `wyattrossell/Hertzmes` answers without a login. Everything in older sections that says "private" is
+  history. The user's four decisions on 2026-12-13: "commit and push. 2. purge vertex it is unneeded. 3. Keep
+  standard forms public. 4. remove hardware serial numbers and bluetooth addresses."
+  - `Vertex Standard\` WAS TAKEN OUT OF THE WHOLE HISTORY that day (`git filter-branch`, then a forced push of
+    `main`). EVERY COMMIT ID CHANGED: ids quoted in older sections of this file (e180503, 5630d26, b0b6b2e and
+    so on) are the OLD ones and no longer exist on GitHub. Any other clone (the USB stick, the bench computer)
+    must be cloned afresh or reset to `origin/main`: do NOT merge or push an old clone, it would bring the
+    folder back. A bundle of the repository as it was is in the user's Documents folder
+    (`Hertzmes-before-purge-2026-12-13.bundle`).
+  - The old FieldDeck repository (remote `fielddeck`, branch `fielddeck-main`) was NOT touched and still holds
+    that folder in its one commit. Whether that repository is public was not looked at: the user was told.
+  - `Standard_Forms\` (Winlink's forms) stays, in the repository and inside every installer.
+  - Hardware serial numbers and Bluetooth / MAC addresses were taken out of this file (they read "not kept
+    here") and out of its older versions in the same history rewrite; `tests/test_ft891.py` uses a made-up
+    serial. Do not write such numbers here again: identify a device by its type, port and name
+    (`Rotator-C4FC`), which is all a later session needs.
+- Cleanup: nothing else was removed, on purpose. No module is unreferenced (pages behind MORE are loaded by
+  name); `firmware/prebuilt` holds only 1.2.1 and `prebuilt_v2` only 2.0.0; the 1.x firmware source is what
+  runs on the board the user has; printed parts v0.3 lacks parts that v0.2 has. The remotes `fielddeck` and
+  `usb` and the branch `fielddeck-main` were left alone.
+- UPDATE CHECK: `hertzmes/updates.py` (no Qt; GitHub's `releases/latest`, tag against `hertzmes.__version__`),
+  `Ctx.check_updates(force=False)` called from `app.main` only (never from `Ctx()`), at most once in 20 hours,
+  a banner only when a newer release exists. Sends the User-Agent `Hertzmes/<version>` and nothing else.
+  Settings `update_check` (on), `update_checked_ts`, `update_url` (for the stand-in). No button yet.
+  `tests/test_updates.py` (5). THERE IS NO RELEASE YET, so the real answer today is 404 = "nothing newer".
+  It only tells; it does not download or install.
+- INSTALLERS: `devtools/build_setup.py [target ...]` builds on Windows into `setup/` (ignored by git except
+  `setup/README.md`; downloads kept in `setup/.cache`): python-build-standalone 3.12.16 (release 20261211) for
+  each system, the packages of requirements.txt without pytest fetched as that system's wheels, the `hertzmes`
+  package, the firmware images, `Standard_Forms` if present, a start script `hertzmes_start.pyw` (`--selftest`
+  builds the whole window off screen and prints SELFTEST OK). About 170 to 200 MB each.
+  - Windows: `Hertzmes-<ver>-Setup.exe` = `packaging/windows/Setup.cs` (+ `Setup.manifest`, asInvoker)
+    compiled with Windows' own `csc.exe` (.NET Framework 4), with the files added to its end as a zip and eight
+    bytes of length. Installs to `%LOCALAPPDATA%\Programs\Hertzmes`, desktop and Start menu icons, an entry
+    under Settings > Apps (`uninstall.ps1`). Environment for tests: `HERTZMES_INSTALL_DIR`,
+    `HERTZMES_NO_SHORTCUT`, `HERTZMES_QUIET`. Also a zip with `Install.cmd` / `install.ps1`.
+    IEXPRESS WAS TRIED FIRST AND DROPPED: its package unpacked but never ran its install command.
+  - Linux: tar.gz with `install.sh` (`~/.local/share/hertzmes`, a .desktop entry). Mac (arm64 and x86_64):
+    tar.gz with `Install Hertzmes.command`, which builds `~/Applications/Hertzmes.app`.
+  - TRIED: the Setup.exe quietly into a scratch folder, no icons, then `--selftest` with the installed Python
+    (OK, 23 pages); the zip's installer the same way. Linux in a plain Ubuntu 24.04 container: self-test OK
+    and the real program ran 25 s under Xvfb, AFTER installing the system libraries the package does not
+    hold (PortAudio, glib, the xcb pieces; the list is in `install.sh` and `setup/README.md`).
+    NOT TRIED: the Setup.exe by double-click with its windows, its icons and Apps entry (I did not install
+    into the user's real profile); any radio or sound on Linux; ANYTHING on a Mac.
+  - Not signed: SmartScreen and Gatekeeper will warn. `esptool` is inside, so the firmware loader needs no
+    download (the wish of 2026-12-05).
+  - To publish: version in `hertzmes/__init__.py`, build, GitHub release with tag `v<version>`, attach the
+    five files. The user does that themselves.
+- 1,626 tests passed on 2026-12-13 (5 min 12 s). Committed and pushed that day at the user's word.
+
+## SCAN and ALE changed places (2026-12-10)
+
+The user: "I want to swap two tabs. I want to swap scan and ALE." The rail is now RIG, DIGI, ALE, MSG, LOG, SAT,
+MORE; SCAN is a tile behind MORE, in the place ALE's tile had. `main_window.RAIL` names ALE, and `MainWindow`
+swaps the two in its page list (if the ALE page file is missing, SCAN keeps its rail button). Older sections of
+this file that give the rail as "RIG, DIGI, SCAN ..." are history. Check 57 looks at both buttons; checks 01, 14,
+22, 37, 57 and 65 pass. Not committed.
+
+## The Santa tracker (2026-12-09 / 10): a separate program, NOT part of Hertzmes
+
+`Desktop\Projects\Santa Tracker` (outside this repository, not in git): `santa_tracker.py` (tkinter + pyserial),
+its own tests and README. It drives the Open Rotator over GS-232 (COM5, Bluetooth) or rotctld, keeps looking for
+the rotator, and clears faults by itself at most three times a minute. The user runs it on the real rotator
+themselves. Seen on the controller on 2026-12-09 (read only): firmware 1.2.1, `az_spd` 26.6667 and `az_vmax` 30
+(I had left 124.44 and 10 on 2026-12-06; who changed them and why was not said), `enc_check` 0, `cal` 0.
+
+## Icon and start-up picture (built 2026-12-09, evening)
+
+The user pasted the gold winged-helmet emblem ("HERTZMES / HAM RADIO" on a dark rounded square): "I want this
+image to be made into a desktop icon for when we turn this program into an installable software for windows and
+linux. I also want to create a short splash screen ... I have added a folder called art which contains 3 panels
+of 8 art works ... I want one of the 24 images to cycle through displaying when the program first runs."
+- `art\` is the user's: three sheets (`Gemini_Generated_Image_*.jpeg`, 1344 x 756, eight pictures each) and
+  `icon_source.png` (the pasted emblem, 564 x 586, copied there by me from the session's image folder).
+- `devtools/make_art.py` (PySide6 only; the venv has no Pillow) cuts the sheets by boxes measured by eye
+  (`ROWS_COLS`; it refuses a sheet of another size) into `hertzmes/art/splash_01.jpg` to `splash_24.jpg`, and
+  makes `icon.png` (512, clear rounded corners), `icon_48.png` and `hertzmes.ico` (16 to 256, PNG entries,
+  written by hand) and `packaging/hertzmes.desktop`. The numbered sheet's boxes begin inside each picture's
+  number badge, so those eight are about 264 px, the rest about 290.
+- `hertzmes/ui/splash.py`: `pictures`, `pick(index, count)`, `icon`, `set_app_icon` (also the Windows
+  AppUserModelID, so the task bar shows our icon and not Python's), `compose` (440 x 486 card), `Splash`,
+  `show(stored)`. `app.main` shows it BEFORE `Ctx()` from the settings file as last saved, stores
+  `splash_next` once `Ctx` exists, and closes it when the window is up but not before `MIN_SHOWN_S` (2 s).
+  Settings `splash` (on) and `splash_next`. Screen checks never go through `app.main`, so they see no splash.
+- MY CHOICES, told to the user: "cycle" = each start shows the next picture in turn (not a slideshow within
+  one start); sizes of 48 px and under use the helmet without the lettering; two seconds; no button for
+  switching it off (the STATION tab is full), only the setting.
+- THE PICTURES ARE SMALL (the sheets give about 290 px each, shown at 400): they are a little soft. The user
+  was told that the originals one at a time, at full size, would look better; `make_art.py` would need a
+  second way in for that.
+- Tests `tests/test_splash.py` (4). Three starts in a scratch data folder showed pictures 1, 2, 3 and took
+  2.9 to 4.1 s to build the window (so the picture is up for that long on this laptop). NOBODY HAS SEEN IT ON
+  A REAL SCREEN YET, and there is still NO INSTALLER: the icon files are ready for one (PyInstaller's
+  `--icon hertzmes/art/hertzmes.ico`, and `hertzmes/art` must be bundled: `splash.art_dir` looks in
+  `sys._MEIPASS` first).
+
 ## FOX > COLLABORATE: other hunters' bearings as pins and cones (built 2026-12-07, evening)
 
 The user: "In the fox hunt lets add a collaborate button. This will allow a user to enter data such as

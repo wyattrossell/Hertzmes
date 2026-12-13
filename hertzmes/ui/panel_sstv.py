@@ -286,7 +286,7 @@ class SstvPanel(QWidget):
         model = rig.preset.model
         if mode == "FM":
             want = Mode.FM
-        elif model.data_mode and model.protocol not in ("sim", "sdr", "manual"):
+        elif model.data_modes:
             want = Mode.DATA_U if mode == "USB" else Mode.DATA_L
         else:
             want = Mode.USB if mode == "USB" else Mode.LSB

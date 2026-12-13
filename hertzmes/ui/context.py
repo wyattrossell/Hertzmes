@@ -382,6 +382,32 @@ class Ctx(QObject):
         threading.Thread(target=work, name="lotw-users", daemon=True).start()
         return True
 
+    def check_updates(self, force: bool = False) -> bool:
+        """Ask GitHub whether a newer Hertzmes has been published (hertzmes/updates.py), on a thread of
+        its own. At most once a day unless forced; says something only when there is a newer one (or,
+        when forced, whatever came of it). Called from app.main, never from Ctx()."""
+        import time
+
+        from .. import updates
+        if not force and not (self.settings.get("update_check") and
+                              updates.due(self.settings.get("update_checked_ts") or 0, time.time())):
+            return False
+        self.settings.set("update_checked_ts", int(time.time()))
+        url = self.settings.get("update_url") or ""
+
+        def work():
+            try:
+                text = updates.words(updates.latest(url))
+            except updates.UpdateError as e:
+                if force:
+                    self.notify.emit(f"Could not look for a newer version: {e}", "error")
+                return
+            if text or force:
+                self.notify.emit(text or f"This is the newest Hertzmes ({updates.__version__}).", "info")
+
+        threading.Thread(target=work, name="updates", daemon=True).start()
+        return True
+
     def lotw_in_use(self) -> bool:
         """True once the operator has filled in anything for LoTW under LOG > ACCOUNTS."""
         cfg = self.logger.services().get("lotw") or {}

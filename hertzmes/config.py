@@ -241,6 +241,13 @@ DEFAULTS: dict[str, Any] = {
     "knob_step": 100,             # Hz a click
     "backup_folder": "",          # where backups were last written ("" = Documents/Hertzmes/backups)
     "backup_last_ts": 0,          # when the last backup was made
+    # the picture shown while the program starts (hertzmes/ui/splash.py)
+    "splash": True,               # off: no picture at the start
+    "splash_next": 0,             # which of the pictures the next start shows (they take turns)
+    # a look at GitHub for a newer version (hertzmes/updates.py): once a day at most, quiet when offline
+    "update_check": True,
+    "update_checked_ts": 0,
+    "update_url": "",             # only for tests: a stand-in for GitHub
     "rotor": {"type": "none", "port": "", "baud": 9600, "host": "127.0.0.1:4533"},
 }
 

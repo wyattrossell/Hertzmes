@@ -63,6 +63,12 @@ class RadioModel:
         return tuple(self.coverage.split("/")) if self.protocol == "manual" and "m" in self.coverage else ()
 
     @property
+    def data_modes(self) -> bool:
+        """Sound-card modes are worked in a data mode of the radio's own (DATA-U and the like). That includes
+        Elecraft and QRP Labs radios, whose digital mode is a mode number, not a flag."""
+        return self.protocol not in ("sim", "sdr", "manual") and (self.data_mode or self.protocol in ("elecraft", "qrplabs"))
+
+    @property
     def managed(self) -> bool:
         """Reached through a rigctld that this program starts itself."""
         return self.protocol == "hamlib" and self.hamlib_id not in (0, HAMLIB_NET)

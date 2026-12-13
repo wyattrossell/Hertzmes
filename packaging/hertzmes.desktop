@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Hertzmes
+GenericName=Ham Radio Station
+Comment=Rig control, digital modes, mail, satellites and logging for a ham radio station
+Exec=hertzmes
+Icon=hertzmes
+Terminal=false
+Categories=HamRadio;Network;
+Keywords=ham;radio;FT8;JS8;WSPR;APRS;Winlink;satellite;

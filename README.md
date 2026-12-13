@@ -5,7 +5,35 @@ modes, pictures, mail, logging, propagation, satellite tracking, rotator control
 message protection. Built for small rugged tablets such as the
 Panasonic FZ-M1 (7", 1280x800).
 
-## Run
+## Install
+
+Ready-made installers are on the project's GitHub page under Releases
+(github.com/wyattrossell/Hertzmes/releases). Each holds everything, its own Python
+included, so the computer it goes on needs no internet connection:
+
+- **Windows**: run `Hertzmes-<version>-Setup.exe` (or unzip the `windows-x64` zip and
+  run `Install.cmd`). It installs for your user only, with an icon on the desktop and
+  in the Start menu. Windows may warn that the publisher is unknown: the file is not
+  signed. Remove it under Settings > Apps.
+- **Linux** (x86_64): unpack the `.tar.gz` and run `./install.sh`. It needs a few
+  system libraries that are not in the package (PortAudio and the X11 pieces Qt uses);
+  the installer names them if one is missing, and `setup/README.md` lists them. Fetch
+  those while the computer still has a connection.
+- **Mac**: unpack the `.tar.gz` for your Mac (`arm64` for Apple silicon, `x86_64` for
+  Intel) and open `Install Hertzmes.command` (the first time: right-click > Open).
+
+Hertzmes is written and tested on Windows. The Linux package was installed and
+started on Ubuntu 24.04; radios, sound and rotators have not been tried there. The Mac packages have never
+been run on a Mac.
+
+Once a day, when there is a connection, the program asks GitHub whether a newer
+version has been published and says so in a banner if there is. The question names
+the program and its version and nothing else. Setting `update_check` switches it off.
+
+The installers are made by `devtools/build_setup.py` into the `setup/` folder (see
+`setup/README.md`).
+
+## Run from this folder
 
 Double-click `run.bat` (first run installs the dependencies), or:
 
@@ -23,14 +51,15 @@ Hertzmes was called FieldDeck until November 2026. A computer that still has a
 the new name the program copies that folder to `%APPDATA%\Hertzmes` and leaves the old
 one where it is. Keys made under the old name work unchanged.
 
-Also in this folder, and not part of the program: `Vertex Standard/` (the maker's CE59
-and CE82 programming software for Vertex radios) and `OpenRotator-printed-parts-v0.2/`
-(3D-print files for the Open Rotator).
+Also in this folder, and not part of the program: the Open Rotator's hardware files
+(`OpenRotator-printed-parts-v0.2/` with the 3D-print files, the connection lists, the
+v2 board's Gerber files, `Component photos/`, `rotator_wiring.svg`) and
+`GOES-helix-antenna-v0.1/` (an antenna design).
 
 ## What works now
 
-The buttons down the left side are the pages used all the time: RIG, DIGI, SCAN, MSG, LOG
-and SAT. MORE opens the rest (PROP, GRID, ROTOR, SETUP, and SECURE when it is switched
+The buttons down the left side are the pages used all the time: RIG, DIGI, ALE, MSG, LOG
+and SAT. MORE opens the rest (SCAN, PROP, GRID, ROTOR, SETUP, and SECURE when it is switched
 on). That keeps every button on the side finger-sized on a 7-inch screen: at 853x533 they
 are 56 pixels high.
 
@@ -1929,6 +1958,20 @@ PowerMate or Shuttle). LEARN the four keys (right, left, press, pedal), then swi
 by the step, a press changes the step, the pedal transmits while held and is let go if the window loses
 focus. Learned keys do nothing else in Hertzmes; choose F13 to F24 if you can. Volume keys are kept from
 Windows while it is on.
+
+## Icon and start-up picture
+
+The program's icon is the gold winged helmet (`hertzmes/art/icon.png`, and `hertzmes/art/hertzmes.ico` for
+Windows with every size from 16 to 256 px; the small sizes show the helmet alone, because the lettering cannot
+be read that small). `packaging/hertzmes.desktop` is the menu entry for Linux. They are ready for the installer;
+until there is one, the running program already shows the icon on its window and in the task bar.
+
+While the program starts it shows one of twenty-four pictures for about two seconds (longer if the start takes
+longer). Each start shows the next picture in turn. A tap or a key closes it early. To switch it off, set
+`"splash": false` in `settings.json`.
+
+The pictures and the icon are made from the artwork in `art/` by `devtools/make_art.py`; run it again if the
+artwork changes.
 
 ## Licence
 

@@ -331,7 +331,7 @@ class AlePage(QWidget):
 
     def _want_mode(self) -> Mode:
         model = self.ctx.rig.preset.model
-        return Mode.DATA_U if model.data_mode and model.protocol not in ("sim", "sdr", "manual") else Mode.USB
+        return Mode.DATA_U if model.data_modes else Mode.USB
 
     def _cannot_tune(self) -> str:
         rig = self.ctx.rig

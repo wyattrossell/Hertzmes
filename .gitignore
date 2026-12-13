@@ -10,3 +10,7 @@ firmware/OpenRotatorV2/build/
 
 # a separate project that sits in this folder on one of the user's computers
 TACRX/
+
+# the offline installers made by devtools/build_setup.py (large: they go in a GitHub release, not in git)
+setup/*
+!setup/README.md

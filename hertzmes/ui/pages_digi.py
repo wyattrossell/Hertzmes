@@ -878,7 +878,8 @@ class DigiPage(QWidget):
     def _unkey(self):
         if self._keyed and not self.ctx.audio.tx_active and not self.tx_pending:
             self._keyed = False
-            self.ctx.rig.set_ptt(False)
+            if self.ctx.rig.connected:           # (a radio that has gone was unkeyed as it went: nothing to say)
+                self.ctx.rig.set_ptt(False)
 
     def stop_tx(self):
         self.tx_pending = False

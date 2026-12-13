@@ -169,6 +169,10 @@ until(lambda: ctx.rig.connected and not ctx.sdr_rx(), 3, "the simulator connecte
 ctx.rig.set_freq(8_682_000)
 ctx.rig.set_mode(Mode.USB)
 until(lambda: ctx.rig.state.freq == 8_682_000 and ctx.rig.state.mode == Mode.USB, 3, "tuned")
+# The RIG page keeps the simulated band's sound running, and that reaches the decoders too: its blocks, mixed
+# in between the ones handed over below, made the chart 46 to 56 lines tall in about one run in three.
+win.show_page("LOG")
+until(lambda: not ctx.audio.running, 3, "the sound engine is at rest")
 before = len(ctx.messages.items)
 
 

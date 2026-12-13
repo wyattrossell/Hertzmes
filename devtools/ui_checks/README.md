@@ -260,4 +260,8 @@ Checks of 8 and 9 December 2026 (each about half a minute unless said; all use s
 - `61_moon_sun.py`: MOON and SUN in the SAT list with no elements, the rotator following.
 - `62_knob_pedal.py`: keys learned, tuning, the pedal keying and let go when the window is deactivated.
 - `63_comm_plan.py`, `64_net_control.py`: the PLAN page with an injected clock; a net run and its ICS-309 files.
+- `65_everything_together.py`: every page with the simulated radio (window size, no red banners, sound held and let go, every
+  theme, transmissions across page changes, the radio taken away), then the same with a pretend QMX (the CAT emulator from
+  the tests, the simulated band for its sound): WSPR bands in its DIGI mode, keyed by TX / RX, its keyer, split, a radio
+  falling silent. About two minutes. Run this one before a session with a real radio.
 A failed assertion in these ends with exit code 139 (a crash on the way out), not 1: any code but 0 is a failure.

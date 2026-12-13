@@ -941,7 +941,9 @@ class SatPage(QWidget):
                 self.ctx.info(f"DIAL NOW: transmit {tx / 1e6:.4f} MHz (the SDR receiver is following the downlink)")
             self._sent = (last_rx, tx)
             return
-        keyed = bool(rig.state.ptt)
+        # (PTT just asked for counts too: the radio's state only says so at its next poll, and a retune
+        # queued in between would land in the transmission)
+        keyed = bool(rig.state.ptt) or time.monotonic() - rig.ptt_asked < 1.0
         if keyed and not rig.full_duplex:
             return                               # never retune in the middle of a transmission
         if self._manual():

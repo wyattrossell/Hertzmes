@@ -219,13 +219,16 @@ def page_transmits(what, seconds=60, n=None):
     return [str(h.word) for h in ale.demodulate(sent[n]) if h.word]
 
 
-# ---- the tile behind MORE, and the page before any radio is connected ---------------------------------------------------
+# ---- ALE's button on the rail (third, where SCAN was; SCAN is the tile behind MORE), and the page with no radio ----------
 assert win.size().toTuple() == (853, 533)
+tile = win.nav.button(win.page_index["ALE"])
+assert win.rail_buttons[2] is tile and tile.text() == "ALE"
 win.more_btn.click()
 pump(0.3)
-tile = win.nav.button(win.page_index["ALE"])
+scan = win.nav.button(win.page_index["SCAN"])
+assert scan.isVisible() and scan.text().splitlines()[0] == "SCAN" and scan not in win.rail_buttons and scan.height() >= 44
 p = tile.mapTo(win, QPoint(0, 0))
-assert tile.isVisible() and tile.text().splitlines()[0] == "ALE" and tile.height() >= 44
+assert tile.isVisible() and tile.height() >= 44
 assert p.y() + tile.height() <= win.height() - m and p.x() + tile.width() <= win.width() - m
 tile.click()
 pump(0.4)

@@ -12,11 +12,11 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-RAIL = ("RIG", "DIGI", "SCAN", "MSG", "LOG", "SAT")      # pages with a button of their own down the side
+RAIL = ("RIG", "DIGI", "ALE", "MSG", "LOG", "SAT")       # pages with a button of their own down the side
 MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD, ON A MAP",
              "MAP": "MAP\nAPRS, SHIPS AND AIRCRAFT", "PICTURES": "PICTURES\nFAX, METEOR AND SSTV",
              "FOX": "FOX\nFIND A HIDDEN TRANSMITTER", "REPEATERS": "REPEATERS\nFIND, STORE, PROGRAM",
-             "SIGNALS": "SIGNALS\nWHAT IS THIS SIGNAL?",
+             "SIGNALS": "SIGNALS\nWHAT IS THIS SIGNAL?", "SCAN": "SCAN\nSIGNALS ON A WIDE WATERFALL",
              "WSPR": "WSPR\nWEAK BEACONS, ON A MAP", "SPOTS": "SPOTS\nDX CLUSTER AND PARKS",
              "CONTEST": "CONTEST\nCONTESTS, PARKS, SUMMITS", "ALE": "ALE\nFIND THE CHANNEL THAT WORKS",
              "TERRAIN": "TERRAIN\nHILLS AND LINE OF SIGHT", "PLAN": "PLAN\nCOMM PLAN (PACE)",
@@ -123,6 +123,16 @@ class MainWindow(QWidget):
         pages += list(self.extra.items())
         pages += [("SAT", SatPage(ctx)), ("ROTOR", RotorPage(ctx)),
                   ("SECURE", SecurePage(ctx)), ("SETUP", self.setup_page)]
+        # ALE has the rail button that SCAN used to have, and SCAN the tile that was ALE's: the two
+        # change places in the list, which is what orders the rail and the tiles. (No ALE page file:
+        # SCAN keeps its place on the rail.)
+        names = [name for name, _ in pages]
+        rail_names = RAIL
+        if "ALE" in names:
+            a, b = names.index("SCAN"), names.index("ALE")
+            pages[a], pages[b] = pages[b], pages[a]
+        else:
+            rail_names = tuple("SCAN" if name == "ALE" else name for name in RAIL)
         self.stack = QStackedWidget()
         self.nav = QButtonGroup(self)
         rail = QVBoxLayout()
@@ -137,7 +147,7 @@ class MainWindow(QWidget):
         self.rail_buttons = []
         for i, (name, page) in enumerate(pages):
             self.stack.addWidget(page)
-            on_rail = name in RAIL
+            on_rail = name in rail_names
             b = button(name if on_rail else MORE_TEXT.get(name, name), "nav" if on_rail else "tile", checkable=True)
             self.nav.addButton(b, i)
             if on_rail:
