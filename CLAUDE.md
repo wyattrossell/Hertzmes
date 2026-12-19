@@ -263,6 +263,18 @@ programs Winlink's developers know, by the name in the SID line.
   a radio link. A session the server turns away for this reason explains itself
   (`UNKNOWN_CLIENT_HELP` in `ui/pages_msg.py`). Check `05` has the server's exact words.
 
+FIRST COMPLETE WINLINK SESSION, on the TEST server (2026-12-19): the user, in the running program, MSG page,
+INTERNET link, server box `cms-z.winlink.org:8772`, their own Winlink password (a wrong one was refused first).
+`last_session.txt`: `[WL2K-5.0-B2FWIHJM$]`, `;PQ:`, `CMS>`; ours `;FW:`, `[Hertzmes-0.1.0-B2FHM$]`, `;PR:`,
+`; WL2K DE KN4VFF (EM77)`, one proposal `FC EM ... 302 257 0`, `F> 5D`; `FS Y`, 257 bytes sent, `FF`, `FQ`, no
+errors. THE E-MAIL ARRIVED at the user's own address: so an ordinary account's password works on cms-z and
+mail sent there IS delivered. Receiving mail from it, attachments, forms and the radio links: not tried.
+- Asking Winlink for registration: no developer address is published that I could find (winlink.org refuses
+  automated reading). Second-hand, from two GitHub threads of November / December 2026: Winlink has stopped
+  adding client names until onboarding requirements are written. The "Winlink Programs Group" is the likely
+  place to ask. A letter was drafted in the chat (not kept); the user sends it themselves. Still never put
+  another program's name in the SID line (the user asked again that day and was told no again).
+
 Earlier that day, before the cause was known (the user had said only that it "seems to
 not be connecting"):
 - Ruled out: the network and the login prompts. From this laptop `cms.winlink.org:8772`
@@ -1560,6 +1572,94 @@ the repo public as well. Once we have created our installers I can place them in
   - To publish: version in `hertzmes/__init__.py`, build, GitHub release with tag `v<version>`, attach the
     five files. The user does that themselves.
 - 1,626 tests passed on 2026-12-13 (5 min 12 s). Committed and pushed that day at the user's word.
+
+## QMX on the air, first listen (2026-12-19): THE FT8 DECODER WORKS ON REAL SIGNALS
+
+The user: QMX on USB with an N9SAB off-centre-fed dipole (40 to 6 m), no tuner, "you are connected now". Whether
+they had looked at the SWR was not said at first.
+- The QMX is COM3 on this laptop now (preset "QMX" says so), sound "Digital Audio Interface (QMX Transceiver)".
+  Found as on 2026-11-22: 14.077 MHz on VFO A, `MD6`, split on with VFO B 14.074 as the transmit side. I moved
+  VFO A to 14.074 to listen and LEFT IT THERE; split was left on (so it would transmit on 14.074 as well).
+- Hertzmes' own FT8 decoder, fed from the QMX's sound through `audio.radio_stream` with a callback as
+  `AudioEngine` does (scratch script, not the running program): 81 messages in four slots at about 19:49 UTC,
+  17 to 23 a slot, reports from +24 to -21 dB, time offsets about +0.3 s (the computer's clock is right).
+  Level about -40 dBFS rms with the band busy, -67 with it quiet: low but plenty.
+- A BLOCKING `stream.read()` on this device loses half the sound (22,700 frames a second for 48,000 asked,
+  no overflow flag): a scratch script must use a callback stream. The program does.
+- The user then started Hertzmes themselves (it holds COM3), so the WSPR listen was not done by script. What
+  they saw in the running program is in their next message.
+- The user then gave the SWR (1.14 on the QMX's own screen) and said to close the program and run the tests
+  myself. Done with a scratch driver: the REAL window off screen in a scratch data folder, the QMX preset copied
+  in (callsign KN4VFF, EM77, 37 dBm), split switched off with `rig.split_off()` (it worked: `split=False`).
+  - WSPR RECEIVE through the page: the 19:58 slot gave 7 stations (-8 to -27 dB, Alberta to Costa Rica).
+    FIRST REAL DECODES BY THE RUNNING PROGRAM'S OWN WSPR PATH.
+  - ONE BEACON, 20:00 UTC, 14.0956 MHz dial: keyed 0.8 s into the slot, 111.2 s, unkeyed by itself, carried on
+    across LOG, RIG and DIGI page changes; the radio's own `IF;` said transmitting; event log TRANSMITTING ON
+    14.095600 MHz.
+  - NOBODY HEARD IT. wspr.live seven minutes later: 353 receivers reported that slot on 20 m, none reported
+    KN4VFF. So "the radio said it was transmitting" was again NOT proof of a signal on the air. Ruled out so far:
+    the Windows playback level of the QMX's sound device (100 percent, not muted) and the pace of the sound
+    going to it (6 s of silence written in 5.99 s, no underflow). NOT yet known: whether the QMX put out any
+    power (nobody was asked what its screen showed), whether its tone measurement follows WSPR's 1.46 Hz steps
+    from this sound, whether the callsign is still the user's (they asked "what callsign did you use?").
+    Read their answer before transmitting again.
+  - Their answers: KN4VFF is right, and "The QMX screen did transmit with a 1.0 SWR" (so power went out).
+  - Checked offline: the beacon's sound as built and upsampled measures exactly on the four WSPR tones
+    (1500.000 to 1504.395 Hz), its sync pattern is WSPR's, peak 0.46, and the program's decoder reads it back.
+    Still nobody had KN4VFF twenty minutes later (the database was current).
+  - A FALSE LEAD, kept so it is not followed again: the callsign 1K6OZP (GD41, 0 dBm) appeared in that slot
+    only, from 64 receivers. It is a balloon's telemetry (a different 1x6xxx callsign every ten minutes, all
+    day), not our signal decoded wrongly.
+  - I WAS WRONG ABOUT CROWDING: I wrote here that the beacon always uses 1500 Hz and had collided with three
+    stations there. The page already picks a tone between 1420 and 1580 Hz once a session (`TONE_LO`,
+    `TONE_HI`, `WsprPage.tone_hz`); which tone the 20:00 beacon used was never printed. Nothing to change.
+  - SECOND BEACON, 20:20 UTC, tones from 1564 Hz (14,097,164): keyed 0.7 s into the slot, 111.2 s. Again NOT
+    ONE REPORT of KN4VFF, while a 0.2 W station 3 Hz away (K4RHG) was reported by 66 receivers.
+  - The HackRF tools were fetched at the user's word into `%LOCALAPPDATA%\Hertzmes-tools\hackrf` (conda-forge
+    `hackrf` 2026.01.3). The HackRF One, NO ANTENNA on it, recorded 2 MHz round 14.2 MHz during a 10 s tone,
+    the whole 20:20 beacon and two 6 s tones (all keyed through the program): NOTHING changes anywhere in
+    the 2 MHz while the QMX is keyed, at any gain (15 Hz bins). Gains: `-a 0 -l 16 -g 20` gives only one
+    count of noise; `-a 0 -l 40 -g 30` is the usable one (rms 5 of 127); `-a 1 -l 40 -g 50` clips on its own
+    noise. Steady lines at 14,096,000 and 14,096,688 Hz are there with the QMX idle: not the radio.
+  - THE CAUSE, FOUND WITH THE HACKRF (its small telescopic antenna on, collapsed): THE QMX MAKES RF ONLY WHEN
+    THE SOUND IS NEARLY FULL SCALE. Keyed by CAT, Windows level 100 percent, 3 s tones: 0.2, 0.3, 0.45, 0.6,
+    0.65, 0.7, 0.75 and 0.80 of full scale gave NO power (only a faint line on the dial frequency itself);
+    0.85, 0.9 and 1.0 gave full power exactly on dial + tone. Mono or stereo, raw stream or ordinary: no
+    difference. `tx_level` 50 = 0.45, so every transmission so far had been a keyed, silent radio, and
+    "SWR 1.0" on its screen was a meter with nothing to read. Whether the threshold is a setting in the
+    QMX's own menus was not looked at.
+  - PUT RIGHT: `RadioModel.full_audio` (quirk "fullaudio" on `qrplabs-qmx` and `qrplabs-qdx`; the QDX by
+    likeness, NOT tried) makes `DigiPage.amplitude()` 1.0 whatever TX LEVEL says. Test in `test_qrplabs.py`.
+  - PROOF: beacon at 20:46 UTC through the fixed program (tones from 1457 Hz): 70 receivers reported KN4VFF,
+    +4 to -30 dB, drift 0 or -1, the farthest VK7JJ in Tasmania at 15,532 km; the user saw the same on
+    wsprnet.org. The HackRF's recording of it: all 162 symbols on their tones (rms 0.18 Hz off, no drift),
+    starting 1.15 s into the slot. THE WSPR BEACON WORKS ON THE AIR.
+  - The banner "PTT is on but the radio reports that it is receiving" came up at the end of good
+    transmissions (the user saw it during FT8 while being heard): the QMX goes back to receive by itself
+    the moment the sound stops, a fraction of a second before the program unkeys. PUT RIGHT: the warning
+    now needs the receive report to last `PTT_CONFIRM_S` (`RigManager._rx_since`). A gap in the sound
+    still drops a QMX out of transmit.
+  - THE USER THEN USED THE DIGI PAGE THEMSELVES ON THE AIR ("DIGI seems to be working well ... I am clearly
+    being heard by others"): which modes and whether a contact was completed was not said. Two wishes,
+    both done: (1) the decode list follows its newest line (it used to stop for good once a station had
+    been tapped; now it holds still only while scrolled up within `FOLLOW_AFTER_S` = 20 s of a press in
+    the list); (2) "after a log is complete the system should default to TX OFF": the closing RR73 is sent
+    ONCE, not twice (`Sequencer.sent`), after which the contact is over and the panel's TX goes off. MY
+    READING of the wish, told to the user: the one closing message still goes out, because the other
+    station needs it.
+  - Then: "double tapping or clicking a station should automatically select it for response and enable TX
+    when the next available cycle allows it." `SlotPanel._row_double` (FT8 and FT4): the same as selecting
+    the line and pressing ANSWER. Check 04 does it with the mouse (in a script a double click must be a
+    click and then `mouseDClick`). NOT TRIED WITH A FINGER: the list has touch scrolling (`QScroller`) and
+    whether a double tap gets through it on a touch screen is not known.
+  - 1,628 tests; in the full run the old flake `test_direct.py::test_a_station_calling_through_the_modem_
+    is_served` failed once more at its line 369 (so the lock of 2026-12-09 did not cure it) and its file
+    passed alone. Checks 04 and 15 pass.
+  - HackRF as a witness: `-a 0 -l 16 -g 20` suits a 5 W transmitter in the same room with the antenna on
+    (rms 30 of 127); with no antenna at all it hears nothing whatever the gain.
+  - The radio was LEFT on 14.0956 MHz, DIGI, split OFF.
+- STILL TO DO with this radio: an FT8 contact, JS8, CW by the
+  keyer, PSK Reporter "hears me".
 
 ## SCAN and ALE changed places (2026-12-10)
 

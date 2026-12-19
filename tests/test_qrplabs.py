@@ -90,3 +90,19 @@ def test_kenwood_split_is_ended_by_transmitting_on_the_receive_vfo():
     assert st.split is True and st.tx_freq == 14_074_000
     rig.split_off()
     assert (emu.fr, emu.ft) == ("1", "1")
+
+
+def test_a_qmx_is_always_sent_full_scale_sound():
+    """Seen with a second receiver on 2026-12-19: the QMX made no power at 0.80 of full scale and full power
+    at 0.85, so TX LEVEL (50 = 0.45) left it keyed and silent. Other radios still follow the setting."""
+    from types import SimpleNamespace as NS
+    from hertzmes.ui.pages_digi import DigiPage
+    assert models.get("qrplabs-qmx").full_audio and models.get("qrplabs-qdx").full_audio
+    assert not models.get("yaesu-ft891").full_audio and not models.get("qrplabs-qcx").full_audio
+
+    def page(model, connected=True):
+        rig = NS(connected=connected, preset=NS(model=models.get(model)))
+        return NS(ctx=NS(rig=rig, settings={"tx_level": 50}))
+    assert DigiPage.amplitude(page("qrplabs-qmx")) == 1.0
+    assert DigiPage.amplitude(page("yaesu-ft891")) == 0.45
+    assert DigiPage.amplitude(page("qrplabs-qmx", connected=False)) == 0.45

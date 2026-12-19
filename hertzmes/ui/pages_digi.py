@@ -217,6 +217,9 @@ class KeyboardPanel(QWidget):
 
 
 # ==========================================================================
+FOLLOW_AFTER_S = 20.0        # a decode list goes back to following its newest line this long after a press
+
+
 class SlotClock(QWidget):
     """Thin bar showing progress through the current transmit/receive period."""
 
@@ -269,6 +272,9 @@ class SlotPanel(QWidget):
         self.list.setObjectName("decodes")       # compact monospace rows (see theme.py)
         touch_scroll(self.list)
         self.list.currentItemChanged.connect(lambda *_: self._row_changed())
+        self._list_touched = 0.0                 # when the operator last pressed in the list
+        self.list.pressed.connect(lambda *_: setattr(self, "_list_touched", time.monotonic()))
+        self.list.itemDoubleClicked.connect(self._row_double)
 
         self.dx_lbl = label("--", "value")
         self.state_lbl = label("", "status")
@@ -396,6 +402,14 @@ class SlotPanel(QWidget):
         self.tx_btn.setChecked(True)
         self._update()
 
+    def _row_double(self, item) -> None:
+        """A double tap or double click on a decoded station answers it: the same as selecting it and
+        pressing ANSWER, so transmitting starts in the next period that station listens in. A line that
+        is not a decode (a slot heading, our own transmissions) does nothing."""
+        if item is not None and item.data(Qt.UserRole):
+            self.list.setCurrentItem(item)
+            self.answer_selected()
+
     def halt(self) -> None:
         self.tx_btn.setChecked(False)
         self.seq.halt()
@@ -483,7 +497,12 @@ class SlotPanel(QWidget):
             item.setData(Qt.UserRole, data)
         else:
             item.setFlags(item.flags() & ~Qt.ItemIsSelectable)
-        at_end = self.list.currentRow() < 0
+        # The list follows the newest line. It holds still only while the operator is reading further up:
+        # scrolled away from the end AND a press in the list within the last FOLLOW_AFTER_S. (It used to stop
+        # for good once any station had been tapped.)
+        bar = self.list.verticalScrollBar()
+        at_end = (bar.value() >= bar.maximum() - 2
+                  or time.monotonic() - self._list_touched > FOLLOW_AFTER_S)
         self.list.addItem(item)
         while self.list.count() > 400:
             self.list.takeItem(0)
@@ -734,6 +753,9 @@ class DigiPage(QWidget):
         self.wf.set_freq(self.freq + bw / 2 if self._is_slot() else self.freq)
 
     def amplitude(self) -> float:
+        preset = self.ctx.rig.preset if self.ctx.rig.connected else None
+        if preset is not None and preset.model.full_audio:
+            return 1.0                           # a QMX makes no power from anything quieter (see RadioModel.full_audio)
         return 0.9 * int(self.ctx.settings.get("tx_level")) / 100
 
     # ---- audio lifecycle: only runs while this page is on screen -------------------

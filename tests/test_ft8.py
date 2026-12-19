@@ -258,3 +258,23 @@ def test_rtty_reverse_and_squelch():
     assert len(rtty_rx(noise)) <= 2
     a, b = rtty_rx(rtty_sig(0.02), block=1024), rtty_rx(rtty_sig(0.02), block=333)
     assert a == b
+
+
+def test_the_closing_message_goes_out_once_and_then_the_contact_is_over():
+    """The operator's wish of 2026-12-19: once a contact is in the log, transmitting is off. RR73 used to be
+    sent twice, with TX still enabled after the log window had been dealt with."""
+    from hertzmes.ft8.qso import Sequencer
+    s = Sequencer("K1ABC", "FN42")
+    s.call_cq()
+    assert s.heard("K1ABC W9XYZ EN37", -9) and s.next_tx() == "W9XYZ K1ABC -09"
+    s.sent()
+    assert s.heard("K1ABC W9XYZ R-07", -8) and s.next_tx() == "W9XYZ K1ABC RR73"
+    assert len(s.completed) == 1 and s.active            # logged, the RR73 still owed
+    s.sent()
+    assert not s.active and s.next_tx() is None          # sent once: nothing more goes out
+    s = Sequencer("K1ABC", "FN42")
+    s.answer("W9XYZ", "EN37", -9); s.sent()
+    assert s.heard("K1ABC W9XYZ -05", -9); s.sent()
+    assert s.heard("K1ABC W9XYZ RR73", -9) and s.next_tx() == "W9XYZ K1ABC 73" and len(s.completed) == 1
+    s.sent()
+    assert not s.active

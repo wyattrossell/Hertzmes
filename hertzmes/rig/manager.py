@@ -63,6 +63,7 @@ class RigManager(QObject):
         self._alive_until = 0.0              # a pass is being worked: transmit only while this keeps moving on
         self.on_event = None                 # called with a line of text for every tuning and PTT event
         self._tx_since = 0.0
+        self._rx_since = 0.0                 # when a keyed radio was first seen reporting receive
         self._tx_seen = False                # this radio has reported "transmitting" while keyed
         self._tx_warned = False              # the operator has been told this keying is not going out
         self._want_freq: int | None = None
@@ -355,6 +356,7 @@ class RigManager(QObject):
         self._key(on)
         self._ptt_on = on
         self._tx_since = time.monotonic()
+        self._rx_since = 0.0
         self._tx_warned = self._fault_told = False
         self._tx_logged = not on                 # where it is transmitting is written down at the next look
         self._event(f"PTT ON by {self._keyed_by}" if on else "PTT OFF")
@@ -440,9 +442,17 @@ class RigManager(QObject):
             # A radio can accept the transmit command and still not transmit (a lock, or its
             # own protection). The screen goes on showing what Hertzmes is asking for, so say
             # so, once per keying, when the radio itself reports receive.
+            # The report has to stay at "receive" for PTT_CONFIRM_S: a QMX goes back to receive by itself
+            # the moment the sound ends, a fraction of a second before it is unkeyed, and that one look
+            # used to raise this warning at the end of every good transmission.
+            now = time.monotonic()
             if st.ptt:
                 self._tx_seen = True
-            elif (not self._tx_warned and time.monotonic() - self._tx_since > PTT_CONFIRM_S
+                self._rx_since = 0.0
+            elif not self._rx_since:
+                self._rx_since = now
+            elif (not self._tx_warned and now - self._tx_since > PTT_CONFIRM_S
+                  and now - self._rx_since > PTT_CONFIRM_S
                   and (self._tx_seen or getattr(self._rig, "ptt_readback", False))):
                 self._tx_warned = True
                 self.error.emit(NOT_TRANSMITTING)

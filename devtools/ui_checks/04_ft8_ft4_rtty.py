@@ -92,8 +92,16 @@ until(lambda: ctx.audio.running, 3, "audio start")
 t0 = time.time()
 until(lambda: find_row(sl, "CQ K1ABC FN42") >= 0, 50, "decode K1ABC's CQ")
 print("first CQ decoded after %.0f s; rows:" % (time.time() - t0), rows(sl)[-6:], flush=True)
-sl.list.setCurrentRow(find_row(sl, "CQ K1ABC FN42"))
-QTest.mouseClick(sl.answer_btn, Qt.LeftButton)
+# a double tap on a slot heading does nothing; on the station it answers it (no ANSWER button needed)
+head = next(i for i in range(sl.list.count()) if sl.list.item(i).text().startswith("----"))
+sl.list.scrollToItem(sl.list.item(head)); pump(0.1)
+QTest.mouseClick(sl.list.viewport(), Qt.LeftButton, pos=sl.list.visualItemRect(sl.list.item(head)).center())      # a real double click begins with a click
+QTest.mouseDClick(sl.list.viewport(), Qt.LeftButton, pos=sl.list.visualItemRect(sl.list.item(head)).center())
+assert not sl.seq.active and not sl.tx_btn.isChecked() and not notes, notes
+row = sl.list.item(find_row(sl, "CQ K1ABC FN42"))
+sl.list.scrollToItem(row); pump(0.1)
+QTest.mouseClick(sl.list.viewport(), Qt.LeftButton, pos=sl.list.visualItemRect(row).center())      # a real double click begins with a click
+QTest.mouseDClick(sl.list.viewport(), Qt.LeftButton, pos=sl.list.visualItemRect(row).center())
 assert sl.seq.dx_call == "K1ABC" and sl.tx_btn.isChecked()
 assert abs(dp.freq - 1000) < 4, dp.freq
 print("answering, tx parity", sl.tx_parity, "next:", sl.seq.next_tx(), flush=True)

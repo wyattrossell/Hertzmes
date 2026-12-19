@@ -52,6 +52,7 @@ class RadioModel:
     hamlib_id: int = 0        # its number in Hamlib's list (rigctld -m), 0 = not in it
     note: str = ""            # shown in the setup form when the model is chosen
     quirks: tuple = ()        # "civ4": CI-V frequencies are four bytes, not five (IC-735)
+                              # "fullaudio": makes RF only from sound at nearly full scale (QMX, QDX)
 
     @property
     def label(self) -> str:
@@ -61,6 +62,14 @@ class RadioModel:
     def bands(self) -> tuple:
         """The bands a hand-tuned FM radio has ("10m", "2m", ...); empty when not listed."""
         return tuple(self.coverage.split("/")) if self.protocol == "manual" and "m" in self.coverage else ()
+
+    @property
+    def full_audio(self) -> bool:
+        """The radio measures the pitch of the sound and makes the RF itself, and does so only when the sound
+        is nearly full scale: on a QMX (firmware 1_04_010, Windows level 100 percent) 0.80 of full scale gave
+        no power at all and 0.85 gave full power, seen with a second receiver on 2026-12-19. Loudness does not
+        set its power, so such a radio is always sent full scale, whatever TX LEVEL says."""
+        return "fullaudio" in self.quirks
 
     @property
     def data_modes(self) -> bool:
@@ -246,8 +255,8 @@ NATIVE: list[RadioModel] = [
     RadioModel("elecraft-k4", "Elecraft", "K4", "elecraft", 115200, id_code="017"),
     RadioModel("elecraft-k2", "Elecraft", "K2 (with KIO2)", "elecraft", 4800, id_code="017", coverage="HF"),
     # ---- QRP Labs (TS-480 style CAT over the radio's own USB serial port) ----
-    RadioModel("qrplabs-qmx", "QRP Labs", "QMX / QMX+", "qrplabs", 115200, data_mode=False),
-    RadioModel("qrplabs-qdx", "QRP Labs", "QDX", "qrplabs", 115200, data_mode=False),
+    RadioModel("qrplabs-qmx", "QRP Labs", "QMX / QMX+", "qrplabs", 115200, data_mode=False, quirks=("fullaudio",)),
+    RadioModel("qrplabs-qdx", "QRP Labs", "QDX", "qrplabs", 115200, data_mode=False, quirks=("fullaudio",)),
     RadioModel("qrplabs-qcx", "QRP Labs", "QCX / QCX+ / QCX-mini", "qrplabs", 38400, data_mode=False,
                coverage="one HF band", note="CW only. " + COPIES_KENWOOD),
     # ---- Xiegu (CI-V over the radio's own USB serial port; answers at the IC-705's address) ----

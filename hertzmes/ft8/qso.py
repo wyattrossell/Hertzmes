@@ -127,7 +127,9 @@ class Sequencer:
         """Call after each transmission. Ends one-shot messages and gives up on a
         station that has stopped answering."""
         self.repeats += 1
-        if self.state in (SEND_73,) or (self.state == SEND_RR73 and self.repeats >= 2):
+        if self.state in (SEND_73, SEND_RR73):
+            # RR73 and 73 close a contact and are sent once: the contact is in the log by then, and the
+            # panel switches transmitting off (RR73 used to go out twice, with TX left on after the log).
             self._finish()
         elif self.state != CALLING_CQ and self.repeats >= self.max_repeats:
             self.state = IDLE
