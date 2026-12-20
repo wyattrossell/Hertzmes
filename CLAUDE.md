@@ -1946,6 +1946,9 @@ release yet" in older sections was wrong from then on). It was left alone. ITS T
 ever deleted, every copy would be offered `v1`. The user was told; renaming that tag is theirs to decide.
 RENAMED at the user's word the same night: that release is now tag `v0.1.0` on the same commit, and tag `v1` is gone.
 `Elk yagi antenna mount.stl` (the user's, in the v0.3 printed-parts folder) was added to the repository then too.
+Later that night, at the user's word: the five 0.1.0 installer files were deleted from `setup/` (only 0.2.0 is there),
+and the user's own changes in the v0.3 printed-parts folder were stored: `13-Sensor_Cap_az_v2.stl` and
+`13_Sensor_Cap_ez_v2.stl` gone, `12_magnet_cup.stl`, `13_sensor_cap_az.stl` and `13_sensor_cap_el.stl` new.
 `updates.kind` / `asset_for` take `sys.platform` names (win32, linux, darwin), not `platform.system()` ones.
 To publish the next one: raise the version (and the three files above), build, commit, push, `gh release create`.
 
