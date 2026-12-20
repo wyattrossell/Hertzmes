@@ -128,7 +128,7 @@ assert seen
 until(lambda: ctx.rig.state.freq == 14_060_000 - tone, 3, "dial the tone below 14.060")
 
 # ---- SSTV and packet tune from their own panels: no window ----
-for mode in ("SSTV", "PKT"):
+for mode in ("SSTV",):
     QTest.mouseClick(dp.mode_btns[mode], Qt.LeftButton)
     pump(0.3)
     seen = in_window(lambda dlg: None)

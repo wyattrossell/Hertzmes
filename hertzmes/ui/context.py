@@ -34,6 +34,7 @@ from .time_ui import TimeManager
 
 class Ctx(QObject):
     notify = Signal(str, str)          # text, "info" | "error"
+    updateFound = Signal(object)       # an updates.Release newer than this copy: the operator is to be asked
     presetsChanged = Signal()
     settingsChanged = Signal(str)      # key
     protectionChanged = Signal()
@@ -404,26 +405,29 @@ class Ctx(QObject):
 
     def check_updates(self, force: bool = False) -> bool:
         """Ask GitHub whether a newer Hertzmes has been published (hertzmes/updates.py), on a thread of
-        its own. At most once a day unless forced; says something only when there is a newer one (or,
-        when forced, whatever came of it). Called from app.main, never from Ctx()."""
+        its own, at every start. When there is one, and the operator has not put the reminder off
+        (`update_snooze_until`), `updateFound` carries it to the window that asks: install now, or
+        later. Forced, it says whatever came of it. Called from app.main, never from Ctx()."""
         import time
 
         from .. import updates
-        if not force and not (self.settings.get("update_check") and
-                              updates.due(self.settings.get("update_checked_ts") or 0, time.time())):
+        if not force and not self.settings.get("update_check"):
             return False
         self.settings.set("update_checked_ts", int(time.time()))
         url = self.settings.get("update_url") or ""
 
         def work():
             try:
-                text = updates.words(updates.latest(url))
+                release = updates.latest(url)
             except updates.UpdateError as e:
                 if force:
                     self.notify.emit(f"Could not look for a newer version: {e}", "error")
                 return
-            if text or force:
-                self.notify.emit(text or f"This is the newest Hertzmes ({updates.__version__}).", "info")
+            if updates.wanted(release, 0 if force else self.settings.get("update_snooze_until") or 0, time.time()):
+                self.updateFound.emit(release)
+            elif force:
+                self.notify.emit(updates.words(release) or f"This is the newest Hertzmes ({updates.__version__}).",
+                                 "info")
 
         threading.Thread(target=work, name="updates", daemon=True).start()
         return True

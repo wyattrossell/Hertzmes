@@ -13,16 +13,18 @@ PTT, the TX watchdog and the band guard all apply."""
 from __future__ import annotations
 
 import math
+import threading
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import adsb, aprs_sms, aprs_symbols, ax25, secure, smartbeacon, timesync, tracks
+from .. import adsb, aprs_sms, aprs_symbols, ax25, g3ruh, sat, secure, smartbeacon, timesync, tracks
 from ..carrier import Carrier
 from ..rig import Mode
 from .aprs_ui import AprsDialog, AprsMessages, draw_symbol
+from .widgets import restyle
 from .pages_scan import geo_bearing
 from .streetmap import StreetMap
 from .widgets import FormDialog, button, grid_of, label, touch_scroll
@@ -97,7 +99,13 @@ class TrackMap(StreetMap):
                 self._text(p, mid.x() + 9, mid.y() + 4, t.label, font, c[KIND_KEYS[t.kind]], c["halo"])
 
 
+ISS_PACKET_HZ = 145_825_000          # the space station's packet digipeater, up and down (from memory, long-standing)
+
+
 class MapPage(QWidget):
+    heard = Signal(object, bool)             # an ax25.Frame from the sound engine's thread; True = 9600 baud
+    packetLine = Signal(str)                 # a line for the PACKETS HEARD window
+
     def __init__(self, ctx):
         super().__init__()
         self.ctx = ctx
@@ -188,6 +196,16 @@ class MapPage(QWidget):
         self._out: list = []                     # messages waiting for their acknowledgement (see _again)
         self.carrier = Carrier()                 # is somebody sending a packet right now?
         ctx.audio.monitors.append(self._listen)
+        # every packet the radio hears, whatever it is: listed (MY APRS > PACKETS HEARD), and repeated
+        # when the digipeater is on. Positions and messages reach the map through the decoders.
+        self.dem, self.dem9 = ax25.Demodulator(), g3ruh.Demodulator()
+        self._dem_lock = threading.Lock()
+        self.packets: list[str] = []
+        self.packet_count = 0
+        self.dupes = ax25.Dupes()                # what has been repeated lately (digipeater)
+        self.repeated = 0
+        self.heard.connect(self._packet)
+        ctx.decodedText.connect(self._decoded_text)
         self._last_course: float | None = None
         self._arm = ""                           # "spot" or "object": what the next tap on the map is for
         self._objects: dict = {}                 # the objects this station put on the map: name -> [lat, lon, symbol, comment, sent]
@@ -221,6 +239,7 @@ class MapPage(QWidget):
         self.map.home_label = (self.ctx.settings.get("callsign") or "").upper()
         self.timer.start(5000)
         self.beat.start(1000)
+        self.show_digi()
         self._unread = 0
         self._show_msg_btn()
         QTimer.singleShot(0, self._sync_sound)   # after the page being left has let go of the sound
@@ -286,6 +305,11 @@ class MapPage(QWidget):
         elif not want and self._sound_on:
             ctx.release_audio("map")
         self._sound_on = bool(want)
+        # 9600 baud needs the sound card's sound as it comes (48 kHz), from a radio's flat DATA socket
+        if want and self.baud == 9600:
+            ctx.audio.fast_sink = self._fast_sink
+        elif ctx.audio.fast_sink == self._fast_sink:
+            ctx.audio.fast_sink = None
 
     def can_send(self) -> str:
         """"" when a packet can go out now, otherwise why not, in words for the operator."""
@@ -301,7 +325,8 @@ class MapPage(QWidget):
         want = int(ctx.settings.get("aprs_freq") or 144_390_000)
         if rig.cat and mode not in ("FM", "DATA-FM"):
             return f"APRS is sent in FM, and the radio is in {mode or 'another mode'}: MY APRS > TUNE THE RADIO."
-        if rig.cat and abs(int(st.freq) - want) > 1500:
+        by_iss = (ctx.settings.get("aprs_path") or "") == "ARISS" and abs(int(st.freq) - ISS_PACKET_HZ) <= 1500
+        if rig.cat and abs(int(st.freq) - want) > 1500 and not by_iss:
             return (f"The radio is on {st.freq / 1e6:.4f} MHz, not on the APRS frequency {want / 1e6:.3f}: "
                     "MY APRS > TUNE THE RADIO puts it there.")
         if not ctx.audio.running:
@@ -332,15 +357,24 @@ class MapPage(QWidget):
         digi = self.window().digi_page
         try:
             frame = ax25.aprs_frame(self.ctx.aprs_call(), info, path)
-            sound = ax25.modulate(frame, amplitude=digi.amplitude())
         except ValueError as e:
             self.ctx.error(f"That cannot be sent as a packet: {e}")
             return False
-        if not digi.transmit(sound, kind="PKT"):
+        if not self._send_frame(frame):
             return False
         if info[:1] == b":":                     # a message or an acknowledgement: kept for looking at later
             self.ctx.aprs_note(f"OUT radio    {frame}")
         return True
+
+    def _send_frame(self, frame) -> bool:
+        """One frame to the radio, at the speed chosen (1200, or 9600 through the radio's 9600 port)."""
+        digi, fast = self.window().digi_page, self.baud == 9600
+        try:
+            sound = (g3ruh.modulate if fast else ax25.modulate)(frame, amplitude=digi.amplitude())
+        except ValueError as e:
+            self.ctx.error(f"That cannot be sent as a packet: {e}")
+            return False
+        return bool(digi.transmit(sound, fast=fast, kind="PKT"))
 
     def send_position(self, quiet: bool = False) -> bool:
         """Send where this station is, once."""
@@ -383,8 +417,123 @@ class MapPage(QWidget):
         self._beat()
 
     def _listen(self, block) -> None:            # the sound engine's thread
-        if self._sound_on:                       # only while this page has the radio's sound
-            self.carrier.feed(block)
+        if not self._sound_on:                   # only while this page has the radio's sound
+            return
+        self.carrier.feed(block)
+        if self.baud == 9600:
+            return                               # that speed is decoded from the 48 kHz sound instead
+        with self._dem_lock:
+            frames = self.dem.feed(block)
+        for f in frames:
+            self.heard.emit(f, False)
+
+    def _fast_sink(self, block) -> None:         # the sound engine's thread, 48 kHz
+        with self._dem_lock:
+            frames = self.dem9.feed(block)
+        for f in frames:
+            self.heard.emit(f, True)
+
+    # ---- every packet heard: the list, the space station, the digipeater -------------------------------
+    @property
+    def baud(self) -> int:
+        return 9600 if int(self.ctx.settings.get("pkt_baud") or 1200) == 9600 else 1200
+
+    def set_baud(self, baud: int) -> None:
+        self.ctx.settings.set("pkt_baud", int(baud))
+        with self._dem_lock:
+            self.dem, self.dem9 = ax25.Demodulator(), g3ruh.Demodulator()
+        self._sync_sound()
+        if int(baud) == 9600:
+            self.ctx.info("9600-baud packet: the radio's DATA socket has to be set to 9600 (a menu on the radio), "
+                          "and the sound interface wired to it. Ordinary APRS is 1200.")
+
+    def note(self, line: str) -> None:
+        self.packets.append(line)
+        del self.packets[:-400]
+        self.packetLine.emit(line)
+
+    def _mycall(self) -> str:
+        return (self.ctx.settings.get("callsign") or "").upper().strip()
+
+    def _packet(self, frame, fast: bool) -> None:
+        self.packet_count += 1
+        rep = ax25.parse_aprs(frame)
+        if fast:                                 # the decoders only hear 1200 baud from a radio's sound
+            if rep.lat is not None:
+                self.ctx.positionHeard.emit("aprs", rep)
+            elif rep.kind in ("message", "ack", "rej"):
+                self.ctx.aprs_heard(rep)
+        stamp = time.strftime("%H:%M", time.gmtime(timesync.now()))
+        via = f" via {','.join(frame.path)}" if frame.path else ""
+        mine = self.ctx.same_aprs(frame.source) == self.ctx.same_aprs(self.ctx.aprs_call()) and bool(self._mycall())
+        text = rep.summary() if rep.kind != "other" else str(frame)
+        self.note(f"{stamp} {'(my own) ' if mine else ''}{text}{via}" + ("  (9600)" if fast else ""))
+        if ax25.via_space_station(frame):
+            self.note("      >> REPEATED BY THE SPACE STATION")
+            if mine:
+                self.ctx.info("Your packet went up to the space station and came back down: it was repeated.")
+        self._digipeat(frame)
+
+    def _decoded_text(self, kind: str, freq: int, text: str) -> None:
+        """With an SDR as the receiver there is no sound of the radio's to decode here: the list
+        takes what the decoders say they heard."""
+        if kind in ("APRS", "PACKET") and self.ctx.sdr_rx():
+            self.packet_count += 1
+            self.note(f"{time.strftime('%H:%M', time.gmtime(timesync.now()))} {text}")
+
+    def _digipeat(self, frame) -> None:
+        """With the digipeater on, and this page showing: send again a packet that asks for it, once."""
+        mode = self.ctx.settings.get("aprs_digi") or ""
+        me = self._mycall()
+        if not mode or not me or not self.isVisible():
+            return
+        again = ax25.digipeat(frame, me, mode)
+        if again is None or not self.dupes.fresh(frame, time.monotonic()) or self.can_send():
+            return
+        if self._send_frame(again):
+            self.repeated += 1
+            self.note(f"      [DIGI] repeated for {frame.source} as {','.join(again.path)}")
+
+    def show_digi(self) -> None:
+        """MY APRS reads DIGI ON, in red, while this station repeats what it hears."""
+        on = bool(self.ctx.settings.get("aprs_digi"))
+        self.aprs_btn.setText("DIGI ON" if on else "MY APRS")
+        self.aprs_btn.setProperty("kind", "danger" if on else "")
+        restyle(self.aprs_btn)
+
+    def iss_setup(self) -> None:
+        """Everything for a pass of the space station's digipeater: its frequency, FM, and ARISS
+        as the path, so that SEND POSITION and messages go by way of it."""
+        self.ctx.settings.set("aprs_path", "ARISS")
+        rig = self.ctx.rig
+        if rig.connected:
+            rig.set_freq(ISS_PACKET_HZ)
+            rig.set_mode(Mode.FM)
+        self.ctx.info("Set for the space station: 145.825 MHz FM both ways, packets addressed by way of ARISS. "
+                      + ("" if rig.connected and rig.cat else "Put the radio there yourself. ")
+                      + "One position or message a pass is plenty; it is shared by everyone under it. "
+                      "Afterwards choose your usual PATH again and TUNE THE RADIO in MY APRS.")
+
+    def iss_pass_text(self) -> str:
+        obs = self.ctx.observer()
+        name = next((n for n in sat.load_cached_tle() if "ISS" in n.upper().split() or n.upper().startswith("ISS")),
+                    None)
+        if obs is None:
+            return "Set your grid locator in SETUP > STATION to see when the space station next passes."
+        if name is None:
+            return "No orbital elements stored: SAT > UPDATE ELEMENTS while online, to see the next pass here."
+        try:
+            p = next(iter(sat.next_passes(sat.load_cached_tle()[name], obs, hours=36, min_el=8, limit=1)), None)
+        except ValueError as e:
+            return str(e)
+        if p is None:
+            return "The space station does not pass above 8° here in the next day and a half."
+        now = sat.utcnow()
+        if p.aos <= now <= p.los:
+            return f"The space station is UP NOW until {p.los:%H:%M} UTC (highest {p.max_el:.0f}°)."
+        mins = (p.aos - now).total_seconds() / 60
+        return (f"Next pass of the space station: {p.aos:%H:%M} to {p.los:%H:%M} UTC, up to {p.max_el:.0f}°, in "
+                f"{mins:.0f} minutes. The SAT page tracks it with the rotator.")
 
     # A message with a number is sent again until its acknowledgement comes: after 30 s, then 1, 2 and
     # 4 minutes (five transmissions in seven and a half minutes), each one waiting for a moment when
@@ -613,6 +762,7 @@ class MapPage(QWidget):
                           "Now tap the map where the object goes.")
         self.map.home = self._home_place()
         self.map.update()
+        self.show_digi()
         self.refresh()
 
     def _changed(self) -> None:

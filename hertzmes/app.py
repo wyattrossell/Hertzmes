@@ -47,7 +47,9 @@ def main(argv=None) -> int:
     cluster.apply(ctx)                        # the DX cluster, only if it was left switched on (MORE > SPOTS)
     if ctx.lotw_in_use():                    # an operator who uses LoTW gets its user list kept fresh (weekly)
         ctx.fetch_lotw_users(only_if_stale=True)
-    ctx.check_updates()                       # a newer version on GitHub? (once a day, quiet when offline)
+    from .ui import update_ui
+    update_ui.install(ctx, win)               # asks: install the newer version now, or be reminded later
+    ctx.check_updates()                       # a newer version on GitHub? (every start, quiet when offline)
     rotor_cfg = ctx.settings.get("rotor")
     if restored is not None:
         (ctx.info if restored.ok else ctx.error)(restored.text)

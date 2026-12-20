@@ -22,8 +22,9 @@ from ..modem import psk31, rtty
 from .waterfall import Waterfall
 from .widgets import TouchCombo, button, label, restyle, touch_scroll
 
-MODES = ["FT8", "FT4", "JS8", "CW", "PSK31", "RTTY", "SSTV", "PKT"]
-FIXED_TONE_MODES = ("SSTV", "PKT")          # nothing to tune on the waterfall
+# Packet and APRS are on the MAP page (MY APRS), not here: one place for all of it.
+MODES = ["FT8", "FT4", "JS8", "CW", "PSK31", "RTTY", "SSTV"]
+FIXED_TONE_MODES = ("SSTV",)                # nothing to tune on the waterfall
 LOW_TONE_MODES = ("FT8", "FT4", "JS8")     # frequency names the lowest tone, not the centre
 SEND_LABEL = {"clear": "SEND", "sign": "SEND SIGNED", "encrypt": "SEND ENCRYPTED"}
 KEYBOARD = {
@@ -694,21 +695,18 @@ class DigiPage(QWidget):
 
         from .panel_js8 import Js8Panel          # imported here: it needs SlotClock from this module
         from .panel_cw import CwPanel
-        from .panel_packet import PacketPanel
         from .panel_sstv import SstvPanel
 
         self.kb = KeyboardPanel(self)
         self.slot = SlotPanel(self)
         self.js8 = Js8Panel(self)
         self.sstv = SstvPanel(self)
-        self.pkt = PacketPanel(self)
         self.cw = CwPanel(self)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.slot)
         self.stack.addWidget(self.js8)
         self.stack.addWidget(self.kb)
         self.stack.addWidget(self.sstv)
-        self.stack.addWidget(self.pkt)
         self.stack.addWidget(self.cw)
         self.panel = self.slot
 
@@ -751,15 +749,11 @@ class DigiPage(QWidget):
     def _panel_for(self, mode: str):
         if mode == "SSTV":
             return self.sstv
-        if mode == "PKT":
-            return self.pkt
         if mode == "CW":
             return self.cw
         return self.js8 if mode == "JS8" else (self.slot if mode in codec.PROTOCOLS else self.kb)
 
     def _scene(self):
-        if self.mode == "PKT":
-            return None                          # the simulated band has no packet stations: only what is sent comes back
         return simband.scene_for(self.mode, self.ctx.settings.get("callsign") or "")
 
     # ---- the radio's frequency for a mode ------------------------------------------
@@ -845,8 +839,6 @@ class DigiPage(QWidget):
         self.stack.setCurrentWidget(self.panel)
         tunable = mode not in FIXED_TONE_MODES
         self.wf.setVisible(mode != "SSTV")       # SSTV's picture needs the room
-        if mode == "PKT":
-            self.freq = 1700.0                   # the waterfall's marker spans the two packet tones
         for w in self.freq_widgets:
             w.setVisible(tunable)
         self.wf.snap_enabled = not self._is_slot()

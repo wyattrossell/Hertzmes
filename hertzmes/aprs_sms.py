@@ -100,19 +100,26 @@ def lost_in(text: str) -> str:
 
 class Phones:
     """The operator's own names for telephone numbers, kept on this computer and never sent.
-    `store` is a dict-like with get / set (the settings); the names live under one key."""
+
+    Since the address book exists this is only a front for it (hertzmes/contacts.py): a name for a
+    number is a contact with that telephone number, so there is ONE store. `store` is the settings;
+    the book is the one in the settings' folder. The old setting `aprs_phones` is read once, to make
+    the first contacts of a new book, and is not written any more."""
 
     KEY = "aprs_phones"
 
     def __init__(self, store):
+        from . import contacts                  # here, not at the top: contacts reads this module's number()
         self.store = store
+        self.book = contacts.for_settings(store)
 
     def all(self) -> dict:
-        got = self.store.get(self.KEY)
-        return dict(got) if isinstance(got, dict) else {}
+        """{digits: name} of every contact that has a telephone number."""
+        return {c.phone: c.name for c in self.book.all() if c.phone}
 
     def name(self, digits: str) -> str:
-        return self.all().get(digits, "")
+        c = self.book.by_phone(digits)
+        return c.name if c else ""
 
     def named(self, digits: str) -> str:
         name = self.name(digits)
@@ -120,17 +127,37 @@ class Phones:
 
     def find(self, text: str) -> str:
         """The number meant by what was typed: a number, or one of the names."""
-        want = (text or "").strip().lower()
-        for digits, name in self.all().items():
-            if want and name.lower() == want:
-                return digits
+        c = self.book.find(text)
+        if c is not None:
+            if not c.phone:
+                raise ValueError(f"{c.name} is in the address book but has no telephone number.")
+            return c.phone
         return number(text)
 
     def keep(self, digits: str, name: str) -> None:
-        book = self.all()
-        name = (name or "").strip()[:20]
-        if name:
-            book[digits] = name
-        else:
-            book.pop(digits, None)
-        self.store.set(self.KEY, book)
+        """Give a number a name. A contact already holding the number is renamed; else a contact of that
+        name without a number gets it; else a new contact is made. An empty name takes the number away:
+        a contact that was nothing but that name and number is removed, one with other details (a
+        callsign, an e-mail address, notes, groups) stays, without the number."""
+        from . import contacts
+
+        name = " ".join((name or "").split())[:20]
+        have = self.book.by_phone(digits)
+        if not name:
+            if have is not None:
+                if have.only_name_and_number:
+                    self.book.remove(have.id)
+                else:
+                    self.book.update(have.id, phone="")
+            return
+        try:
+            if have is not None:
+                self.book.update(have.id, name=name)
+                return
+            same = self.book.find(name)
+            if same is not None and not same.phone:
+                self.book.update(same.id, phone=digits)
+            else:
+                self.book.add(name, phone=digits)
+        except contacts.ContactError as e:
+            raise ValueError(str(e)) from None

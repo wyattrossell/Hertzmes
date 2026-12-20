@@ -10,7 +10,7 @@ import pytest
 from hertzmes import aprsis, ax25
 from .aprsis_server import FakeAprsIs
 
-LOGIN = "user N0ABC pass -1 vers Hertzmes 0.1.0 filter r/37.1/-84.1/150"
+LOGIN = "user N0ABC pass -1 vers Hertzmes 0.2.0 filter r/37.1/-84.1/150"
 WHEN = calendar.timegm((2026, 12, 9, 23, 45, 0))
 
 
@@ -265,7 +265,7 @@ def test_a_new_place_is_a_filter_line(server, station):
     feed, heard = station
     feed.set_place(36.0, -83.0, 100)                    # before it is connected: the login carries it
     _up(feed, server)
-    assert server.lines == ["user N0ABC pass -1 vers Hertzmes 0.1.0 filter r/36.0/-83.0/100"]
+    assert server.lines == ["user N0ABC pass -1 vers Hertzmes 0.2.0 filter r/36.0/-83.0/100"]
     feed.set_place(38.2542, -85.7594, 100)
     assert server.wait(lambda: len(server.lines) == 2)
     assert server.lines[1] == "#filter r/38.3/-85.8/100" and server.raw.endswith(b"#filter r/38.3/-85.8/100\r\n")
@@ -279,15 +279,15 @@ def test_a_new_place_is_a_filter_line(server, station):
         feed.set_place(99.0, 0.0, 30)
     server.drop()                                       # and the next login asks for the newest circle
     assert server.wait(lambda: len(server.logins) == 2)
-    assert server.logins[1] == "user N0ABC pass -1 vers Hertzmes 0.1.0 filter r/38.25/-85.76/30"
+    assert server.logins[1] == "user N0ABC pass -1 vers Hertzmes 0.2.0 filter r/38.25/-85.76/30"
     assert feed.place == (38.2542, -85.7594, 30)
 
 
 def test_nothing_but_a_login_and_filters_can_be_sent(server, station):
     feed, heard = station
     _up(feed, server)
-    for line in ("N0ABC>APZHMZ,TCPIP*:>a packet", "N0ABC>APRS:!3707.73N/08405.00W-", "user N0ABC pass 12345 vers Hertzmes 0.1.0",
-                 "user N0ABC pass 12345 vers Hertzmes 0.1.0 filter r/37.1/-84.1/150", LOGIN + "\r\nN0ABC>APRS:>x",
+    for line in ("N0ABC>APZHMZ,TCPIP*:>a packet", "N0ABC>APRS:!3707.73N/08405.00W-", "user N0ABC pass 12345 vers Hertzmes 0.2.0",
+                 "user N0ABC pass 12345 vers Hertzmes 0.2.0 filter r/37.1/-84.1/150", LOGIN + "\r\nN0ABC>APRS:>x",
                  "#filter r/37.1/-84.1/150\r\nN0ABC>APRS:>x", "# a comment", "filter r/37.1/-84.1/150",
                  "#filter r/37.1/-84.1/150 N0ABC>APRS:>x", "", "user N0ABC pass -1 pass 12345 vers a b filter r/1.0/1.0/1"):
         with pytest.raises(ValueError):

@@ -52,7 +52,7 @@ import socket
 import threading
 import time
 
-from . import ax25
+from . import __version__, ax25
 
 HOST, PORT = "rotate.aprs2.net", 14580
 SOFTWARE = "Hertzmes"           # the one-word name in the login line
@@ -98,7 +98,7 @@ def filter_spec(lat: float, lon: float, km: float = KM_DEFAULT) -> str:
     return f"r/{round(lat, places) + 0.0:.{places}f}/{round(lon, places) + 0.0:.{places}f}/{km}"
 
 
-def login_line(callsign: str, lat: float, lon: float, km: float = KM_DEFAULT, version: str = "0.1.0") -> str:
+def login_line(callsign: str, lat: float, lon: float, km: float = KM_DEFAULT, version: str = __version__) -> str:
     """The one line that logs a receive-only client in, without its line ending."""
     words = re.sub(r"\s+", "_", (version or "").strip()) or "0"
     return (f"user {login_callsign(callsign)} pass {RECEIVE_ONLY} vers {SOFTWARE} {words} "
@@ -177,7 +177,7 @@ class Feed:
     `greeting_s`, `idle_s`) so that a test can shorten them before `start()`."""
 
     def __init__(self, callsign: str, lat: float, lon: float, km: float = KM_DEFAULT, host: str = HOST,
-                 port: int = PORT, on_report=None, on_state=None, version: str = "0.1.0"):
+                 port: int = PORT, on_report=None, on_state=None, version: str = __version__):
         self.callsign = callsign
         self.host, self.port = host, int(port)
         self.on_report, self.on_state = on_report, on_state

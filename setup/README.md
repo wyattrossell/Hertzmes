@@ -26,7 +26,7 @@ which can be deleted) and builds all five files on Windows.
 ## Publishing a version
 
 1. Set the version in `hertzmes/__init__.py`, build, test.
-2. On GitHub: Releases > Draft a new release, tag `v<version>` (for example `v0.1.0`),
+2. On GitHub: Releases > Draft a new release, tag `v<version>` (for example `v0.2.0`),
    and attach the five files from this folder as assets.
 3. Every installed copy with a lower version then tells its operator, within a day,
    that the new one is out.

@@ -1,6 +1,6 @@
-"""The PKT mode of the DIGI page (packet radio / APRS) with the simulated radio. The audio of each
-transmission is kept and then played to the panel as a receiver would hear it (decoders are not fed while
-transmitting), so beacons, messages and acknowledgements are checked as what actually went out."""
+"""Packet work on the MAP page (it used to be the PKT mode of the DIGI page) with the simulated radio: the
+DIGI page has no PKT button, MY APRS has PACKET TOOLS and PACKETS HEARD, every packet in the radio's sound is
+listed, and at 9600 baud a position goes out by the fast path and is decoded again from what was sent."""
 import tempfile
 import os, sys, time, traceback
 
@@ -62,102 +62,109 @@ def told(word, level="info"):
     return [t for l, t in notes if l == level and word in t]
 
 
-def lines():
-    return dp.pkt.rx_view.toPlainText().splitlines()
-
-
-def sent_and_done(what):
-    """Wait for a transmission to go out and finish, then let the panel hear what was sent."""
-    n = len(sent)
-    until(lambda: ctx.audio.tx_active and ctx.rig.state.ptt, 4, what + ": transmitting")
-    until(lambda: not ctx.audio.tx_active and not ctx.rig.state.ptt, 15, what + ": finished")
-    assert len(sent) == n + 1, what + ": not exactly one transmission"
-    audio = np.concatenate([np.zeros(1200, np.float32), 0.3 * sent[-1], np.zeros(2400, np.float32)])
+def play(audio):
+    """Sound into the page as the radio's sound engine hands it over."""
+    audio = np.concatenate([np.zeros(1200, np.float32), audio, np.zeros(2400, np.float32)])
     for i in range(0, len(audio), 1024):
-        dp.pkt.sink(audio[i:i + 1024])
+        mp._listen(audio[i:i + 1024])
 
 
 assert win.size().toTuple() == (853, 533)
-sent = []
-real_transmit = ctx.audio.transmit
-ctx.audio.transmit = lambda samples: (sent.append(np.array(samples, dtype=np.float32)), real_transmit(samples))[1]
+from hertzmes import g3ruh
+from hertzmes.rig import Mode
+from hertzmes.ui.aprs_ui import AprsDialog, PacketsHeard, PacketTools
+from PySide6.QtCore import QTimer
+
+ctx.set("grid", "EM77at")
+ctx.set("callsign", "N0ABC")
 win.rig_page.connect_selected()
 until(lambda: ctx.rig.connected and ctx.rig.state.freq > 0, 3, "simulated radio connected")
-win.show_page("DIGI")
 dp = win.digi_page
-dp.mode_btns["PKT"].click()
-until(lambda: ctx.audio.running, 4, "audio running")
+win.show_page("DIGI")
 pump(0.3)
-assert dp.mode == "PKT" and dp.stack.currentWidget() is dp.pkt and dp.wf.isVisible()
-assert not any(w.isVisible() for w in dp.freq_widgets)           # the tones are fixed: nothing to tune
-for w in dp.pkt.findChildren(QPushButton) + dp.pkt.findChildren(QComboBox) + list(dp.mode_btns.values()):
-    tl = w.mapTo(win, QPoint(0, 0))
-    assert w.height() >= 44, (w.text() if hasattr(w, "text") else w, w.height())
-    assert tl.x() >= m and tl.x() + w.width() <= win.width() - m and tl.y() + w.height() <= win.height() - m, \
-        (w.text() if hasattr(w, "text") else w, tl, w.size())
-assert all(b.fontMetrics().horizontalAdvance(b.text()) <= b.width() - 2 for b in dp.mode_btns.values()), "a mode name is cut off"
+assert "PKT" not in dp.mode_btns and len(dp.mode_btns) == 7 and not hasattr(dp, "pkt")
+win.show_page("MAP")
+mp = win.map_page
+until(lambda: ctx.audio.running and mp._sound_on, 4, "the radio's sound runs for the MAP page")
+mp.tune_aprs()
+until(lambda: (ctx.rig.state.freq, ctx.rig.state.mode) == (144_390_000, Mode.FM), 3, "on the APRS frequency")
 
-# ---- nothing goes out until the station knows who and where it is ---------------------------------------------------
-dp.pkt.beacon_btn.click()
-assert told("grid locator", "error") and not ctx.audio.tx_active
-ctx.set("grid", "EM77at")
-dp.pkt.beacon_btn.click()
-assert told("callsign", "error") and not ctx.audio.tx_active
-ctx.set("callsign", "N0ABC")
+# ---- every packet in the radio's sound is listed, whatever it is ----------------------------------------------------
+play(0.3 * ax25.modulate(ax25.aprs_frame("W1AW-9", ax25.position_info(37.2, -84.1, "/>", "mobile"), ["WIDE1-1"])))
+play(0.3 * ax25.modulate(ax25.Frame("CQ", "K9XYZ", [], b"not APRS at all, just text")))
+play(0.3 * ax25.modulate(ax25.aprs_frame("W1AW", ax25.message_info("K9XYZ", "Not for you", "8"), [])))
+until(lambda: mp.packet_count == 3, 5, "three packets heard")
+print("\n".join(mp.packets), flush=True)
+assert "W1AW-9: position" in mp.packets[0] and "via WIDE1-1" in mp.packets[0]
+assert "K9XYZ" in mp.packets[1] and "Not for you" in mp.packets[2]
+seen = {}
 
-# ---- a beacon: sent through the radio, heard back, decoded ------------------------------------------------------------
-dp.pkt.beacon_btn.click()
-sent_and_done("beacon")
-until(lambda: dp.pkt.count == 1, 5, "own beacon decoded")
-print("\n".join(lines()), flush=True)
-assert lines()[0].startswith("[TX] position 37.8") and "(my own) N0ABC: position" in lines()[1]
-assert "via WIDE1-1,WIDE2-1" in lines()[1] and "1 packet heard" in dp.sig_lbl.text() + dp.pkt.status(0.0)
 
-# ---- a message --------------------------------------------------------------------------------------------------------
-dp.pkt.send_btn.click()
-assert told("needs a callsign to go to", "error")
-dp.pkt.to.setText("w1aw")
-dp.pkt.text.setText("Hello from the field")
-dp.pkt.path.select_data("")
-dp.pkt.path.activated.emit(dp.pkt.path.currentIndex())
-dp.pkt.send_btn.click()
-sent_and_done("message")
-until(lambda: dp.pkt.count == 2, 5, "own message decoded")
-assert lines()[2] == "[TX] to W1AW: Hello from the field  (message 1)" and dp.pkt.text.text() == ""
-assert "(my own)" in lines()[3] and "W1AW" in lines()[3] and "Hello from the field" in lines()[3] and "via" not in lines()[3]
-assert ctx.settings.get("aprs_path") == "" and ctx.settings.get("aprs_msgid") == 1
+def in_dialog(kind, body, after=300):
+    def run():
+        dlg = next(w for w in app.topLevelWidgets() if isinstance(w, kind) and w.isVisible())
+        body(dlg)
+    QTimer.singleShot(after, run)
 
-# ---- a message for this station: shown, and acknowledged only when asked ---------------------------------------------
-incoming = ax25.aprs_frame("W1AW", ax25.message_info("N0ABC", "Got you fine", "7"), [])
-notes.clear()
-dp.pkt.heard.emit(incoming)
-pump(0.5)
-assert told("APRS message from W1AW: Got you fine") and not ctx.audio.tx_active       # AUTO ACK is off
-assert not dp.pkt.ack_btn.isChecked()
-dp.pkt.ack_btn.click()
-dp.pkt.heard.emit(incoming)                          # the sender repeats it until it is acknowledged
-sent_and_done("acknowledgement")
-assert any(l.strip() == "[TX] ack 7 to W1AW" for l in lines()), lines()
-until(lambda: any("(my own)" in l and "ack" in l.lower() for l in lines()), 5, "own ack heard back")
-dp.pkt.heard.emit(incoming)                          # heard again straight away: not acknowledged twice
-pump(0.6)
-assert not ctx.audio.tx_active and sum(1 for l in lines() if l.strip() == "[TX] ack 7 to W1AW") == 1
-somebody_else = ax25.aprs_frame("W1AW", ax25.message_info("K9XYZ", "Not for you", "8"), [])
-n = len(notes)
-dp.pkt.heard.emit(somebody_else)
-pump(0.5)
-assert len(notes) == n and not ctx.audio.tx_active and "Not for you" in lines()[-1]
+
+def heard_window(dlg):
+    seen["fits"] = dlg.width() <= win.width() and dlg.height() <= win.height()
+    seen["text"] = dlg.view.toPlainText().splitlines()
+    seen["count"] = dlg.count.text()
+    mp.heard.emit(ax25.Frame("CQ", "K9XYZ", [], b"one more while it is open"), False)
+    pump(0.2)
+    seen["live"] = dlg.view.toPlainText().splitlines()[-1]
+    dlg.grab().save(os.path.join(out, "packets_heard.png"))
+    dlg.accept()
+
+
+def my_aprs(dlg):
+    for b in (dlg.ack, dlg.tools_btn, dlg.heard_btn):
+        assert b.height() >= 44, b.text()
+    seen["aprs_fits"] = dlg.width() <= win.width() and dlg.height() <= win.height()
+    in_dialog(PacketsHeard, heard_window, 200)
+    dlg.heard_btn.click()
+
+    def tools(t):
+        seen["tools_fits"] = t.width() <= win.width() and t.height() <= win.height()
+        t.speed.select_data(9600)
+        t.speed.activated.emit(t.speed.currentIndex())
+        t.accept()
+    in_dialog(PacketTools, tools, 200)
+    dlg.tools_btn.click()
+    dlg.accept()
+
+
+in_dialog(AprsDialog, my_aprs)
+mp.aprs_btn.click()
+assert seen["fits"] and seen["aprs_fits"] and seen["tools_fits"], seen
+assert len(seen["text"]) == 3 and seen["count"] == "3 packets heard" and "one more while it is open" in seen["live"]
+
+# ---- 9600 baud: chosen in PACKET TOOLS, sent by the fast path, decoded again from what went out ----------------------
+assert ctx.settings.get("pkt_baud") == 9600 and mp.baud == 9600 and told("9600-baud packet")
+assert ctx.audio.fast_sink == mp._fast_sink
+fast = []
+real_fast = ctx.audio.transmit_fast
+ctx.audio.transmit_fast = lambda samples, *a, **k: (fast.append(np.array(samples, dtype=np.float32)),
+                                                     real_fast(samples, *a, **k))[1]
+mp.send_btn.click()
+until(lambda: len(fast) == 1, 4, "the position went out by the fast path")
+until(lambda: not ctx.audio.tx_active and not ctx.rig.state.ptt, 15, "finished")
+dem = g3ruh.Demodulator()
+frames = dem.feed(np.concatenate([fast[0], np.zeros(4800, np.float32)]))
+assert len(frames) == 1 and frames[0].source == "N0ABC" and ax25.parse_aprs(frames[0]).kind == "position", frames
+n = mp.packet_count
+for i in range(0, len(fast[0]), 4096):               # the radio's own 48 kHz sound, as its 9600 port gives it
+    mp._fast_sink(0.5 * fast[0][i:i + 4096])
+mp._fast_sink(np.zeros(4800, np.float32))
+until(lambda: mp.packet_count == n + 1, 4, "the 9600-baud packet is listed")
+assert "(my own)" in mp.packets[-1] and mp.packets[-1].endswith("(9600)"), mp.packets[-1]
+mp.set_baud(1200)
+assert ctx.audio.fast_sink is None and mp.baud == 1200
+win.show_page("LOG")
+pump(0.4)
+assert not mp._sound_on
 win.grab().save(os.path.join(out, "packet.png"))
-
-# ---- too long once protected, and leaving the mode ------------------------------------------------------------------
-dp.pkt.to.setText("W1AW")
-dp.pkt.text.setText("x" * 67)
-dp.pkt.send_btn.click()
-sent_and_done("longest message")
-dp.set_mode("PSK31")
-pump(0.3)
-assert dp.stack.currentWidget() is dp.kb and all(w.isVisible() for w in dp.freq_widgets)
-assert ctx.settings.get("digi_freq") != 1700                     # the packet tones did not overwrite the tuning
 
 ctx.shutdown()
 print("ERRORS", len(errors))

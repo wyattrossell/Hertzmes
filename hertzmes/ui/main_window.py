@@ -12,7 +12,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-RAIL = ("RIG", "DIGI", "ALE", "MSG", "LOG", "SAT")       # pages with a button of their own down the side
+RAIL = ("RIG", "DIGI", "ALE", "MAP", "MSG", "LOG", "SAT")    # pages with a button of their own down the side, in order
+RAIL_TEXT = {"MAP": "APRS"}                                  # the map page is where APRS is worked: its button says so
 MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD, ON A MAP",
              "MAP": "MAP\nAPRS, SHIPS AND AIRCRAFT", "PICTURES": "PICTURES\nFAX, METEOR AND SSTV",
              "FOX": "FOX\nFIND A HIDDEN TRANSMITTER", "REPEATERS": "REPEATERS\nFIND, STORE, PROGRAM",
@@ -21,6 +22,7 @@ MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD
              "CONTEST": "CONTEST\nCONTESTS, PARKS, SUMMITS", "ALE": "ALE\nFIND THE CHANNEL THAT WORKS",
              "TERRAIN": "TERRAIN\nHILLS AND LINE OF SIGHT", "PLAN": "PLAN\nCOMM PLAN (PACE)",
              "NET": "NET\nRUN A NET, ICS-309", "PROGRAM": "PROGRAM\nRADIO MEMORY CHANNELS",
+             "CONTACTS": "CONTACTS\nADDRESS BOOK AND GROUPS",
              "ROTOR": "ROTOR\nTURN THE ANTENNA", "SECURE": "SECURE\nSECURED MESSAGING",
              "SETUP": "SETUP\nRADIOS, STATION, SDR"}
 MORE_COLUMNS = 3
@@ -29,7 +31,8 @@ MORE_COLUMNS = 3
 EXTRA_PAGES = (("WSPR", "pages_wspr", "WsprPage"), ("SPOTS", "pages_spots", "SpotsPage"),
                ("CONTEST", "pages_contest", "ContestPage"), ("ALE", "pages_ale", "AlePage"),
                ("TERRAIN", "pages_terrain", "TerrainPage"), ("PLAN", "pages_plan", "PlanPage"),
-               ("NET", "pages_net", "NetPage"), ("PROGRAM", "pages_program", "ProgramPage"))
+               ("NET", "pages_net", "NetPage"), ("PROGRAM", "pages_program", "ProgramPage"),
+               ("CONTACTS", "pages_contacts", "ContactsPage"))
 
 from .. import __version__, timesync
 from . import sound_ui, theme
@@ -145,20 +148,25 @@ class MainWindow(QWidget):
         tiles.setContentsMargins(0, 0, 0, 0)
         tiles.setSpacing(10)
         self.rail_buttons = []
+        on_the_rail = {}
         for i, (name, page) in enumerate(pages):
             self.stack.addWidget(page)
             on_rail = name in rail_names
-            b = button(name if on_rail else MORE_TEXT.get(name, name), "nav" if on_rail else "tile", checkable=True)
+            b = button(RAIL_TEXT.get(name, name) if on_rail else MORE_TEXT.get(name, name),
+                       "nav" if on_rail else "tile", checkable=True)
             self.nav.addButton(b, i)
             if on_rail:
                 b.setFixedWidth(84)
                 b.setSizePolicy(b.sizePolicy().horizontalPolicy(), b.sizePolicy().Policy.Expanding)
-                rail.addWidget(b, 1)
-                self.rail_buttons.append(b)
+                on_the_rail[name] = b
             else:
                 k = tiles.count()
                 tiles.addWidget(b, k // MORE_COLUMNS, k % MORE_COLUMNS)
         tiles.setRowStretch(tiles.rowCount(), 1)
+        for name in rail_names:                  # down the side in the order RAIL gives
+            if name in on_the_rail:
+                rail.addWidget(on_the_rail[name], 1)
+                self.rail_buttons.append(on_the_rail[name])
         self.more_index = self.stack.addWidget(self.more_page)
         self.more_btn = button("MORE", "nav", checkable=True)
         self.more_btn.setFixedWidth(84)

@@ -222,8 +222,17 @@ class ComposeDialog(QDialog):
         lay.setSpacing(6)
         what = f": {form.upper()}" if form else ""
         lay.addWidget(label(("NEW DIRECT MESSAGE" if direct_mail else "NEW MESSAGE") + what, "title"))
+        self.direct_mail = direct_mail
+        self.contacts_btn = button("CONTACTS", on_click=self._contacts)
+        self.contacts_btn.setMinimumWidth(100)
+        to_row = QWidget()
+        h = QHBoxLayout(to_row)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(6)
+        h.addWidget(self.to, 1)
+        h.addWidget(self.contacts_btn)
         top = QHBoxLayout()
-        top.addLayout(field("TO", self.to), 3)
+        top.addLayout(field("TO", to_row), 3)
         top.addLayout(field("SUBJECT", self.subject), 2)
         lay.addLayout(top)
         lay.addWidget(self.body, 1)
@@ -257,6 +266,22 @@ class ComposeDialog(QDialog):
         lay.addLayout(row)
         host = parent.window()
         self.resize(min(720, host.width() - 40), min(460, host.height() - 50))
+
+    def _contacts(self) -> None:
+        """Add the address book's choice to TO: an e-mail address for each person (every member of a group),
+        or their callsigns for direct mail. Whatever is typed already stays; nobody is added twice."""
+        from . import contacts_ui
+
+        want = "callsign" if self.direct_mail else "email"
+        got = contacts_ui.pick(self, self.ctx, want)
+        if got is None:
+            return
+        have = [a.strip() for a in self.to.text().replace(",", ";").split(";") if a.strip()]
+        for c in got.contacts:
+            a = contacts_ui.detail(c, want)
+            if a and a.lower() not in (x.lower() for x in have):
+                have.append(a)
+        self.to.setText("; ".join(have))
 
     @property
     def sealed(self) -> bool:

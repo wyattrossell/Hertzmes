@@ -1883,6 +1883,110 @@ which radio were not said.) Found by reading the parser, NOT yet confirmed as wh
 - Still possible causes not looked at: the acknowledgement goes out only while the MAP page shows and the
   radio is on the APRS frequency; an answer to a message that came by the internet goes out by radio only.
 
+### Packet left the DIGI page; an APRS button on the rail (2026-12-20)
+
+The user asked whether PKT in DIGI was still needed, took my recommendation ("let go with your
+recommendation"), and then: "can we shrink the button on the left and fit in an APRS button?"
+- THE RAIL IS NOW RIG, DIGI, ALE, APRS, MSG, LOG, SAT, MORE (+ KBD): `main_window.RAIL` has "MAP" and
+  `RAIL_TEXT` names its button APRS (the page is still "MAP" everywhere in code: `win.show_page("MAP")`,
+  `win.map_page`). The rail is laid out in RAIL's order now, not the page list's. Buttons are 50 px high at
+  853x533 (were 56). MAP is no longer a tile behind MORE (17 tiles).
+- `hertzmes/ui/panel_packet.py` IS DELETED and DIGI has seven modes (`MODES` without "PKT"; a stored
+  `digi_mode` of PKT falls back to FT8). `DigiPage.transmit(kind="PKT")` and `radio_cannot("PKT")` stay: the
+  MAP page, FOX and the packet link send through them.
+- What came across to `MapPage`: `heard` (frame, fast) from its own `ax25.Demodulator` on the sound engine's
+  monitor (and `g3ruh` through `ctx.audio.fast_sink` at 9600), `packets` / `note` / `packetLine` /
+  `packet_count`, `_digipeat` (`dupes`, `repeated`; only while the page shows and `can_send()` allows),
+  `show_digi` (the MY APRS button reads DIGI ON in red), `baud` / `set_baud`, `_send_frame` (1200 or 9600),
+  `iss_setup` / `iss_pass_text`, `ISS_PACKET_HZ`. `can_send()` accepts 145.825 MHz while the path is ARISS.
+  Positions and messages still reach the map through `decoders.Bank` at 1200 baud; at 9600 the page hands
+  them on itself. With an SDR as the receive side the list takes the decoders' lines.
+- `aprs_ui.PacketTools` (digipeater, speed, space station) and `aprs_ui.PacketsHeard`; MY APRS row five is
+  AUTO ACK | PACKET TOOLS | PACKETS HEARD.
+- Gone with the old panel, on purpose: its own BEACON (grid-square middle only), its message boxes (no
+  resending, no texts), its STOP TX button. THE MAP PAGE HAS NO STOP TX BUTTON: offer one if it is missed.
+- Checks 14, 26 (rewritten), 27, 36, 66 changed; older sections of this file that say "DIGI > PKT" or give
+  the rail without APRS are history. A SCRIPT THAT EDITS A FILE MUST OPEN IT WITH `encoding="utf-8"` as well
+  as `newline=""`: without it a degree sign was written as one Windows byte and the file would not load.
+
+### Installers rebuilt (2026-12-20, evening)
+
+At the user's word ("finish your final checks and lets make new installation programs for windows, mac and
+linux"), with the packet move and the APRS rail button in them but NOT YET COMMITTED: 1,683 tests passed; all
+68 screen checks run one after another, 67 clean and `20` ending with exit code 127 after printing OK (it
+passed when run again; `04` had failed once in a batch earlier and passed alone). `devtools/build_setup.py`
+(nothing downloaded: the cache was there) made the five files in `setup/`, still version 0.1.0 (the version
+was not raised: nobody asked, and no release exists yet). The Setup.exe was installed quietly into a scratch
+folder: self-test OK, 24 pages. The Linux and Mac packages were only looked into (today's files are in them);
+neither was run. Still never tried: the Setup.exe by double-click, anything on a Mac.
+
+After the two sections below: 1,697 tests passed (5 min 16 s; an earlier run that day hit the direct-mail modem
+flake). Checks 01, 14, 37, 46, 47, 55, 68, 69 pass. The installers of that afternoon (0.1.0) were built before these two
+features; see the next paragraph.
+
+VERSION 0.2.0 (2026-12-20, night), at the user's word ("raise the version to 0.2.0 and rebuild teh five installers. then
+we will commit and push"): `hertzmes/__init__.py` says 0.2.0; the APRS internet feed's log-in line now takes the
+program's own version (it had 0.1.0 written into `aprsis.py`); tests and check 53 that spell the version out were
+changed with it (THEY MUST BE CHANGED AT EVERY VERSION: `test_aprsis.py`, `test_contest.py`, check `53`). 1,696 tests
+passed and the direct-mail modem flake failed once more (its file passes alone). The five installers were rebuilt as
+`Hertzmes-0.2.0-...`; the Setup.exe installed quietly into a scratch folder gave SELFTEST OK, 25 pages, with the
+address book and the update window in it. The 0.1.0 files are still in `setup/` beside them (ignored by git).
+The packet move, the APRS rail button, CONTACTS and the update window were committed and pushed with it.
+`gh` is installed and logged in on this laptop (older sections that say it is not are history).
+
+### CONTACTS: the address book with groups (built 2026-12-20, late, by a helper)
+
+The user: "for the phone texting and email we need to add a address book that keep the name, number, email,
+etc... I want the contact to be able to be tagged into groups such as family, TAC group, emergency group,
+etc.. group creation and assignment to a group is the idea."
+- `hertzmes/contacts.py` (no Qt): `Contact` (id, name, callsign, phone, email, notes, groups), `Book`
+  (`contacts.json` in the data folder; `add`, `update`, `remove`, `search`, `find`, `by_phone`, `groups`,
+  `members`, `add_group`, `rename_group`, `remove_group`, `listeners`), `for_settings(store)` (ONE book per
+  settings folder; a plain-dict store, as tests use, gets a book in memory), `STARTER_GROUPS` (FAMILY, TAC
+  GROUP, EMERGENCY, written when the book is first made, so deleting one sticks).
+- `aprs_sms.Phones` is now only a front for the book. The old setting `aprs_phones` is read ONCE, when no
+  `contacts.json` exists, and never written again.
+- `ui/contacts_ui.py` (`ContactDialog` with a box for a new group's name, `GroupsDialog`, `Chooser`,
+  `pick(parent, ctx, want)` -> `Choice(contacts, group, missing)`, `book_of(ctx)`), `ui/pages_contacts.py`
+  (`ContactsPage`, MORE tile CONTACTS: 19 tiles, still fits 853x533). CONTACTS buttons in
+  `aprs_ui.TextDialog` (a group = `send_text` once per member, through the resend queue) and
+  `pages_msg.ComposeDialog` (e-mail addresses, or callsigns for direct mail).
+- The helper's choices, told to the user: a phone number belongs to one contact only; names may repeat;
+  callsign at most 12 characters, notes 500, group names 20 and in capitals; tagging into an unknown group
+  makes it; a group text's room is that of the longest number in it.
+- Tests `tests/test_contacts.py` (11), check `68_contacts.py`. Made-up numbers and addresses only: THE
+  USER'S REAL BOOK HOLDS REAL NUMBERS AND ADDRESSES: never copy any into this file, a test or the repository.
+- Not done: contacts in the JS8 E-MAIL window, the mail gateway's sender list or the nicknames (a nickname
+  and a contact with the same callsign know nothing of each other); import / export (vCard, CSV); `contacts.json`
+  IS part of a BACKUP (it takes the whole data folder; the fetched installers in `updates\` are left out).
+
+### A newer version: the window that asks (built 2026-12-20, late)
+
+The user: "all program should check the github repo for a newer version of the installer and notify and prompt
+the user to install the new update or snooze the notification for later."
+- `updates.py`: `Asset`, `Release.assets` (GitHub's `assets`: name, `browser_download_url`, size, `digest`
+  "sha256:..."), `wanted(release, skip_until, now)`, `installed()` (a copy put in place by an installer has
+  `hertzmes_start.pyw` beside the package), `kind()` / `asset_for()` (file name endings `Setup.exe`,
+  `linux-x86_64.tar.gz`, `macos-arm64.tar.gz`, `macos-x86_64.tar.gz`: THE INSTALLER FILE NAMES MUST KEEP
+  THOSE ENDINGS and begin `Hertzmes-`), `download()` (only from `updates.FILES` =
+  github.com/wyattrossell/Hertzmes/releases/download/, size and checksum checked, nothing left behind on a
+  failure), `start_installer()` (Windows only), `next_steps()` (Linux / Mac words), `SNOOZE`.
+- `Ctx.check_updates` now looks at EVERY start (was once in 20 hours) and emits `updateFound(release)`
+  unless `update_snooze_until` (new setting) is in the future; forced, it ignores the reminder.
+  `ui/update_ui.py`: `UpdateDialog`, `ask`, `install(ctx, win)` (from `app.main`), `starter` (replaceable).
+  The window waits while transmitting or while another window is up. INSTALL NOW: download to
+  `updates\` in the data folder, start Setup, `win.close()`. Setup itself asks before installing, refuses
+  while Hertzmes still runs, and offers to start the new copy.
+- MY CHOICES, told to the user: tomorrow / a week as the two snoozes; shut without choosing = asked at the
+  next start; a copy run from the project folder (run.bat) is told to use git and offered no install; on
+  Linux and Mac the package is fetched and the operator runs its installer (nothing is unpacked or run for
+  them); no "skip this version".
+- Settings for tests only: `update_url`, `update_files` (the stand-in's address for the files).
+- Tests `tests/test_updates.py` (8), check `69_update_prompt.py`. NEVER MET GITHUB WITH A REAL RELEASE: there
+  is still none, and the version is still 0.1.0, so nothing will be offered until a release with a higher
+  tag exists. THAT GitHub's API gives `digest` for release files is from memory (added in 2025); without it
+  only the size is checked. The real Setup.exe has never been started by this window.
+
 ### FIND REPEATERS with the TM-V71A itself (built that night; no SDR needed)
 
 The finder of 2026-11-24 needs an SDR and the HackRF was not connected, so a second way was built:

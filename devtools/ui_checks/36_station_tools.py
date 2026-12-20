@@ -31,7 +31,7 @@ from hertzmes.rig.presets import Preset
 from hertzmes.ui.context import Ctx
 from hertzmes.ui.main_window import MainWindow
 from hertzmes.ui.pages_track import DirectionFinder
-from hertzmes.ui.panel_packet import PacketTools
+from hertzmes.ui.aprs_ui import PacketTools
 from hertzmes.ui.widgets import FormDialog
 
 FAKE = [sys.executable, os.path.join(ROOT, "tests", "fake_hackrf.py")]
@@ -117,21 +117,24 @@ pump(0.3)
 for name in ("PROP", "GRID", "MAP", "PICTURES", "FOX", "REPEATERS", "ROTOR", "SETUP"):
     fits(win.nav.button(win.page_index[name]), name + " tile")
 
-# ---- DIGI > PKT > TOOLS: the digipeater ---------------------------------------------------------------------------
+# ---- MAP > MY APRS > PACKET TOOLS: the digipeater --------------------------------------------------------------------
 win.rig_page.connect_selected()
 until(lambda: ctx.rig.connected and ctx.rig.state.freq > 0, 3, "simulated radio connected")
-win.show_page("DIGI")
+win.show_page("MAP")
 dp = win.digi_page
-dp.set_mode("PKT")
+assert "PKT" not in dp.mode_btns                     # packet is worked from the MAP page now
 until(lambda: ctx.audio.running, 3, "audio running")
-pk = dp.pkt
-fits(pk.tools_btn, "TOOLS")
-assert pk.tools_btn.text() == "TOOLS" and not ctx.settings.get("aprs_digi")
+pk = win.map_page
+pk.tune_aprs()
+until(lambda: (ctx.rig.state.freq, ctx.rig.state.mode) == (144_390_000, Mode.FM), 3, "on the APRS frequency")
+fits(pk.aprs_btn, "MY APRS")
+assert pk.aprs_btn.text() == "MY APRS" and not ctx.settings.get("aprs_digi")
+open_tools = lambda: PacketTools(win, pk).exec()
 heard = ax25.Frame("APRS", "K1ABC-9", ["WIDE1-1", "WIDE2-1"], b"!3707.74N/08404.98W>on the way")
 sent = []
 real_transmit = ctx.audio.transmit
 ctx.audio.transmit = lambda samples: (sent.append(np.array(samples)), real_transmit(samples))[1]
-pk.heard.emit(heard)
+pk.heard.emit(heard, False)
 pump(0.5)
 assert not sent                                      # off: nothing is repeated
 
@@ -145,19 +148,19 @@ def tools(dlg):
     dlg.grab().save(os.path.join(out, "packet_tools.png"))
 
 
-in_dialog(pk.tools_btn.click, PacketTools, tools)
-assert ctx.settings.get("aprs_digi") == "fill" and pk.tools_btn.text() == "DIGI ON"
+in_dialog(open_tools, PacketTools, tools)
+assert ctx.settings.get("aprs_digi") == "fill" and pk.aprs_btn.text() == "DIGI ON"
 heard2 = ax25.Frame("APRS", "K1ABC-9", ["WIDE1-1", "WIDE2-1"], b"!3707.80N/08404.90W>a little further")
-pk.heard.emit(heard2)
+pk.heard.emit(heard2, False)
 until(lambda: len(sent) == 1 and ctx.rig.state.ptt, 3, "the packet was sent again")
 dem = ax25.Demodulator()
 again = dem.feed(sent[0]) + dem.feed(np.zeros(2400, np.float32))
 print("repeated as", str(again[0]), flush=True)
 assert again[0].path == ["N0ABC*", "WIDE2-1"] and again[0].source == "K1ABC-9" and again[0].info == heard2.info
-assert "[DIGI] repeated for K1ABC-9" in pk.rx_view.toPlainText()
+assert any("[DIGI] repeated for K1ABC-9" in l for l in pk.packets)
 until(lambda: not ctx.audio.tx_active and not ctx.rig.state.ptt, 10, "back to receive")
-pk.heard.emit(ax25.Frame("APRS", "K1ABC-9", ["W2XYZ*", "WIDE1-1"], heard2.info))    # the same packet by another way
-pk.heard.emit(ax25.Frame("APRS", "K1ABC-9", ["WIDE2-2"], b"!other"))              # not a fill-in's to repeat
+pk.heard.emit(ax25.Frame("APRS", "K1ABC-9", ["W2XYZ*", "WIDE1-1"], heard2.info), False)   # the same packet by another way
+pk.heard.emit(ax25.Frame("APRS", "K1ABC-9", ["WIDE2-2"], b"!other"), False)             # not a fill-in's to repeat
 pump(0.6)
 assert len(sent) == 1 and pk.repeated == 1
 
@@ -169,13 +172,14 @@ def iss(dlg):
     dlg._iss()
 
 
-in_dialog(pk.tools_btn.click, PacketTools, iss)
+in_dialog(open_tools, PacketTools, iss)
 until(lambda: (ctx.rig.state.freq, ctx.rig.state.mode) == (145_825_000, Mode.FM), 3, "radio on the ISS frequency")
-assert pk.path.currentData() == "ARISS" and ctx.settings.get("aprs_path") == "ARISS" and pk.tools_btn.text() == "TOOLS"
+assert ctx.settings.get("aprs_path") == "ARISS" and pk.aprs_btn.text() == "MY APRS"
+assert pk.can_send() == "", pk.can_send()        # the space station's frequency will do while the path is ARISS
 assert told("Set for the space station")
-pk.heard.emit(ax25.Frame("APRS", "N0ABC", ["RS0ISS*"], b"!3707.74N/08404.98W-Hertzmes"))
+pk.heard.emit(ax25.Frame("APRS", "N0ABC", ["RS0ISS*"], b"!3707.74N/08404.98W-Hertzmes"), False)
 pump(0.3)
-assert "REPEATED BY THE SPACE STATION" in pk.rx_view.toPlainText() and told("went up to the space station")
+assert any("REPEATED BY THE SPACE STATION" in l for l in pk.packets) and told("went up to the space station")
 ctx.audio.transmit = real_transmit
 
 # ---- a rotator and an SDR receiver: SET TRUE NORTH after a direction sweep -------------------------------------------

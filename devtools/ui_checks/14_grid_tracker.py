@@ -477,7 +477,7 @@ ctx.set_secure_enabled(True)
 pump(0.3)
 nav = win.rail_buttons
 print("with SECURE:", [(b.text(), b.height()) for b in nav], "KBD", win.kbd_btn.height(), flush=True)
-assert len(nav) == 7 and all(b.height() >= 44 for b in nav) and win.kbd_btn.height() >= 44
+assert len(nav) == 8 and all(b.height() >= 44 for b in nav) and win.kbd_btn.height() >= 44
 win.more_btn.click()
 pump(0.3)
 tiles = [win.nav.button(win.page_index[n]) for n in ("PROP", "GRID", "ROTOR", "SECURE", "SETUP")]

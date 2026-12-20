@@ -75,7 +75,8 @@ _CHECK = b"Hertzmes/backup/check/v1"
 
 # name in the data folder -> what it is, in the operator's words
 DOWNLOADS = {"sigid": "the signal database (SIGNALS page)", "terrain": "terrain downloads",
-             "streets": "street map downloads", "lotw_users.csv": "LoTW's list of users"}
+             "streets": "street map downloads", "lotw_users.csv": "LoTW's list of users",
+             "updates": "a fetched installer of a newer version"}
 MEDIA = {"recordings": "recordings", "clips": "clips kept on the SCAN page", "pictures": "pictures received"}
 
 

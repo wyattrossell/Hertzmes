@@ -159,9 +159,9 @@ data folder, never your real Hertzmes settings.
   banner), then fills the AIRCRAFT view from a stand-in for a HackRF on 1090 MHz; half a
   minute.
 
-- `26_packet.py` drives DIGI > PKT with the simulated radio: beacon, message, a message
-  for this station, AUTO ACK. Each transmission's audio is kept and played to the panel,
-  so what is checked is what went out; twenty seconds.
+- `26_packet.py`: packet work on the MAP page (it was DIGI > PKT until 2026-12-20): no PKT button
+  on DIGI, PACKET TOOLS and PACKETS HEARD in MY APRS, every packet in the radio's sound listed, and
+  a position at 9600 baud sent by the fast path and decoded again from what went out.
 
 - `27_map.py` drives the MAP page (APRS, ships, LISTEN 1090 with a stand-in source), the
   MORE page's tiles, GRID FROM GPS and the Morse switch; about fifteen seconds.
@@ -267,4 +267,10 @@ Checks of 8 and 9 December 2026 (each about half a minute unless said; all use s
 - `66_digi_tune.py`: the DIGI page's tuning window (the selected mode's button tapped again): bands and frequencies, the
   radio's band marked, a band tunes the radio, Morse allows for its tone, no window for SSTV and packet, no radio.
   A check that taps a mode button while that mode is already showing will now hang on this window: use `dp.set_mode()`.
+- `68_contacts.py`: MORE > CONTACTS: add, change, delete, groups made / renamed / deleted, a new group typed in the
+  contact window, search and the group filter, the chooser, TEXT A PHONE to one contact and to a group, CONTACTS in
+  a new mail message, names carried over from the old `aprs_phones` setting. Made-up numbers and addresses only.
+- `69_update_prompt.py`: the window for a newer version (against a stand-in for GitHub; the installer is never run):
+  REMIND ME TOMORROW / IN A WEEK, not during a transmission, a file with the wrong checksum refused, INSTALL NOW
+  fetches, starts the installer and closes the program, a copy run from the project folder is only told.
 A failed assertion in these ends with exit code 139 (a crash on the way out), not 1: any code but 0 is a failure.

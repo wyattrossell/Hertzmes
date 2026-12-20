@@ -340,7 +340,7 @@ logged = ctx.log.entries()
 day = contest.day(logged[0].ts)
 when = [time.strftime("%Y-%m-%d %H%M", time.gmtime(q.ts)) for q in logged]
 cab = (exports / "N0ABC-TEST-CW.log").read_text(encoding="utf-8").split("\n")
-assert cab == ["START-OF-LOG: 3.0", "CREATED-BY: Hertzmes 0.1.0", "CONTEST: TEST-CW", "CALLSIGN: N0ABC",
+assert cab == ["START-OF-LOG: 3.0", "CREATED-BY: Hertzmes 0.2.0", "CONTEST: TEST-CW", "CALLSIGN: N0ABC",
                "CATEGORY-OPERATOR: SINGLE-OP", "CATEGORY-BAND: 20M", "CATEGORY-MODE: CW", "CLAIMED-SCORE: 4",
                "GRID-LOCATOR: EM77", "OPERATORS: N0ABC",
                f"QSO: 14030 CW {when[0]} N0ABC         599    1      K1ABC         599    12",

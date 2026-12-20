@@ -69,19 +69,18 @@ def rows():
     return [mp.list.item(i).text() for i in range(mp.list.count())]
 
 
-# ---- reached from MORE ---------------------------------------------------------------------------------------------
+# ---- reached by the APRS button down the side -----------------------------------------------------------------------
 assert win.size().toTuple() == (853, 533)
+tile = win.nav.button(win.page_index["MAP"])
+assert tile in win.rail_buttons and tile.isVisible() and tile.height() >= 44 and tile.text() == "APRS"
 win.more_btn.click()
 pump(0.3)
-tile = win.nav.button(win.page_index["MAP"])
-assert tile.isVisible() and tile.height() >= 56 and "APRS, SHIPS AND AIRCRAFT" in tile.text()
-tl = tile.mapTo(win, QPoint(0, 0))
 last = win.nav.button(win.page_index["SETUP"])
 assert last.mapTo(win, QPoint(0, 0)).y() + last.height() <= win.height() - m, "a MORE tile runs off the screen"
 tile.click()
 pump(0.4)
 mp = win.map_page
-assert win.stack.currentWidget() is mp and win.more_btn.isChecked()
+assert win.stack.currentWidget() is mp and not win.more_btn.isChecked() and tile.isChecked()
 assert "Nothing with a position heard yet" in mp.info.text() and rows() == []
 for w in mp.findChildren(QPushButton):
     p = w.mapTo(win, QPoint(0, 0))
@@ -176,15 +175,11 @@ assert "26km" in rows()[0] and "50km" in rows()[1]                  # nearest fi
 assert "2 APRS  1 ships  0 planes." in mp.counts.text()
 assert [t.kind for t in mp.map.tracks].count(tracks.APRS) == 2
 
-# the PKT panel's own decodes come to the map as well
-win.show_page("DIGI")
-dp = win.digi_page
-dp.set_mode("PKT")
-pump(0.2)
+# a packet at 9600 baud, which only this page decodes, comes to the map as well, and into PACKETS HEARD
 moved = ax25.aprs_frame("PA3XYZ-9", ax25.position_info(52.31, 4.81, "/>", "on the A4"), [])
-dp.pkt.heard.emit(moved)
+mp.heard.emit(moved, True)
 pump(0.2)
-win.show_page("MAP")
+assert "PA3XYZ-9" in mp.packets[-1] and mp.packets[-1].endswith("(9600)")
 until(lambda: len(rows()) == 3, 3, "map refreshed")
 car_track = next(t for t in mp.map.tracks if t.key == "aprs:PA3XYZ-9")
 assert len(car_track.trail) == 2 and abs(car_track.lat - 52.31) < 0.01

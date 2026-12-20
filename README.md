@@ -28,9 +28,17 @@ Hertzmes is written and tested on Windows. The Linux package was installed and
 started on Ubuntu 24.04; radios, sound and rotators have not been tried there. The Mac packages have never
 been run on a Mac.
 
-Once a day, when there is a connection, the program asks GitHub whether a newer
-version has been published and says so in a banner if there is. The question names
-the program and its version and nothing else. Setting `update_check` switches it off.
+At every start, when there is a connection, the program asks GitHub whether a newer
+version has been published. The question names the program and its version and nothing
+else. When there is a newer one a window says so and asks: INSTALL NOW, REMIND ME
+TOMORROW or REMIND ME IN A WEEK (shut without choosing, it asks again at the next
+start). It never appears during a transmission. INSTALL NOW fetches the installer for
+this computer from the release on GitHub, checks its size and checksum, and on Windows
+starts Setup and closes Hertzmes while it installs (Setup offers to start it again);
+on Linux and on a Mac it says where the package is and how to run its installer. Your
+log, settings and keys are not touched. Nothing is fetched or installed without that
+button. A copy run from its project folder is only told. Setting `update_check`
+switches the whole thing off.
 
 The installers are made by `devtools/build_setup.py` into the `setup/` folder (see
 `setup/README.md`).
@@ -60,10 +68,10 @@ v2 board's Gerber files, `Component photos/`, `rotator_wiring.svg`) and
 
 ## What works now
 
-The buttons down the left side are the pages used all the time: RIG, DIGI, ALE, MSG, LOG
-and SAT. MORE opens the rest (SCAN, PROP, GRID, ROTOR, SETUP, and SECURE when it is switched
-on). That keeps every button on the side finger-sized on a 7-inch screen: at 853x533 they
-are 56 pixels high.
+The buttons down the left side are the pages used all the time: RIG, DIGI, ALE, APRS (the
+map page), MSG, LOG and SAT. MORE opens the rest (SCAN, PROP, GRID, ROTOR, SETUP, and SECURE
+when it is switched on). That keeps every button on the side finger-sized on a 7-inch screen:
+at 853x533 they are 50 pixels high.
 
 | Module | Status |
 | --- | --- |
@@ -72,7 +80,7 @@ are 56 pixels high.
 | LOG | Confirm-and-edit popup after each contact, filled in from the HamQTH callbook; callsign lookup; ADIF export; upload to HamQTH, QRZ, Club Log, eQSL, Wavelog/Cloudlog and LoTW |
 | SAT | Pass prediction, live az/el, rotor tracking (the antenna is turned to the rise bearing five minutes before a pass); each satellite's transponders with uplink, downlink and tone; Doppler correction of both, sent to a radio with CAT or given as dial prompts and a pass plan for a radio tuned by hand; LISTEN and TALK through the computer |
 | ROTOR | Yaesu GS-232A/B, Hamlib rotctld, Open Rotator (USB, Bluetooth, WiFi, Ethernet), tap-the-compass pointing |
-| DIGI | Waterfall; FT8 and FT4 with automatic contact sequencing and logging; JS8 (JS8Call-compatible) messaging with inbox, relay, stored mail and groups; PSK31 and RTTY keyboard modes; SSTV pictures (including PD120); PKT: 1200 baud packet and APRS on an FM radio (beacon, messages, acknowledgements) |
+| DIGI | Waterfall; FT8 and FT4 with automatic contact sequencing and logging; JS8 (JS8Call-compatible) messaging with inbox, relay, stored mail and groups; PSK31 and RTTY keyboard modes; SSTV pictures (including PD120). Packet and APRS are on the APRS button (the map page) |
 | SCAN | For an SDR receiver (HackRF, RTL-SDR) used by itself, receive only: a wide live waterfall, a HackRF swept across whole bands, the signals found listed and named from a frequency guide built into the program (no internet), tap to tune, listen in narrow FM, AM, broadcast FM, USB or LSB |
 | MSG | Winlink mail: inbox/outbox/sent, compose, send-receive over internet (telnet) or a VARA / ARDOP modem |
 | GATEWAY | SETUP > GATEWAY: this station as your own bridge between radio and ordinary e-mail, through your own mail account; answers over the internet, a VARA / ARDOP modem, or JS8 |
@@ -174,8 +182,7 @@ tuned by hand, or none connected) shows RADIO FREQ UNKNOWN in that colour.
 - INTERNET FEED (off until you switch it on) also shows stations from the APRS internet network round
   your place. It logs in with your callsign and asks for stations round your position rounded to about
   ten kilometres; it only receives.
-While the MAP page is open the radio's sound runs, so other stations' packets are decoded here without
-going to DIGI > PKT first.
+While the MAP page is open the radio's sound runs, so other stations' packets are decoded here: this page is where all packet work is done.
 
 **FOX page in numbered steps.** 1 THE FOX'S FREQUENCY: type it, or pick a saved one, a SCAN bookmark,
 or something SCAN found in the last two hours; the receiver is put on it (FM, or Morse below 30 MHz).
@@ -667,17 +674,16 @@ the radio itself, which the computer cannot reach (a data menu, the squelch, the
 NOTES on the RIG page shows them, and they come up once per connection when the DIGI page is
 first opened with that radio.
 
-## Packet radio and APRS (DIGI > PKT)
+## Packet radio and APRS (the APRS button)
 
-For an FM radio (the TH-9800 or a handheld on a sound interface, or any transceiver in
-FM): everything heard at 1200 baud is listed, BEACON sends this station's position (the
-middle of the grid square in SETUP), and a message goes to a callsign with SEND. The path
-is chosen beside BEACON: through digipeaters, one hop, direct, or through the space
-station (ARISS, on 145.825 MHz). A message addressed to this station comes up as a banner;
-AUTO ACK, off unless you switch it on, answers it with the acknowledgement its sender is
-waiting for. Message text goes through the armed protection like every other mode, and all
-of it is transmitted through the rig manager, so the TX watchdog applies. Written from the
-AX.25 and APRS specifications and tested in the simulator: nothing has been sent on the air.
+Packet used to be a mode of the DIGI page (PKT). Since December 2026 all of it is on the map
+page, which has a button of its own down the side, APRS: position, beacon, messages, texts to
+a telephone and objects as described under "MAP" below, and in MY APRS three things that came
+across from the old screen. PACKETS HEARD lists every packet the radio hears while the page
+shows, whatever it is (also packets that are not APRS, and what a digipeater repeated).
+PACKET TOOLS holds the DIGIPEATER, the SPEED (1200, or 9600 through a radio's 9600 data
+port) and SET UP FOR THE SPACE STATION. Everything is transmitted through the rig manager, so
+the TX watchdog applies, and message text goes through the armed protection.
 
 ## MAP: everything that says where it is
 
@@ -1465,11 +1471,11 @@ SET TRUE NORTH takes the real bearing (or the position) of the transmitter just 
 from the difference corrects every rotator bearing from then on (setting `rotor_north`;
 CLEAR removes it). A NOAA weather transmitter whose site you know is a good one to use.
 
-**Packet TOOLS (DIGI > PKT).** DIGIPEATER repeats what it hears, for an event or where there
+**PACKET TOOLS (APRS > MY APRS).** DIGIPEATER repeats what it hears, for an event or where there
 is no permanent digipeater: FILL-IN answers only WIDE1-1; FULL also WIDEn-N. It is off
 unless switched on, needs your callsign, never repeats the same packet twice in 30 seconds,
-and the button reads DIGI ON in red while it runs, because the station then transmits by
-itself. SET UP FOR THE SPACE STATION puts the radio on 145.825 MHz FM with ARISS as the
+and the MY APRS button reads DIGI ON in red while it runs, because the station then transmits
+by itself (only while the map page is showing). SET UP FOR THE SPACE STATION puts the radio on 145.825 MHz FM with ARISS as the
 path and says when the next pass is; a packet that comes back by way of the station is
 marked. SPEED chooses 1200 or 9600 baud. 9600 (G3RUH) needs the radio's DATA socket set to
 9600 and uses the sound card at its full 48 kHz; from an SDR it is decoded while that speed
@@ -1592,6 +1598,22 @@ A nickname is never transmitted and never stored in the log: what goes on the ai
 the log and to the online logbooks is always the callsign. One nickname belongs to one
 callsign, K1ABC/P counts as K1ABC, and a nickname may not look like a callsign (typing it
 could then mean either). They are kept in `nicknames.json` in the data folder.
+
+## Contacts: the address book (MORE > CONTACTS)
+
+CONTACTS is your address book: name, callsign, phone number, e-mail address and notes for
+each person, kept on this computer only (`contacts.json` in the data folder) and never
+transmitted. Tick groups such as FAMILY, TAC GROUP or EMERGENCY on a contact, or type a new
+group's name in the contact window; GROUPS on the page makes, renames and deletes groups, and
+deleting a group never deletes the people in it. SEARCH finds by name, callsign, number or
+address.
+
+In TEXT A PHONE (APRS > MESSAGES) and in a new mail message on the MSG page, the CONTACTS
+button fills the number or address from the book: one person, or everyone in a group. A text
+to a group goes to each member as a message of its own, one after another; a mail message to a
+group gets every member's address (for direct mail: every member's callsign). Members without
+the detail needed are left out and the window says how many. Names given to phone numbers
+before the address book existed are carried over.
 
 ## Mail gateway: your own radio-to-e-mail bridge
 

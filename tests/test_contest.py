@@ -332,7 +332,7 @@ def test_cabrillo_file_line_by_line():
     s, rows = general_session()
     assert c.cabrillo(s, list(reversed(rows)), "n0abc", "em77", ME).split("\n") == [
         "START-OF-LOG: 3.0",
-        "CREATED-BY: Hertzmes 0.1.0",
+        "CREATED-BY: Hertzmes 0.2.0",
         "CONTEST: TEST-CW",
         "CALLSIGN: N0ABC",
         "CATEGORY-OPERATOR: SINGLE-OP",
@@ -372,7 +372,7 @@ def test_adif_file_line_by_line():
     s, rows = general_session()
     assert c.adif(list(reversed(rows)), "N0ABC", "EM77").split("\n") == [
         "Hertzmes log export",
-        "<ADIF_VER:5>3.1.4 <PROGRAMID:8>Hertzmes<PROGRAMVERSION:5>0.1.0 <EOH>",
+        "<ADIF_VER:5>3.1.4 <PROGRAMID:8>Hertzmes<PROGRAMVERSION:5>0.2.0 <EOH>",
         "<CALL:5>K1ABC <QSO_DATE:8>20261208 <TIME_ON:6>140000 <BAND:3>20M <FREQ:9>14.030000 <MODE:2>CW "
         "<RST_SENT:3>599 <RST_RCVD:3>599 <CONTEST_ID:7>TEST-CW <STX:1>1 <SRX:2>12 <COMMENT:12>NR 001 / 012 "
         "<STATION_CALLSIGN:5>N0ABC <MY_GRIDSQUARE:4>EM77 <EOR>",

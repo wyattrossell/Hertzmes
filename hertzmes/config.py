@@ -248,6 +248,8 @@ DEFAULTS: dict[str, Any] = {
     "update_check": True,
     "update_checked_ts": 0,
     "update_url": "",             # only for tests: a stand-in for GitHub
+    "update_files": "",           # only for tests: the stand-in's address for installer files
+    "update_snooze_until": 0,     # Unix time: no reminder of a newer version before this (REMIND ME TOMORROW / IN A WEEK)
     "rotor": {"type": "none", "port": "", "baud": 9600, "host": "127.0.0.1:4533"},
 }
 
