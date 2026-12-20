@@ -1934,6 +1934,19 @@ address book and the update window in it. The 0.1.0 files are still in `setup/` 
 The packet move, the APRS rail button, CONTACTS and the update window were committed and pushed with it.
 `gh` is installed and logged in on this laptop (older sections that say it is not are history).
 
+RELEASE v0.2.0 IS ON GITHUB (2026-12-20, night; the user: "I will update the Releases unless you can do this as
+well"): made with `gh release create v0.2.0 --target main` on commit 3cf7a83 with the five files; GitHub calls it
+Latest. Asked through `updates.latest()` afterwards (the first time this code met GitHub with a real release): 0.2.0,
+the right file for each system, GitHub DOES give `digest` (sha256) for each file, and the Setup.exe's checksum there
+equals the file built here. So a 0.1.0 copy will be told of 0.2.0 (its old banner, no window); the window itself
+will first show when a release above 0.2.0 exists. NOT DONE: the window's INSTALL NOW against the real release.
+THE USER HAD ALREADY MADE A RELEASE on 2026-12-13, tag `v1`, with the 0.1.0 installers of that day ("There is no
+release yet" in older sections was wrong from then on). It was left alone. ITS TAG READS AS VERSION 1, HIGHER THAN
+0.2.0: harmless while a newer release is marked Latest (the check asks only for the latest), but if the latest were
+ever deleted, every copy would be offered `v1`. The user was told; renaming that tag is theirs to decide.
+`updates.kind` / `asset_for` take `sys.platform` names (win32, linux, darwin), not `platform.system()` ones.
+To publish the next one: raise the version (and the three files above), build, commit, push, `gh release create`.
+
 ### CONTACTS: the address book with groups (built 2026-12-20, late, by a helper)
 
 The user: "for the phone texting and email we need to add a address book that keep the name, number, email,
