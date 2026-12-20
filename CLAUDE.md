@@ -1944,6 +1944,8 @@ THE USER HAD ALREADY MADE A RELEASE on 2026-12-13, tag `v1`, with the 0.1.0 inst
 release yet" in older sections was wrong from then on). It was left alone. ITS TAG READS AS VERSION 1, HIGHER THAN
 0.2.0: harmless while a newer release is marked Latest (the check asks only for the latest), but if the latest were
 ever deleted, every copy would be offered `v1`. The user was told; renaming that tag is theirs to decide.
+RENAMED at the user's word the same night: that release is now tag `v0.1.0` on the same commit, and tag `v1` is gone.
+`Elk yagi antenna mount.stl` (the user's, in the v0.3 printed-parts folder) was added to the repository then too.
 `updates.kind` / `asset_for` take `sys.platform` names (win32, linux, darwin), not `platform.system()` ones.
 To publish the next one: raise the version (and the three files above), build, commit, push, `gh release create`.
 
