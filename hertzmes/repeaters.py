@@ -92,12 +92,14 @@ def carriers(db: np.ndarray, centre: float, rate: float, min_snr: float = 12.0) 
 
 class ToneMeter:
     """Finds the CTCSS tone in an FM signal from its discriminator output (48,000 samples a
-    second). Feed it a couple of seconds, then ask."""
+    second), or from a radio's receive sound at another rate. Feed it a couple of seconds,
+    then ask."""
 
     RATE = 48_000
     LOW = 1_000                 # the rate it works at: the tones are all under 255 Hz
 
-    def __init__(self):
+    def __init__(self, rate: int = 48_000):
+        self.RATE = int(rate)
         self._kept: list[np.ndarray] = []
         self._part = np.zeros(0, np.float32)
         self._sum, self._n = 0.0, 0
@@ -127,15 +129,30 @@ class ToneMeter:
         if self.seconds < least_s:
             return None
         x = np.concatenate(self._kept)
+        # A radio is dead silent while its squelch is shut: only the stretch with sound in it is
+        # looked at, or a one-second repeater tail would be lost in the seconds of nothing round it.
+        n = self.LOW // 20
+        if len(x) >= 2 * n:
+            loud = np.sqrt(np.mean(x[:len(x) // n * n].reshape(-1, n) ** 2, axis=1)) > 1e-4
+            if loud.any() and not loud.all():
+                first, last = int(np.argmax(loud)), len(loud) - int(np.argmax(loud[::-1]))
+                x = x[first * n:last * n]
+                if len(x) < 0.3 * self.LOW:
+                    return 0.0
         x = x - x.mean()
         spec = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
         hz = np.fft.rfftfreq(len(x), 1.0 / self.LOW)
         band = (hz >= 60.0) & (hz <= 260.0)
         if not band.any() or spec[band].max() <= 0:
             return 0.0
-        floor = float(np.median(spec[band]))
-        peak = int(np.argmax(np.where(band, spec, 0.0)))
-        if spec[peak] < 40.0 * max(floor, 1e-20):        # 16 dB over what else is down there
+        # A radio's sound output is weaker the lower the pitch (its own filter), so each part of
+        # the spectrum is judged against what is round it, not against the whole 60 to 260 Hz.
+        width = max(3, int(round(12.0 / (hz[1] - hz[0]))))
+        pad = np.pad(spec, width, mode="edge")
+        local = np.array([np.median(pad[i:i + 2 * width + 1]) for i in range(len(spec))])
+        ratio = np.where(band, spec / np.maximum(local, 1e-30), 0.0)
+        peak = int(np.argmax(ratio))
+        if ratio[peak] < 40.0:                           # 16 dB over what else is down there
             return 0.0
         # the exact frequency, from the peak and its neighbours
         a, b, c = np.log(spec[peak - 1] + 1e-30), np.log(spec[peak] + 1e-30), np.log(spec[peak + 1] + 1e-30)
@@ -143,6 +160,179 @@ class ToneMeter:
         f = float(hz[peak] + shift * (hz[1] - hz[0]))
         best = min(TONES, key=lambda t: abs(t - f))
         return best if abs(best - f) <= max(0.9, 0.006 * best) else 0.0
+
+
+def channels(bands, covers=None) -> list:
+    """Every repeater channel of the bands asked for, lowest first within each band: what a
+    radio is stepped through. `covers` is (low Hz, high Hz) of each stretch the radio can
+    receive; None = everything."""
+    out = []
+    for band in bands:
+        for name, lo, hi, _off in SEGMENTS:
+            if name != band:
+                continue
+            raster = 12_500 if lo >= 400 else 5_000
+            for k in range(int(round((hi - lo) * 1e6 / raster)) + 1):
+                hz = int(round(lo * 1e6)) + k * raster
+                if covers is None or any(a <= hz <= b for a, b in covers):
+                    out.append(hz)
+    return out
+
+
+def steady_noise(x: np.ndarray, rate: int = 12_000) -> bool:
+    """Is this receive sound nothing but hiss? A squelch set low opens on noise and on carriers
+    too weak to quiet it, and what comes out then is the receiver's own hiss: as loud in one
+    twentieth of a second as in the next, and spread across the whole sound. Speech rises and
+    falls, and a beep, a Morse identification or a steady tone stands out of the spectrum."""
+    x = np.asarray(x, np.float64)
+    n = int(rate * 0.05)
+    frames = x[:len(x) // n * n].reshape(-1, n)
+    if len(frames) < 8:
+        return False
+    db = 10 * np.log10(np.mean(frames ** 2, axis=1) + 1e-14)
+    live = db > db.max() - 25                    # (the radio is silent once its squelch has shut)
+    if live.sum() < 8:
+        return False
+    if float(np.mean(np.abs(db[live] - np.median(db[live])) < 2.0)) < 0.85:
+        return False                             # it rises and falls: somebody is there
+    m = 1024
+    y = frames[live].reshape(-1)
+    if len(y) < 4 * m:
+        return True
+    segs = y[:len(y) // m * m].reshape(-1, m) * np.hanning(m)
+    spec = (np.abs(np.fft.rfft(segs, axis=1)) ** 2).mean(axis=0)
+    hz = np.fft.rfftfreq(m, 1.0 / rate)
+    # against what is round it, as for the tone: a radio's hiss is not equally loud at every pitch
+    pad = np.pad(spec, 12, mode="edge")
+    local = np.array([np.median(pad[i:i + 25]) for i in range(len(spec))])
+    band = (hz >= 300) & (hz <= 3000)
+    return bool((spec[band] / np.maximum(local[band], 1e-30)).max() < 8.0)
+
+
+class RadioFinder:
+    """Finding repeaters with an FM radio that has no spectrum to look at: the radio is stepped
+    from channel to channel, and where its squelch opens it stays and the tone is measured
+    from its sound at once (a repeater may only be up for a second or two). No Qt, no radio:
+    whoever drives it tunes the radio to `want`, calls `tick` with what the radio reports and
+    `sound` with its receive sound.
+
+    A strong station opens the squelch on the channels beside its own as well, so after
+    listening the channels above are tried, and the station is put in the middle of the busy
+    ones. More busy channels in a row than one station can open are passed over, and a dozen
+    in a row means the radio's squelch is open (`open_squelch`): nothing can be found until
+    the operator closes it. A channel whose sound is only hiss is not counted as a station;
+    `noise` counts those (many of them: the squelch wants turning up a little)."""
+
+    SETTLE_S = 0.45             # on a new channel before its squelch is believed (longer than one poll)
+    MEASURE_S = 2.6
+    WIDEST = 5                  # more busy channels than this in a row is not one station
+    OPEN = 12                   # this many in a row: the squelch is open
+
+    def __init__(self, chans: list, rate: int = 12_000):
+        self.chans = list(chans)
+        self.rate = rate
+        self.i = 0
+        self.passes = 0
+        self.state = "step"                      # step | measure (listening) | edge (how wide is it) | skip
+        self.open_squelch = False
+        self.noise = 0                           # times the squelch opened on nothing but hiss
+        self._heard: list = []                   # the sound while listening
+        self._run: list[int] = []                # indexes of the busy channels of the station in hand
+        self._tone = 0.0
+        self._on_since: float | None = None      # since when the radio has been on `want`
+        self._meter: ToneMeter | None = None
+
+    @property
+    def want(self) -> int:
+        return self.chans[self.i]
+
+    def sound(self, block) -> None:              # any thread
+        m = self._meter
+        if m is not None:
+            block = np.asarray(block, np.float32)
+            m.feed(block)
+            self._heard.append(block.copy())
+
+    def _advance(self) -> None:
+        self.i += 1
+        if self.i >= len(self.chans):
+            self.i, self.passes = 0, self.passes + 1
+        self._on_since = None
+
+    def _next_is_beside(self) -> bool:
+        j = self.i + 1
+        return j < len(self.chans) and self.chans[j] - self.chans[self.i] <= 12_500
+
+    def _done(self):
+        """The station in hand has been listened to and its width is known."""
+        run, self._run = self._run, []
+        self.state = "step"
+        return self.chans[run[(len(run) - 1) // 2]], self._tone, len(run) > 1
+
+    def tick(self, now: float, tuned: int, busy: bool | None):
+        """Returns (channel Hz, tone Hz or 0.0, sure of the channel) when a station has been
+        found and listened to, else None. Not sure of the channel: only one channel was seen
+        busy, so a strong station that stopped in the meantime may be one channel higher."""
+        if tuned != self.want or busy is None:
+            self._on_since = None
+            return None
+        if self._on_since is None:
+            self._on_since = now
+            if self.state == "step":             # listening starts on arrival: a repeater's tail can be under a second
+                self._heard = []
+                self._meter = ToneMeter(self.rate)
+            return None
+        if self.state == "measure":
+            if now - self._on_since < self.MEASURE_S:
+                return None
+            meter, self._meter = self._meter, None
+            self._tone = meter.result(0.5) or 0.0
+            heard, self._heard = self._heard, []
+            hiss = not self._tone and bool(heard) and steady_noise(np.concatenate(heard), self.rate)
+            self.noise += hiss
+            if hiss or (not busy and not self._tone):    # only noise, or gone too soon to say anything about it
+                self._run, self.state = [], "step"
+                self._advance()
+                return None
+            if busy and self._next_is_beside():
+                self.state = "edge"
+                self._advance()
+                return None
+            found = self._done()
+            self._advance()
+            return found
+        if now - self._on_since < self.SETTLE_S:
+            return None
+        if self.state == "skip":                 # past something too wide to be one station
+            self._skipped = self._skipped + 1 if busy else 0
+            if self._skipped >= self.OPEN - self.WIDEST:
+                self.open_squelch = True
+            if not busy or not self._next_is_beside():
+                self.state = "step"
+            self._advance()
+            return None
+        if self.state == "edge":
+            if busy:
+                self._run.append(self.i)
+                if len(self._run) > self.WIDEST:
+                    self._run, self.state, self._skipped = [], "skip", 0
+                    self._advance()
+                    return None
+                if self._next_is_beside():
+                    self._advance()
+                    return None
+            found = self._done()
+            self._advance()
+            return found
+        if busy:                                 # the squelch has opened: listen now, before it shuts
+            self._run = [self.i]
+            if self._meter is None:
+                self._heard, self._meter = [], ToneMeter(self.rate)
+            self.state, self._on_since = "measure", now
+            return None
+        self._meter = None
+        self._advance()
+        return None
 
 
 @dataclass

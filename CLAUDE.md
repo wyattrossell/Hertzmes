@@ -1694,8 +1694,8 @@ they had looked at the SWR was not said at first.
     (rms 30 of 127); with no antenna at all it hears nothing whatever the gain.
   - The radio was LEFT on 14.0956 MHz, DIGI, split OFF.
 - STILL TO DO with this radio: PSK Reporter "hears me", the RTTY / PSK31 / SSTV trial.
-- ALL OF THE DIGI WORK AFTER d75aac1 (tuning window, keyer-only Morse, the refusals, SSTV mode recognition
-  below) IS NOT COMMITTED: the user had not asked.
+- The DIGI work after d75aac1 (tuning window, keyer-only Morse, the refusals, SSTV mode recognition below)
+  was committed with the TM-V71A work as 7e2ad26.
 - Unanswered offer: a switch that answers an FT8 / FT4 caller automatically when not calling CQ.
 
 ## SSTV: the mode is recognised by itself (built 2026-12-19, NEVER MET A REAL SSTV SIGNAL)
@@ -1769,8 +1769,114 @@ them to A-band; the HackRF with its small antenna as witness. Permission was for
   no spot set): they were told. They saw nothing of themselves on an APRS website even at high power,
   from indoors: no digipeater or gateway is known to hear this station yet. Next: the antenna outside.
 - Windows had made the Digirig its default speaker and microphone again; put back to the Realtek devices.
-- STILL TO DO on this radio: a packet decoded from another station; a beacon repeated by a digipeater; the
-  RIG / DIGI pages by hand; VOICE; menu 517 options 2 and 3; SAT retuning; memories.
+- STILL TO DO on this radio: the RIG / DIGI pages by hand; VOICE; menu 517 options 2 and 3; SAT retuning;
+  memories. (Packets from other stations and a digipeated beacon: done the next evening, below.)
+
+### The J-pole on a 33-foot mast (2026-12-20 UTC): APRS WORKS BOTH WAYS
+
+The user: "I have attached the j-pole antenna on top of a 33 foot mast and connected it to the TM-V71A. lets
+test APRS and repeater finding and decoding of tones." (Taken as the word that an antenna is on, for that
+occasion.) The HackRF was not connected.
+- RECEIVE: five minutes on 144.390 through the real window (scratch data, MAP page): several dozen packets
+  decoded, positions, weather, objects and messages, from and through N1DTA-12, KY4KY-3, KB4KY, KG4LKY-2,
+  KM4TEC, NZ4K-1 and others. Squelch open, hiss -20 dBFS. FIRST PACKETS FROM OTHER STATIONS DECODED BY HERTZMES.
+- TRANSMIT: `KN4VFF>APZHMZ,WIDE1-1,WIDE2-1:>Hertzmes test`, TX level 35, Windows playback 1 percent. Two at
+  LOW power (5 W): not repeated in 40 s each (the channel is busy; a collision is as likely as weakness).
+  One at MEDIUM (10 W, `PC 0,1`): nine seconds later the radio's own receive sound held it THREE times,
+  repeated by N1DTA-12, then by KM4TEC and by KY4KY-3, and the MAP page's decoder showed "KN4VFF: status
+  Hertzmes test". A DIGIPEATER HEARS AND REPEATS THIS PROGRAM'S PACKETS. Power put back to LOW.
+  Whether it reached an internet gateway (aprs.fi) was not looked at: the user can see that on a website.
+- The squelch can be read and set by CAT: `SQ 0` answers `SQ 00` (the level alone, two hex digits),
+  `SQ 0,05` sets band A. Found at 00 (the user had opened it for packets); 03 still read busy on 144.390,
+  05 quiet. LEFT AT 05 on band A for the repeater search: THE DATA SOCKET'S SOUND IS GATED BY THE SQUELCH,
+  so weak packets are lost at 05. Band B's was 0A, untouched.
+
+### FIND REPEATERS with the TM-V71A itself (built that night; no SDR needed)
+
+The finder of 2026-11-24 needs an SDR and the HackRF was not connected, so a second way was built:
+- `repeaters.channels(bands, covers)` (every repeater channel: 5 kHz raster, 12.5 kHz on 70 cm),
+  `repeaters.RadioFinder` (no Qt: `want`, `tick(now, tuned, busy)` -> (channel, tone, sure), `sound(block)`,
+  `open_squelch`, `noise`), `repeaters.steady_noise(x, rate)`, `ToneMeter(rate)` (12,000 for a radio's sound)
+  and its peak is now judged against the spectrum round it (a radio's sound output falls away below 260 Hz:
+  100 Hz is about 23 dB under 500 Hz on this radio's DATA socket).
+- `RepeatersPage._start_radio` / `_tick_radio` / `_radio_busy` / `_sound`: used when no SDR is the receive side
+  and the radio reports its squelch (`extra["bands"][rx]["busy"]`: only the TM-V71 does). It holds the sound
+  engine as "repeaters", steps `rig.set_freq` every 100 ms tick, and searches ONLY THE BAND THE RADIO'S MAIN
+  SIDE IS ON (each side of this radio stays on its band by CAT).
+- ON THE RADIO: about 0.8 channels a second, 213 channels on 2 m, a pass in four and a half minutes.
+- LEARNED ON THE RADIO, in this order: (1) looking for the edges of a busy stretch first and listening second
+  lost every station (gone within three seconds): it now listens the moment the squelch opens, then tries
+  the channels above and takes the middle. (2) At squelch 05 the squelch opens on plain hiss (weak carriers,
+  noise) several times a pass, at exactly the open-squelch level (-20 dBFS, steady to a decibel): four
+  such "repeaters" were listed. `steady_noise` (loudness steady in 50 ms pieces and nothing standing out of
+  the spectrum) now throws those out, and the page says to turn the squelch up after three of them.
+- MY CHOICES: a station is kept when its tone was measured, or it is still there after 2.6 s and its sound is
+  not hiss; a station seen on one channel only is "not sure" and its channel is corrected the first time it
+  is seen across its whole width; a digital repeater (DMR, C4FM) sounds like hiss through an FM radio and is
+  therefore not listed.
+- Tests in `tests/test_repeaters.py` (seven more). Check 36 passes.
+- TWO TEN-MINUTE RUNS ROUND MIDNIGHT LOCAL FOUND NO REPEATER TRANSMITTING: the stepping and the hiss check
+  are seen on the radio, THE TONE MEASUREMENT HAS NOT MET A REAL REPEATER. The user's CHIRP file gives the
+  answers to check against (146.925 tone 88.5, 147.150 / 145.350 TSQL 103.5, 146.700 TSQL 79.7, 146.940 67.0).
+  The user then wrote their file into the radio with the PROGRAM page themselves ("2. is done and working":
+  so the page's WRITE has met the real radio, by their account) and said to start the tone test. A scratch
+  script (`tone_listen.py`: band A on 146.925, shift down, tone 88.5 by FO; measures each squelch opening;
+  never keys) was started and the user asked to key the microphone; THE RADIO'S BATTERY RAN OUT before
+  anything was measured and the user said to pause until morning. The script was stopped without putting
+  band A back: IT MAY STILL BE ON 146.925 WITH SHIFT AND TONE (found on 144.390 simplex), squelch 05.
+  Unknown too: whether 88.5 Hz survives the DATA socket's roll-off well enough (the test is that measurement).
+- THE TONE IS READ FROM A REAL REPEATER (the next morning, 13:24 UTC; radio recharged, squelch 06 / 07 set by
+  the user). Band A on 146.925, shift down, tone 88.5; THE USER keyed the microphone three times (I keyed
+  nothing) and said they heard the repeater. `tone_listen2.py` (scratch) kept 75 s of the DATA socket's sound:
+  three openings of 0.73 to 0.76 s each, a quiet carrier at about -56 dBFS, a crash at -20 as the squelch
+  shuts, dead silence (-88) otherwise. In each one a line at 141.2 to 141.4 Hz, 30 to 41 dB over what is
+  round it: `ToneMeter` says 141.3 all three times. SO THE DATA SOCKET CARRIES THE SUB-AUDIBLE TONE WELL
+  ENOUGH, and this repeater sends 141.3 Hz on its output while it opened for 88.5 on its input (or needs
+  none: RepeaterBook's row has the Tone column empty). NOT CHECKED against anything else: the radio's own
+  tone scan (F, then TONE held) would confirm 141.3.
+- What that changed: the tail is shorter than a second, so `RadioFinder` now starts its meter the moment it
+  arrives on a channel (not after the squelch has been believed), asks for half a second, and
+  `ToneMeter.result` looks only at the stretch that has sound in it (a radio is dead silent with its
+  squelch shut; with the window over 2.6 s of mostly nothing the tail was lost). The recorded tails played
+  through `RadioFinder` at seven different timings: (146.925, 141.3) every time. A test holds a made-up tail
+  of that shape. NOT DONE: FIND REPEATERS itself catching it live (it has to be on the channel in that
+  three quarters of a second: luck, unless somebody is talking).
+
+### MORE > PROGRAM: memory channels the way CHIRP does it (built 2026-12-20, by a helper)
+
+The user gave a RepeaterBook export in CHIRP layout (`Downloads\RB-chirp-2612192301.csv`, 19 repeaters) and
+asked for "another Tab in the more section for radio programming the same way chirp does". THAT FILE MUST
+NEVER GO INTO THE REPOSITORY (RepeaterBook's rules; the repository is public): tests use made-up rows.
+- ON THE REAL RADIO first (my scratch script, empty channels 996 to 999, cleared afterwards): `ME nnn` reads
+  16 fields or `N`; a write in Hamlib's layout is answered with a bare `ME` and reads back the same except
+  that the transmit step comes back 0; `ME nnn,C` clears; `MN` names are six characters, case kept, a longer
+  one is cut; a frequency off the step sent with it is refused; EVERY odd split with a transmit frequency in
+  field 14 was refused (5 kHz and 6.25 kHz steps alike); 53.41 MHz refused; 121.5 AM with lock-out taken.
+  The first 30 channels and 100, 200, 500, 998, 999 were all empty: the radio has no memories stored.
+- Driver: `cmd_me_read`, `cmd_me_clear`, `cmd_mn_read`, `parse_me`, `DCS_CODES` (FROM MEMORY; the radio took
+  number 101), `MEMORIES`, `NAME_LEN`, `TmV71Rig.read_memory` / `read_memories(first, last, progress)` /
+  `store_memory(ch, fo, name, lockout)` / `clear_memory`. The pretend radio answers as the real one did.
+  `RigManager.ask(name, *args, done=fn)`: like `do`, with `done(result, error)` called on the rig thread.
+- `hertzmes/codeplug.py` (no Qt): `Channel`, `read_csv` / `write_csv` (CHIRP's own column order is from
+  memory), `Plug` (`codeplug.json`), `from_repeaters`, `Profile` (`TMV71`, `FILE`), `problem`, `to_radio`,
+  `from_radio`, `split_as_shift` (an odd split becomes a shift when its gap is within 200 Hz of a multiple of
+  50 kHz: RepeaterBook writes 146.4126 for 146.4125). `hertzmes/ui/pages_program.py` (`ProgramPage`,
+  `open_file(path, replace)`, `page.folder`, `HowDialog`). MORE has 18 tiles and still fits.
+- The user's file through it: 16 of 19 fit the TM-V71A; not the two digital rows (DV, DIG) nor 53.410 MHz.
+  RepeaterBook leaves the Tone column empty on some rows that list 88.5: those are written with no tone, as
+  the file says. Four are named "Elizab" after the cut to six letters.
+- MY CHOICES, told to the user: WRITE never empties a memory that is not on the list; nothing on the page
+  keys or retunes; a channel outside the amateur bands may be stored for listening (only a shifted transmit
+  frequency is checked, and `RigManager` still refuses to key there).
+- Tests `tests/test_codeplug.py` (22), check `67_program.py`. 1,675 tests: 1,674 passed and the old flake
+  `test_direct.py::test_a_station_calling_through_the_modem_is_served` failed again (line 369).
+- NOT DONE ON THE RADIO: the page's own READ and WRITE (only the pretend radio); the user's file has not been
+  written to the radio: that needs their word. Not built: other radios by cable (Baofeng and TYT clone
+  protocols: CHIRP's drivers are GPL and could be ported), emptying memories from the page, bank / group
+  settings, DTCS polarity, the D710's APRS settings.
+- LESSON OF THAT NIGHT: a Python script that edits a project file must open it with `newline=""` (or as
+  bytes). Text mode turned six LF files into CRLF and made every line look changed; put right before commit.
+  Most files are LF, eleven are CRLF (`git ls-files --eol`): keep each as it is.
 
 ## SCAN and ALE changed places (2026-12-10)
 

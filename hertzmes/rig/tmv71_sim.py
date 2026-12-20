@@ -114,18 +114,28 @@ class TmV71Sim:
         if len(a) == 1 and len(a[0]) == 3:
             ch = int(a[0])
             return "ME " + ",".join(self.memories[ch]) if ch in self.memories else "N"
+        if len(a) == 2 and len(a[0]) == 3 and a[1] == "C":       # clear (as the real radio answered, 2026-12-20)
+            ch = int(a[0])
+            self.names.pop(ch, None)
+            return f"ME {a[0]}" if self.memories.pop(ch, None) is not None else "N"
         widths = (3, 10, 1, 1, 1, 1, 1, 1, 2, 2, 3, 8, 1, 10, 1, 1)
         if len(a) != 16 or any(len(x) != w for x, w in zip(a, widths)):
             return "?"
         ch, freq = int(a[0]), int(a[1])
         if not any(lo <= freq <= hi for band in COVER for lo, hi in band) or int(a[3]) > 2 or int(a[8]) > 41:
             return "N"
-        self.memories[ch] = list(a)
-        return "ME " + ",".join(a)
+        if freq % STEPS[int(a[2], 16)] or int(a[13]):            # off the step, or an odd split: the real radio refused
+            return "N"
+        self.memories[ch] = list(a[:14]) + ["0", a[15]]          # (the transmit step comes back 0)
+        return "ME"
 
     def _mn(self, a):
-        if len(a) != 2 or len(a[0]) != 3 or not 1 <= len(a[1]) <= 6:
+        if len(a) == 1 and len(a[0]) == 3:
+            ch = int(a[0])
+            return f"MN {a[0]},{self.names.get(ch, '')}" if ch in self.memories else "N"
+        if len(a) != 2 or len(a[0]) != 3 or not a[1]:
             return "?"
+        a = [a[0], a[1][:6]]                     # the real radio cuts a longer name
         self.names[int(a[0])] = a[1]
         return "MN " + ",".join(a)
 

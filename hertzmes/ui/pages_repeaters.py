@@ -50,6 +50,8 @@ class RepeatersPage(QWidget):
         self._meter = repeaters.ToneMeter()
         self._lock = threading.Lock()
         self._listening = False
+        self._finder: repeaters.RadioFinder | None = None      # set while a radio (not an SDR) is being stepped
+        self._asked, self._asked_at = 0, 0.0
 
         self.list = QListWidget()
         self.list.setObjectName("decodes")       # one-width letters, so the columns line up
@@ -131,9 +133,9 @@ class RepeatersPage(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self._view_changed()
-        self.status.setText("Connect an SDR receiver on the RIG page, then FIND REPEATERS: it watches the repeater "
-                            "parts of the bands and measures the tone of each one that comes up. Leave it running: "
-                            "a repeater is only found while it is transmitting.")
+        self.status.setText("Connect an SDR receiver or a Kenwood TM-V71A on the RIG page, then FIND REPEATERS: it "
+                            "watches the repeater parts of the bands and measures the tone of each one that comes "
+                            "up. Leave it running: a repeater is only found while it is transmitting.")
 
     # ---- the list ------------------------------------------------------------------------------------
     def in_directory(self) -> bool:
@@ -261,11 +263,10 @@ class RepeatersPage(QWidget):
         if self.finding:
             self._stop("Stopped.")
             return
-        if not self.ctx.sdr_rx():
-            self.ctx.error("Finding repeaters needs an SDR receiver: connect one on the RIG page (a preset of maker "
-                           "SDR).")
-            return
         bands = [b for b in (self.bands.currentData() or "").split(",") if b]
+        if not self.ctx.sdr_rx():
+            self._start_radio(bands)
+            return
         rate = float(sdr.HACKRF_RATE if self.ctx.settings.get("sdr_kind") == "hackrf" else sdr.RATE)
         self._windows = repeaters.windows(bands, rate)
         self._w = -1
@@ -285,6 +286,11 @@ class RepeatersPage(QWidget):
         self.finding = False
         self.timer.stop()
         self._state = "idle"
+        if self._finder is not None:
+            self._finder = None
+            if self._sound in self.ctx.audio.monitors:
+                self.ctx.audio.monitors.remove(self._sound)
+            self.ctx.release_audio("repeaters")
         if self._listening:
             self._listening = False
             self.ctx.sdr.remove_sink(self._quiet)
@@ -316,8 +322,91 @@ class RepeatersPage(QWidget):
         self._state, self._since = "settle", time.monotonic()
         self.status.setText(f"A carrier on {ch / 1e6:.4f} MHz: measuring its tone.")
 
+    # ---- finding with a radio that has no spectrum: stepped channel by channel -------------------------------
+    def _radio_busy(self):
+        """Is the radio's squelch open on the side it listens on? None: it does not say."""
+        extra = self.ctx.rig.state.extra or {}
+        try:
+            return extra["bands"][extra["rx"]]["busy"]
+        except (KeyError, IndexError, TypeError):
+            return None
+
+    def _sound(self, block) -> None:             # the sound engine's thread
+        f = self._finder
+        if f is not None:
+            f.sound(block)
+
+    def _start_radio(self, bands) -> None:
+        rig = self.ctx.rig
+        if not rig.connected or self._radio_busy() is None:
+            self.ctx.error("Finding repeaters needs an SDR receiver, or a radio that reports its squelch (the Kenwood "
+                           "TM-V71A): connect one on the RIG page.")
+            return
+        extra = rig.state.extra or {}
+        if extra.get("data_rx") not in (None, extra.get("rx")):
+            self.ctx.error("The radio's sound comes from its other band (menu 517, the DATA band): the tones could "
+                           "not be measured. Make the DATA band the one this program tunes, then try again.")
+            return
+        # each side of this radio stays on the band it is on: that band is the one searched
+        here = next((b for b, lo, hi in (("2 m", 136e6, 174e6), ("70 cm", 400e6, 524e6))
+                     if lo <= rig.state.freq <= hi), "")
+        chans = repeaters.channels([b for b in bands if b == here])
+        if not chans:
+            self.ctx.error(f"The radio is on {here or 'another band'}, which is not among the bands chosen here. Put "
+                           "the side it listens on onto the band to search (F, BAND SEL on the radio), or choose "
+                           "that band above.")
+            return
+        self._finder = repeaters.RadioFinder(chans)
+        self._band_here = here
+        self._asked = 0
+        self.finding = True
+        self.find_btn.setText("STOP")
+        p = rig.preset
+        self.ctx.hold_audio("repeaters")
+        if not self.ctx.audio.running:
+            self.ctx.audio.scene = None
+            self.ctx.audio.start(p.rx_in, p.audio_out, sim=p.model.protocol == "sim")
+        self.ctx.audio.monitors.append(self._sound)
+        self.timer.start(100)
+
+    def _tick_radio(self) -> None:
+        f, rig = self._finder, self.ctx.rig
+        if not rig.connected:
+            self._stop("The radio went away.")
+            return
+        now = time.monotonic()
+        if f.want != self._asked or (int(rig.state.freq) != f.want and now - self._asked_at > 3.0):
+            self._asked, self._asked_at = f.want, now
+            rig.set_freq(f.want)
+        found = f.tick(now, int(rig.state.freq), self._radio_busy())
+        if f.open_squelch:
+            self._stop("The radio's squelch is open, so every channel looks busy. Turn its squelch up until the "
+                       "hiss just stops, then FIND REPEATERS again.")
+            return
+        if found:
+            ch, tone, sure = found
+            r = self.book.note(ch, tone or None, 0.0, timesync.now())
+            if sure and r.out != ch and not r.name:      # seen across its whole width this time: this is its channel
+                r.out, r.offset = int(ch), repeaters.standard_offset(ch) or 0
+                self.book.save()
+            self._fill()
+            self.ctx.info(f"Repeater on {r.out / 1e6:.4f} MHz" + (f", tone {r.tone:.1f} Hz" if r.tone else
+                                                                ", no tone heard on its output"))
+        if f.state == "measure":
+            self.status.setText(f"Somebody on {f.want / 1e6:.4f} MHz: listening for its tone.")
+        elif f.state == "edge":
+            self.status.setText(f"Somebody round {f.want / 1e6:.4f} MHz: finding the middle of it.")
+        else:
+            self.status.setText(f"Stepping the radio through {self._band_here}: {f.want / 1e6:.4f} MHz (pass "
+                                f"{f.passes + 1}). {len(self.book.items)} found so far."
+                                + (f" The squelch has opened on plain noise {f.noise} times: turn the radio's "
+                                   "squelch up a little." if f.noise >= 3 else ""))
+
     def _tick(self) -> None:
         if not self.finding:
+            return
+        if self._finder is not None:
+            self._tick_radio()
             return
         if not self.ctx.sdr_rx():
             self._stop("The receiver went away.")

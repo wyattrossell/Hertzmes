@@ -137,6 +137,24 @@ class RigManager(QObject):
             self._event(f"{name} {' '.join(str(a) for a in args)}".strip())
         self._q.put(job)
 
+    def ask(self, name: str, *args, done=None, **kwargs) -> None:
+        """Like `do`, for something that gives an answer (reading a radio's memories): `done(result,
+        error)` is called ON THE RIG THREAD when it is over, with error "" when it worked. Whoever
+        asks passes the answer to the screen through a signal of its own."""
+        def job():
+            try:
+                fn = getattr(self._need_rig(), name, None)
+                if fn is None:
+                    raise RigError("this radio cannot do that from here")
+                result = fn(*args, **kwargs)
+            except RigError as e:
+                if done is not None:
+                    done(None, str(e))
+                raise
+            if done is not None:
+                done(result, "")
+        self._q.put(job)
+
     @property
     def keys_cw(self) -> bool:
         """True when the connected radio can key real Morse itself from text."""

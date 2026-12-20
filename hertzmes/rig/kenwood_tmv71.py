@@ -23,7 +23,10 @@ TX and RX. What it showed:
     on the band it is on. Both sides took 5 kHz and 6.25 kHz steps.
   * A short exchange takes about 32 ms and an FO line about 86 ms (read) or 122 ms (set) at
     9600 baud, so one poll is about 270 ms.
-Not tried on the radio: ME and MN (writing memories), DCS, the D710.
+Memories on the real radio (2026-12-20): ME read, write and clear (`ME nnn,C`) and MN work as written here;
+a frequency that does not fit the step sent with it is refused, and so is everything tried with a
+transmit frequency in the fourteenth field (an odd split): such a channel is stored as a shift with its
+own offset instead. Names: six characters, capitals and small letters kept. Not tried: DCS on the air, the D710.
 
 The radio has no command that reads its S-meter: all it will say is whether each band's
 squelch is open (BY).
@@ -178,15 +181,53 @@ def parse_menu_data(payload: str) -> tuple[int, int, int] | None:
 def cmd_me_set(channel: int, fo: Fo, lockout: int = 0) -> str:
     # ME: one memory channel. Sixteen fields: channel(3), then the same twelve as FO after its band
     # (frequency, step, shift, reverse, tone, CTCSS, DCS, tone no, CTCSS no, DCS no, offset, mode),
-    # then transmit frequency Hz(10, zero unless it is an odd split), transmit step(1), lock-out(1).
-    # The widths are Hamlib's (tmd710.c, push_me), as reported 2026-11-23. NOT TRIED ON A RADIO.
+    # then transmit frequency Hz(10, sent as zero: the radio refused every odd split tried), transmit
+    # step(1), lock-out(1). The widths are Hamlib's (tmd710.c, push_me). ON THE RADIO 2026-12-20: taken
+    # and read back the same, except that the transmit step comes back 0.
     return (f"ME {channel:03d},{fo.freq:010d},{fo.step:X},{fo.shift},{fo.reverse},{fo.tone},{fo.ctcss},{fo.dcs},"
             f"{fo.tone_no:02d},{fo.ctcss_no:02d},{fo.dcs_no:03d},{fo.offset:08d},{fo.mode},{0:010d},{fo.step:X},"
             f"{lockout}")
 
 
+def cmd_me_read(channel: int) -> str:
+    return f"ME {channel:03d}"                       # answer: the sixteen fields, or N for an empty channel
+
+
+def cmd_me_clear(channel: int) -> str:
+    return f"ME {channel:03d},C"                     # answer: ME nnn (N when it was empty already)
+
+
 def cmd_mn_set(channel: int, name: str) -> str:
-    return f"MN {channel:03d},{name}"                # a memory's name (six characters on this radio; FROM MEMORY)
+    return f"MN {channel:03d},{name}"                # a memory's name: six characters (the radio cuts a longer one)
+
+
+def cmd_mn_read(channel: int) -> str:
+    return f"MN {channel:03d}"                       # answer: MN nnn,name (N for an empty channel)
+
+
+def parse_me(payload: str) -> tuple[int, Fo, int]:
+    """(channel, what is stored, lock-out) from the part of an ME answer after "ME "."""
+    p = [x.strip() for x in payload.split(",")]
+    if len(p) != 16:
+        raise RigError(f"the radio's ME answer has {len(p)} fields, not 16: {payload!r}")
+    try:
+        fo = Fo(0, int(p[1]), int(p[2], 16), int(p[3]), int(p[4]), int(p[5]), int(p[6]), int(p[7]),
+                int(p[8]), int(p[9]), int(p[10]), int(p[11]), int(p[12]))
+        return int(p[0]), fo, int(p[15])
+    except ValueError:
+        raise RigError(f"the radio's ME answer is not numbers: {payload!r}") from None
+
+
+# The 104 standard DCS codes, in the order radios number them (0 = 023). FROM MEMORY of the usual
+# list (Hamlib's common_dcs_list has the same); the radio took number 101 on 2026-12-20.
+DCS_CODES = (23, 25, 26, 31, 32, 36, 43, 47, 51, 53, 54, 65, 71, 72, 73, 74, 114, 115, 116, 122, 125, 131, 132,
+             134, 143, 145, 152, 155, 156, 162, 165, 172, 174, 205, 212, 223, 225, 226, 243, 244, 245, 246, 251,
+             252, 255, 261, 263, 265, 266, 271, 274, 306, 311, 315, 325, 331, 332, 343, 346, 351, 356, 364, 365,
+             371, 411, 412, 413, 423, 431, 432, 445, 446, 452, 454, 455, 462, 464, 465, 466, 503, 506, 516, 523,
+             526, 532, 546, 565, 606, 612, 624, 627, 631, 632, 654, 662, 664, 703, 712, 723, 731, 732, 734, 743,
+             754)
+MEMORIES = 1000             # channels 0 to 999
+NAME_LEN = 6
 
 
 def parse_fo(payload: str) -> Fo:
@@ -529,6 +570,57 @@ class TmV71Rig(TransportRig):
                 self._ask(cmd_mn_set(int(channel), label))
             except RigError:
                 pass                             # the frequency is stored; a name is a nicety
+
+    def read_memory(self, channel: int):
+        """What is in a memory channel: (Fo, lock-out, name), or None when it is empty."""
+        try:
+            _ch, fo, lock = parse_me(self._ask(cmd_me_read(int(channel))))
+        except RadioRefused:
+            return None
+        try:
+            name = self._ask(cmd_mn_read(int(channel))).partition(",")[2]
+        except RigError:
+            name = ""
+        return fo, lock, name
+
+    def read_memories(self, first: int, last: int, progress=None) -> dict:
+        """Every memory from `first` to `last` that holds something: {channel: (Fo, lock-out, name)}.
+        `progress(channel)` is called as it goes and may return True to stop."""
+        out = {}
+        for ch in range(int(first), int(last) + 1):
+            got = self.read_memory(ch)
+            if got is not None:
+                out[ch] = got
+            if progress is not None and progress(ch):
+                break
+        return out
+
+    def store_memory(self, channel: int, fo: Fo, name: str = "", lockout: int = 0) -> None:
+        """Write a memory channel exactly as given (the frequency must fit the step in it). One
+        that could transmit outside the amateur bands is refused here, before the radio is asked."""
+        if not 0 <= int(channel) < MEMORIES:
+            raise RigError("memory channels are 0 to 999")
+        for f in transmit_freqs(fo)[1:]:         # (a receive-only frequency may be stored: only a shift is checked)
+            if not in_ham_band(f):
+                raise RigError(f"memory {channel} not written: it would transmit on {f / 1e6:.4f} MHz, outside "
+                               f"{HAM_TEXT}")
+        try:
+            self._ask(cmd_me_set(int(channel), fo, 1 if lockout else 0))
+        except RadioRefused:
+            raise RigError(f"the radio would not take memory {channel} ({fo.freq / 1e6:.4f} MHz): outside what "
+                           "it receives, or off its tuning steps") from None
+        label = "".join(ch for ch in name if ch.isalnum() or ch in " -/")[:NAME_LEN]
+        if label:
+            try:
+                self._ask(cmd_mn_set(int(channel), label))
+            except RigError:
+                pass                             # the frequency is stored; a name is a nicety
+
+    def clear_memory(self, channel: int) -> None:
+        try:
+            self._ask(cmd_me_clear(int(channel)))
+        except RadioRefused:
+            pass                                 # it was empty already
 
     def split_off(self) -> None:
         """Transmit on the band that is being received again."""

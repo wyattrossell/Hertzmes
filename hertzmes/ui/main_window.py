@@ -20,7 +20,7 @@ MORE_TEXT = {"PROP": "PROP\nPROPAGATION FORECAST", "GRID": "GRID\nSTATIONS HEARD
              "WSPR": "WSPR\nWEAK BEACONS, ON A MAP", "SPOTS": "SPOTS\nDX CLUSTER AND PARKS",
              "CONTEST": "CONTEST\nCONTESTS, PARKS, SUMMITS", "ALE": "ALE\nFIND THE CHANNEL THAT WORKS",
              "TERRAIN": "TERRAIN\nHILLS AND LINE OF SIGHT", "PLAN": "PLAN\nCOMM PLAN (PACE)",
-             "NET": "NET\nRUN A NET, ICS-309",
+             "NET": "NET\nRUN A NET, ICS-309", "PROGRAM": "PROGRAM\nRADIO MEMORY CHANNELS",
              "ROTOR": "ROTOR\nTURN THE ANTENNA", "SECURE": "SECURE\nSECURED MESSAGING",
              "SETUP": "SETUP\nRADIOS, STATION, SDR"}
 MORE_COLUMNS = 3
@@ -29,7 +29,7 @@ MORE_COLUMNS = 3
 EXTRA_PAGES = (("WSPR", "pages_wspr", "WsprPage"), ("SPOTS", "pages_spots", "SpotsPage"),
                ("CONTEST", "pages_contest", "ContestPage"), ("ALE", "pages_ale", "AlePage"),
                ("TERRAIN", "pages_terrain", "TerrainPage"), ("PLAN", "pages_plan", "PlanPage"),
-               ("NET", "pages_net", "NetPage"))
+               ("NET", "pages_net", "NetPage"), ("PROGRAM", "pages_program", "ProgramPage"))
 
 from .. import __version__, timesync
 from . import sound_ui, theme

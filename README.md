@@ -1357,6 +1357,14 @@ it to the list with the offset that part of the band uses. Leave it running: a r
 only found while it is transmitting, and many send no tone on their output at all (the list
 says "no tone" then; NAME lets you put in the one you know). The list is kept between runs.
 
+Without an SDR, a Kenwood TM-V71A can do the search itself. FIND REPEATERS then steps the
+radio through every repeater channel of the band it is on (a pass over 2 m takes a few
+minutes), and where the radio's squelch opens it stays for a moment and measures the tone
+from the radio's sound. Two things it needs: the radio's squelch closed (turned up until the
+hiss just stops; with it open every channel looks busy, and the program says so), and the
+DATA band (menu 517) on the side the program tunes. It searches the band that side is on:
+for the other band, change it on the radio (F, BAND SEL) and start again.
+
 - WRITE TO THE RADIO stores the 2 m and 70 cm ones in a Kenwood TM-V71A's memory channels
   (from the channel you give), each with its shift, offset, tone and a six-letter name.
   Nothing that would transmit outside 144-148 / 430-450 MHz is written.
@@ -1366,8 +1374,32 @@ says "no tone" then; NAME lets you put in the one you know). The list is kept be
 - TUNE TO IT puts the connected radio on the repeater's output.
 
 The band segments are the ARRL band plan's; the 70 cm offsets (+5 MHz on 442-445, -5 MHz on
-447-450) are the usual ones, from memory. Tested with a stand-in receiver and the pretend
-TM-V71A only. The memory-write command's layout is Hamlib's and has not met the radio.
+447-450) are the usual ones, from memory. The SDR search has only met a stand-in receiver.
+The search with the TM-V71A has stepped the real radio, but no repeater was transmitting
+at the time, so no tone has been measured from a real one yet. Writing, reading and
+clearing memory channels has been tried on a real TM-V71A (December 2026).
+
+## Programming a radio's memories (MORE > PROGRAM)
+
+PROGRAM is a memory-channel editor in the manner of the CHIRP programming software.
+
+- OPEN FILE reads a CHIRP CSV file, including the files RepeaterBook exports in CHIRP
+  layout. Rows that cannot be read are skipped and named.
+- The table lists the channels. One marked ! cannot go into the chosen radio (a digital
+  repeater, a frequency the radio does not cover, a tone it does not have): tap it to see
+  why.
+- ADD, EDIT, DELETE, UP and DOWN change the list; FROM REPEATERS brings in what the
+  REPEATERS page found by listening. The list is kept between runs.
+- With a Kenwood TM-V71A or TM-D710 connected by its PC cable, READ FROM RADIO fetches the
+  memories in the range you give, and WRITE TO RADIO first tells you what will happen, then
+  stores the channels that fit. It never empties a memory that is not on the list.
+- SAVE FILE writes a CHIRP file in `Documents\Hertzmes`, which CHIRP can load for the
+  radios Hertzmes cannot program itself (Baofeng, TYT and the rest).
+
+What the TM-V71A does with a channel: names are six characters; a repeater with an odd
+split is stored as a shift of its own size (the radio takes no separate transmit
+frequency over the cable), which works when the split is a multiple of 50 kHz. Nothing on
+this page transmits or retunes the radio.
 
 ## Weather balloons
 

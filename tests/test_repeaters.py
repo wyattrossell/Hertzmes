@@ -150,3 +150,122 @@ def test_the_carriers_exact_frequency_comes_from_listening_to_it():
     m.feed(d)
     assert m.offset_hz == pytest.approx(2400, abs=30) and m.result() == 88.5
     assert rp.snap(146_937_500 + m.offset_hz) == 146_940_000             # which settles which channel it is on
+
+
+# ---- finding with a radio that is stepped channel by channel (no spectrum) -------------------------------
+def _drive(finder, air, seconds, tone_of=None):
+    """Play the part of the radio and the page: `air` is {channel Hz: True while it transmits}."""
+    found, now, tuned = [], 0.0, 0
+    rng = np.random.default_rng(1)
+    while now < seconds and not finder.open_squelch:
+        tuned = finder.want                                  # the radio goes where it is asked
+        busy = any(abs(tuned - hz) <= reach for hz, reach in air.items())
+        if busy:                                             # somebody talking: louder and softer by turns
+            t = np.arange(1200) / 12_000 + now
+            talk = (0.05 + 0.3 * abs(np.sin(2 * np.pi * 1.7 * now))) * rng.normal(0, 1, 1200)
+            finder.sound((talk + (0.2 * np.sin(2 * np.pi * tone_of * t) if tone_of else 0)).astype(np.float32))
+        got = finder.tick(now, tuned, busy)
+        if got:
+            found.append(got)
+        now += 0.1
+    return found
+
+
+def test_channels_are_the_repeater_parts_of_the_band_on_its_raster():
+    two = rp.channels(["2 m"])
+    assert two[0] == 145_200_000 and two[-1] == 147_390_000 and 146_940_000 in two and 146_520_000 not in two
+    assert all(hz % 5_000 == 0 for hz in two)
+    seventy = rp.channels(["70 cm"])
+    assert 444_125_000 in seventy and 442_012_500 in seventy
+    assert rp.channels(["2 m", "70 cm"], covers=[(144e6, 148e6)]) == two
+
+
+def test_a_stepped_radio_finds_a_repeater_in_the_middle_of_its_busy_channels_and_reads_its_tone():
+    f = rp.RadioFinder(rp.channels(["2 m"]))
+    # a strong repeater opens the squelch 5 kHz either side as well; a weak one only on its own channel
+    found = _drive(f, {146_940_000: 5_000, 147_120_000: 0}, 400.0, tone_of=100.0)
+    assert (146_940_000, 100.0, True) in found and (147_120_000, 100.0, False) in found
+    assert {hz for hz, _t, _s in found} == {146_940_000, 147_120_000}
+    assert f.passes >= 1 and not f.open_squelch
+
+
+def test_a_stepped_radio_with_no_tone_to_hear_says_none_and_an_open_squelch_is_noticed():
+    f = rp.RadioFinder(rp.channels(["2 m"]))
+    assert _drive(f, {145_310_000: 0}, 120.0)[0] == (145_310_000, 0.0, False)
+    f = rp.RadioFinder(rp.channels(["2 m"]))
+    assert _drive(f, {146_000_000: 5_000_000}, 120.0) == [] and f.open_squelch
+
+
+def test_the_tone_is_found_in_a_radio_s_sound_that_is_weak_at_low_pitch():
+    rng = np.random.default_rng(3)
+    t = np.arange(12_000 * 3) / 12_000
+    hiss = rng.normal(0, 0.05, len(t))
+    spec = np.fft.rfft(hiss)
+    hz = np.fft.rfftfreq(len(t), 1 / 12_000)
+    spec *= np.minimum(1.0, (hz / 300.0) ** 2)               # the radio's own filter: 12 dB an octave below 300 Hz
+    x = np.fft.irfft(spec, len(t)) + 0.004 * np.sin(2 * np.pi * 88.5 * t)
+    m = rp.ToneMeter(12_000)
+    m.feed(x.astype(np.float32))
+    assert m.result() == 88.5
+    m = rp.ToneMeter(12_000)
+    m.feed(np.fft.irfft(spec, len(t)).astype(np.float32))
+    assert m.result() == 0.0
+
+
+def test_a_station_that_stops_while_it_is_listened_to_is_kept_if_its_tone_was_heard():
+    f = rp.RadioFinder(rp.channels(["2 m"]))
+    found, now, up_until = [], 0.0, None
+    while now < 60 and not found:
+        tuned = f.want
+        if tuned == 145_310_000 and up_until is None:
+            up_until = now + 2.0                             # a two-second tail, from the moment it is met
+        busy = tuned == 145_310_000 and up_until is not None and now < up_until
+        if busy:
+            t = np.arange(1200) / 12_000 + now
+            f.sound((0.2 * np.sin(2 * np.pi * 79.7 * t)).astype(np.float32))
+        got = f.tick(now, tuned, busy)
+        if got:
+            found.append(got)
+        now += 0.1
+    assert found == [(145_310_000, 79.7, False)]
+
+
+def test_a_squelch_that_opens_on_hiss_is_not_a_station():
+    rng = np.random.default_rng(5)
+    hiss = rng.normal(0, 0.1, 12_000 * 3)
+    assert rp.steady_noise(hiss)
+    t = np.arange(len(hiss)) / 12_000
+    assert not rp.steady_noise(hiss * (0.2 + abs(np.sin(2 * np.pi * 2 * t))))        # speech rises and falls
+    assert not rp.steady_noise(0.01 * hiss + 0.2 * np.sin(2 * np.pi * 1000 * t))     # a steady tone
+    assert not rp.steady_noise(np.concatenate([hiss[:12_000] * 0.02, np.zeros(24_000)]) +
+                               np.where((t * 8).astype(int) % 2, 0.2 * np.sin(2 * np.pi * 800 * t), 0))   # Morse
+    f = rp.RadioFinder(rp.channels(["2 m"]))
+    found, now = [], 0.0
+    while now < 60:
+        busy = f.want == 145_310_000
+        if busy:
+            f.sound(rng.normal(0, 0.1, 1200).astype(np.float32))
+        got = f.tick(now, f.want, busy)
+        found += [got] if got else []
+        now += 0.1
+    assert found == [] and f.noise == 1
+
+
+def test_a_repeater_tail_under_a_second_is_enough_for_its_tone():
+    # as the Radcliff repeater did on 2026-12-20: three quarters of a second of quiet carrier with the
+    # tone under it, a crash as the squelch shuts, then the radio's dead silence
+    rng = np.random.default_rng(9)
+    t = np.arange(int(12_000 * 0.75)) / 12_000
+    tail = 0.004 * np.sin(2 * np.pi * 141.3 * t) + rng.normal(0, 0.001, len(t))
+    tail[-240:] += rng.normal(0, 0.1, 240)
+    sound = np.concatenate([np.zeros(6_000), tail, np.zeros(12_000 * 5)]).astype(np.float32)
+    f = rp.RadioFinder([146_925_000] * 100)
+    now, found = 0.0, []
+    while now < 5.0:
+        i = int(now * 12_000)
+        block = sound[i:i + 1200]
+        f.sound(block)
+        got = f.tick(now, f.want, bool(np.abs(block).max() > 1e-4))
+        found += [got] if got else []
+        now += 0.1
+    assert found == [(146_925_000, 141.3, False)]
