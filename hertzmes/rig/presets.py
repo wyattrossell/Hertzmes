@@ -49,6 +49,7 @@ class Preset:
     pace_ms: int = 0         # a pause after each command sent
     hamlib_id: int = 0       # a Hamlib rig number to use (for "Hamlib, by its rig number")
     hamlib_args: str = ""    # extra words for rigctld's command line
+    tx_level: int = 0        # this radio's own transmit sound level, percent; 0 = the general setting
 
     @property
     def model(self) -> models.RadioModel:
@@ -119,6 +120,16 @@ class PresetStore:
             return False
         if p.favorite != bool(on):
             p.favorite = bool(on)
+            self.save()
+        return True
+
+    def set_tx_level(self, name: str, percent: int) -> bool:
+        """Keep this radio's own transmit sound level. False when there is no such radio."""
+        p = self.get(name)
+        if p is None:
+            return False
+        if p.tx_level != int(percent):
+            p.tx_level = int(percent)
             self.save()
         return True
 

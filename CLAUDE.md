@@ -1652,14 +1652,125 @@ they had looked at the SWR was not said at first.
     the line and pressing ANSWER. Check 04 does it with the mouse (in a script a double click must be a
     click and then `mouseDClick`). NOT TRIED WITH A FINGER: the list has touch scrolling (`QScroller`) and
     whether a double tap gets through it on a touch screen is not known.
+  - Then they asked what tunes the radio for a mode on the DIGI page (nothing did) and said yes to a fix.
+    BUILT: `hertzmes/digifreq.py` (`DIALS`, `bands`, `dial`, `band_of`, `nearest_band`, `on_frequency`; THE
+    FREQUENCIES ARE FROM MEMORY, 60 m left out, the user was told) and in `pages_digi.py` `DigiTune`,
+    `DigiPage._mode_tapped`, `tune_window`, `tune_band`; setting `digi_band`. MY CHOICE, told to the user
+    beforehand as a band box and then changed: the control row has only 21 px to spare at 853 px, so there
+    is no box; TAPPING THE MODE'S OWN BUTTON A SECOND TIME opens the window. Changing mode never moves the
+    radio; a note says when it is off the mode's usual frequency. For CW the dial is the tone's pitch
+    (`DigiPage.freq`) below the calling frequency. Tests `tests/test_digifreq.py`, check `66`. A CHECK THAT
+    TAPS A MODE BUTTON WHILE THAT MODE IS SHOWING NOW HANGS on the modal window: 11, 16, 17 and 18 did
+    (FT8 is the mode at a fresh start) and use `set_mode` now. NOT TRIED ON A RADIO.
+  - The user completed and logged an FT8 contact themselves in the running program (their words).
+  - JS8 ON THE AIR, through the program (scratch data, 22:40 UTC, 14.078 MHz): one heartbeat sent (13.7 s),
+    and W7SUA's acknowledgement decoded by Hertzmes ("W7SUA: KN4VFF HEARTBEAT SNR -13"). Nothing was
+    heard in the 75 s before it (a quiet band). `tune_band` on the real radio: 14.078 DATA-U, then
+    frequency and mode set and read back four times (40 m and 20 m, DATA-U, USB, CW): all reached.
+  - MORSE ON THE QMX. Its own keyer (CW mode, `KY`, 20 WPM, "TEST DE KN4VFF KN4VFF" on 14.0615): the HackRF
+    recording has 54 clean elements, dits 56 ms, and the program's own Morse decoder reads the text back.
+    SO THE QMX KEYER COMMANDS WORK. As a TONE in its digital mode the same text put out ONE element (the
+    first dah, 180 ms) and then nothing for the rest of the 11.7 s: the QMX leaves transmit at the first
+    gap in the sound and does not come back while CAT still says transmit. PUT RIGHT: `DigiPage.
+    keyer_only()` (a `full_audio` radio with a keyer): the CW panel refuses tone Morse with an explanation,
+    and the tuning window puts such a radio in CW mode on the calling frequency itself (no pitch offset).
+    Seen on the radio afterwards: refused in DATA-U; tuned to 14.060 CW; "TEST DE KN4VFF" read back off
+    the air. Transmissions that day on 14.0615, 14.060 (one element) and 14.060.
+  - The radio was LEFT on 14.074 MHz DATA-U, split off (found on 7.171 DATA-L, where the user had left it).
+  - The user: "if the radio is not capable of performing certain function, give a warning to the user with
+    explination." BUILT: `DigiPage.radio_cannot(kind)` (a `full_audio` radio: PSK31 and PKT refused with the
+    reason, before keying), `radio_may_not(kind)` (RTTY, SSTV, ALE: a caution once per connection,
+    `_doubt_told`), `transmit(samples, lead_ms, fast, kind="")`; every caller names its kind (keyboard
+    panels, SSTV, packet panel, `packet_radio`, MAP, FOX, ALE). Changing to a mode the radio cannot send
+    says so at once. THAT RTTY, SSTV AND ALE ARE ONLY CAUTIONED IS BECAUSE NOBODY KNOWS: the on-air trial
+    (`qmx_modes.py` in the scratch folder: RTTY, PSK31, 9 s of SSTV, watched by the HackRF) was not run,
+    the user's own Hertzmes held COM3. Run it when the port is free and turn each caution into a refusal
+    or into nothing.
+  - Still not tried on the QMX: PSK Reporter "hears me", the S-meter, the trial above.
   - 1,628 tests; in the full run the old flake `test_direct.py::test_a_station_calling_through_the_modem_
     is_served` failed once more at its line 369 (so the lock of 2026-12-09 did not cure it) and its file
     passed alone. Checks 04 and 15 pass.
   - HackRF as a witness: `-a 0 -l 16 -g 20` suits a 5 W transmitter in the same room with the antenna on
     (rms 30 of 127); with no antenna at all it hears nothing whatever the gain.
   - The radio was LEFT on 14.0956 MHz, DIGI, split OFF.
-- STILL TO DO with this radio: an FT8 contact, JS8, CW by the
-  keyer, PSK Reporter "hears me".
+- STILL TO DO with this radio: PSK Reporter "hears me", the RTTY / PSK31 / SSTV trial.
+- ALL OF THE DIGI WORK AFTER d75aac1 (tuning window, keyer-only Morse, the refusals, SSTV mode recognition
+  below) IS NOT COMMITTED: the user had not asked.
+- Unanswered offer: a switch that answers an FT8 / FT4 caller automatically when not calling CQ.
+
+## SSTV: the mode is recognised by itself (built 2026-12-19, NEVER MET A REAL SSTV SIGNAL)
+
+The user: "for the SSTV. I want the program to auto-detect and switch to the correct mode, robot or scottie,
+etc..." Header (VIS) detection for all eight modes was already there. Added:
+- `sstv.Decoder._find_lines` (switch `Decoder.auto`, on): with no header, `LINES_NEED` (5) sync pulses of a
+  mode's own length, one of its lines apart (1 ms and 0.1 percent), pitch within 90 Hz of 1200, and at
+  least `LINES_PICTURE` (0.9) of the time between them at picture pitch (1420 to 2400 Hz), name the mode;
+  reception starts at the next line as a manual start does, `_tune` taken from the pulses. Events
+  `("start", name)` then `("joined", name)`. An idle decoder now keeps `LINES_KEEP_S` (4.6 s) of sound,
+  looked at twice a second.
+- THE PICTURE TEST IS THERE FOR A REASON: without it FT8 stations round 1200 Hz, or noise through a narrow
+  filter there, gave a false start every two seconds (measured). With it: none in ten minutes each of
+  white noise, SSB-filtered noise, narrow noise at 1200, FT8-like tones, a warbling tone. Voice was not
+  tried (no recording here).
+- All eight modes joined 20 lines in are named and lose 9 lines or fewer more; in noise it still works at
+  sigma 0.15 against amplitude 0.5, and the four slow modes give up at 0.3.
+- `SstvPanel._detected`: both mode boxes (receive and transmit) follow the mode being received (the
+  transmit box not while transmitting); a note says when the start was missed. MY CHOICE, told to the
+  user: the transmit mode follows too, so an answer is in the other station's mode.
+- Tests in `tests/test_sstv.py` (12 more), check `09` passes. 14.230 MHz with the QMX would be the
+  first real trial (receive only).
+
+## TM-V71A on the air through the program (2026-12-19 / 20 UTC): PACKETS GO OUT, AND A FAULT IN EVERY RADIO'S TRANSMIT SOUND WAS FOUND
+
+The user: TM-V71A connected (Digirig on COM10, "a large whip antenna"), "you may transmit", menu 517 set by
+them to A-band; the HackRF with its small antenna as witness. Permission was for that occasion.
+- As found: DATA band A (MU field 38 = 0), 1200 baud, both bands LOW power. Band B refuses a 2 m frequency
+  by CAT (the banner explains: F, BAND SEL on the radio). `tmv71_rx_band` is "A" now (it was "B").
+- THE FAULT: Windows throws away the last 15 to 20 ms of sound given to an output stream when the stream is
+  closed (sounddevice `with` block, raw WASAPI). The HackRF's recording of the first packet matched the
+  program's own sound bit for bit up to 0.700 s of 0.721 and then stopped, carrier still up: the closing
+  flag never left the radio, so NO RECEIVER COULD HAVE DECODED ANY PACKET THIS PROGRAM EVER SENT THROUGH A
+  REAL SOUND CARD (the handheld's "very clear" packets of 2026-12-05 were judged by ear). FT8, JS8 and WSPR
+  did not suffer (their ends carry nothing a decoder needs). PUT RIGHT: `audio.TX_TAIL_S` (0.12 s of
+  silence after every transmission's sound, in `AudioEngine._tx_real`). After it the HackRF recording
+  decodes with the program's own demodulator: `KN4VFF>APZHMZ,WIDE1-1,WIDE2-1:>Hertzmes test`. The
+  simulator never showed it: only a second receiver did.
+- DEVIATION, measured with the HackRF and SET at the user's word. A ladder of plain tones (146.580, Windows
+  playback level of "Speakers (USB Audio Device)" at 1 percent = -35.5 dB) gave, while linear: 2200 Hz
+  deviates 9,770 Hz x amplitude, 1200 Hz 4,980 Hz x amplitude (the radio's own 5.8 dB of pre-emphasis),
+  and the limiter holds everything at about 4.2 kHz. At the 47 percent it had stood at since 2026-12-01
+  EVERY `tx_level` from 5 to 50 was deep in the limiter (both tones flattened to about 3 kHz and 4.5 kHz
+  overshoot at each tone change; packets still decoded). LEFT AT: Windows level 1 percent, `tx_level` 35
+  (was 80) in the user's settings = about 3.1 kHz on the high tone, 1.6 on the low, 3.8 kHz peak; a packet
+  sent that way decodes off the air. 1 percent is the lowest step Windows has: this interface is very hot
+  for this radio's 1200-baud input. `tmv71_rx_band` set to "A"; the preset's note says all this.
+  THE LEVEL IS KEPT PER RADIO NOW (built that night at the user's word): `Preset.tx_level` (0 = the general
+  `tx_level` setting), `PresetStore.set_tx_level`, `Ctx.tx_level()` / `Ctx.set_tx_level()` (the connected
+  radio's own; with none connected, the general setting). The DIGI page's TX box (`TX_LEVELS`, now with 2,
+  15, 25 and 35) shows and stores the connected radio's level, the auto level writes there too, and the
+  packet link takes `DigiPage.amplitude()`. `tests/test_tx_level.py`. In the user's presets: TM-V71A 35,
+  HANDHELD 50 (their choice of 2026-12-05), FT-891 10 (my starting value: 50 was far too hot on 2026-12-02);
+  the general setting is back at their 80. A "peak" taken as a percentile of the discriminator is the
+  overshoot, not the tones: measure each tone by itself.
+- Receive: with the squelch as found (then opened by the user) seven and six minutes on 144.390 through the
+  MAP page's decoder gave NO packet. Open-squelch hiss -19.7 dBFS rms. The DATA socket's sound IS gated by
+  the radio's squelch. Moments with packet tones a little above the hiss are in the recording, none strong
+  (the hiss never quieted by more than 2.5 dB): no local APRS signal reaches this whip strongly. The first
+  five minutes were on 144.640, where the user had left band A: strong bursts, not 1200-baud packet.
+- ONE UNEXPLAINED LINE: during the first fixed transmission the program logged its own packet as decoded
+  (`KN4VFF: status Hertzmes test`) before it had unkeyed. Too soon for a digipeater. In the next one the
+  radio's receive sound was kept: nothing in it in 30 s. So NO DIGIPEATER IS KNOWN TO HAVE REPEATED US, and
+  where that one decode came from is not known (the engine should not feed decoders while transmitting).
+- Transmissions: 144.390 four (one before the fix), 146.580 ten (nine packets of 1.2 s, one tone ladder of
+  5 s), all at LOW power, status text only, no position. Band A LEFT on 144.390, band B on 446.000 as found.
+- THE USER'S OWN RUNNING COPY, recorded by the HackRF for two minutes while they pressed BEACON on the MAP
+  page: three position beacons (`KN4VFF>APZHMZ,WIDE1-1,WIDE2-1:=3730.00N/08500.00W-Hertzmes`) and one
+  message to themselves, all four decoded, 3.7 to 3.9 kHz peak. The position is the MIDDLE OF EM77 (no GPS,
+  no spot set): they were told. They saw nothing of themselves on an APRS website even at high power,
+  from indoors: no digipeater or gateway is known to hear this station yet. Next: the antenna outside.
+- Windows had made the Digirig its default speaker and microphone again; put back to the Realtek devices.
+- STILL TO DO on this radio: a packet decoded from another station; a beacon repeated by a digipeater; the
+  RIG / DIGI pages by hand; VOICE; menu 517 options 2 and 3; SAT retuning; memories.
 
 ## SCAN and ALE changed places (2026-12-10)
 

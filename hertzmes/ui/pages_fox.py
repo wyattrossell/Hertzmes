@@ -1436,7 +1436,7 @@ class FoxPage(QWidget):
                 except ValueError as e:
                     self._send_over(f"That cannot be sent as a packet: {e}")
                     return
-                if digi.transmit(sound):
+                if digi.transmit(sound, kind="PKT"):
                     s["stage"], s["until"] = "sending", now + 0.6
                 else:
                     self._send_over("")              # the reason has been said already

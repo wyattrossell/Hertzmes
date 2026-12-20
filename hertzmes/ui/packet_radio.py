@@ -139,14 +139,14 @@ class PacketRadio(QObject):
         return bool(self.digi.tx_pending or self.ctx.audio.tx_active or self.ctx.rig.state.ptt)
 
     def _play_now(self, samples) -> None:
-        self._accepted = bool(self.digi.transmit(samples, lead_ms=LEAD_MS))
+        self._accepted = bool(self.digi.transmit(samples, lead_ms=LEAD_MS, kind="PKT"))
         self._started.set()
 
     def send(self, frames) -> None:                  # the link's own thread
         """Transmit the frames in one transmission and return when it is over."""
         if not frames:
             return
-        level = 0.9 * int(self.ctx.settings.get("tx_level")) / 100
+        level = self.digi.amplitude()
         first = self.tx_delay_ms()
         parts = [ax25.modulate(f, first if i == 0 else BETWEEN_MS, level) for i, f in enumerate(frames)]
         samples = np.concatenate(parts)

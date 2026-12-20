@@ -303,7 +303,7 @@ assert lookups("W9XYZ") == 1                               # "no entry" is remem
 # ---- FT8: tap a decode ----------------------------------------------------------------------------------------------------
 win.show_page("DIGI")
 dp = win.digi_page
-QTest.mouseClick(dp.mode_btns["FT8"], Qt.LeftButton)
+dp.set_mode("FT8")                 # (a tap on the mode already showing opens the tuning window)
 pump(0.3)
 sp = dp.slot
 sp.timer.stop()

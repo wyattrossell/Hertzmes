@@ -385,7 +385,7 @@ class SstvPanel(QWidget):
             return
         self._rebuild()
         mode = self.current_mode()
-        if self.page.transmit(sstv.encode(self.tx_array, mode, self.page.amplitude())):
+        if self.page.transmit(sstv.encode(self.tx_array, mode, self.page.amplitude()), kind="SSTV"):
             scene = self.ctx.audio.scene
             if hasattr(scene, "quiet"):          # simulator: the other station stands by
                 scene.quiet(mode.seconds + 4)
@@ -408,6 +408,10 @@ class SstvPanel(QWidget):
         for ev in events:
             if ev[0] == "start":
                 self.rx_info.setText(f"RECEIVING {ev[1].upper()}")
+                self._detected(ev[1])
+            elif ev[0] == "joined":
+                self.ctx.info(f"SSTV: {ev[1]} recognised from its line timing (the start was missed): "
+                              "receiving from here on.")
             elif ev[0] == "line":
                 last_line = ev[1]
             elif ev[0] == "done":
@@ -417,6 +421,14 @@ class SstvPanel(QWidget):
             self.rx_view.set_image(self._snapshot())
             if mode is not None and self.decoder.active:
                 self.rx_info.setText(f"RECEIVING {mode.name.upper()}  line {last_line + 1}/{mode.height}")
+
+    def _detected(self, name: str) -> None:
+        """The mode of the picture now arriving was read from the signal: both mode boxes follow it, so
+        that START and an answer are in the mode the other station is using."""
+        self.rx_mode.select_data(name)
+        if self.mode.currentData() != name and not self.ctx.audio.tx_active:
+            self.mode.select_data(name)
+            self._mode_changed()
 
     def _finished(self, mode_name: str) -> None:
         img = self._snapshot()

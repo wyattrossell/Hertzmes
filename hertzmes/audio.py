@@ -142,6 +142,9 @@ class Spectrum:
         return rows
 
 
+TX_TAIL_S = 0.12              # silence played after every transmission's sound (see _tx_real)
+
+
 class AudioEngine(QObject):
     spectrum = Signal(object, float)      # dB row (SPAN_BINS), input peak dBFS
     txChanged = Signal(bool)
@@ -348,6 +351,10 @@ class AudioEngine(QObject):
             sd = _sd()
             dev = _find_device(sd, self._out_name, False)
             raw = np.asarray(samples, np.float32) if fast else upsample(samples, RATIO, _RESAMPLE_TAPS)
+            # Windows drops the last few milliseconds a stream was given when the stream is closed (seen on
+            # the air, 2026-12-19: a packet's closing flag never left the radio, 20 ms short, so nothing
+            # could decode it). Silence is what gets lost instead.
+            raw = np.concatenate([raw, np.zeros(int(TX_TAIL_S * DEVICE_FS), np.float32)])
             out = np.clip(raw, -1.0, 1.0).reshape(-1, 1)
             with radio_stream(sd, sd.OutputStream, dev, samplerate=DEVICE_FS, channels=1,
                               dtype="float32") as stream:

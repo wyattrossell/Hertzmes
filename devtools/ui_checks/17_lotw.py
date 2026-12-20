@@ -258,7 +258,7 @@ print(gp.detail.text().replace("\n", " | "), flush=True)
 assert "LoTW user, uploaded 2 days ago" in gp.detail.text() and "grid worked before" in gp.detail.text()
 win.show_page("DIGI")
 dp = win.digi_page
-QTest.mouseClick(dp.mode_btns["FT8"], Qt.LeftButton)
+dp.set_mode("FT8")                 # (a tap on the mode already showing opens the tuning window)
 pump(0.3)
 sp = dp.slot
 sp.timer.stop()

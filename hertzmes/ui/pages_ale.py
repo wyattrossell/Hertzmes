@@ -382,7 +382,7 @@ class AlePage(QWidget):
             self.ctx.error(f"ALE: not sent. {why}")
             return False
         digi = self._digi_page()
-        if not digi.transmit(ale.modulate(words, digi.amplitude()), lead_ms=LEAD_MS):
+        if not digi.transmit(ale.modulate(words, digi.amplitude()), lead_ms=LEAD_MS, kind="ALE"):
             self._explained = True                   # the DIGI page said why
             return False
         self._sending = True

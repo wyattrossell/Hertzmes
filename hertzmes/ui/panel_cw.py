@@ -232,6 +232,11 @@ class CwPanel(QWidget):
             # itself, not a tone through the sound card (which needs USB or a data mode)
             rig.send_cw(text, wpm, len(audio) / FS)
             return True
+        if self.page.keyer_only():
+            self.ctx.error("This radio sends Morse only from its own CW mode: as a tone it puts out the first "
+                           "element and nothing more. Tap CW again and choose a band (or put the radio in CW "
+                           "mode on the RIG page), then send.")
+            return False
         return self.page.transmit(audio)
 
     def phrase(self, template: str) -> None:

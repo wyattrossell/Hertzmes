@@ -331,7 +331,7 @@ class MapPage(QWidget):
         except ValueError as e:
             self.ctx.error(f"That cannot be sent as a packet: {e}")
             return False
-        return bool(digi.transmit(sound))
+        return bool(digi.transmit(sound, kind="PKT"))
 
     def send_position(self, quiet: bool = False) -> bool:
         """Send where this station is, once."""

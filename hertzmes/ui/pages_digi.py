@@ -8,11 +8,12 @@ import time
 
 from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QTextCursor
-from PySide6.QtWidgets import (QButtonGroup, QHBoxLayout, QLineEdit, QListWidget,
+from PySide6.QtWidgets import (QButtonGroup, QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QPlainTextEdit, QSizePolicy, QStackedWidget,
                                QVBoxLayout, QWidget)
 
-from .. import secure, simband, timesync, txlevel
+from .. import digifreq, secure, simband, timesync, txlevel
+from ..rig import Mode
 from ..dsp import FS, vox_lead
 from ..ft8 import codec, decoder
 from ..logbook import Qso
@@ -189,7 +190,7 @@ class KeyboardPanel(QWidget):
             shown = f"[TX SIGNED {key}] {text}"
         else:
             shown = f"[TX] {text}"
-        if self.page.transmit(self._wave(payload)):
+        if self.page.transmit(self._wave(payload), kind=self.mode):
             self.write_line(shown)
             self.tx_edit.clear()
 
@@ -200,7 +201,7 @@ class KeyboardPanel(QWidget):
             self.ctx.error("Set your callsign in SETUP > STATION first.")
             return
         text = template.format(call=call, grid=self.ctx.settings.get("grid")).strip()
-        if self.page.transmit(self._wave(text)):
+        if self.page.transmit(self._wave(text), kind=self.mode):
             self.write_line(f"[TX] {text}")
 
     def log_contact(self) -> None:
@@ -209,7 +210,7 @@ class KeyboardPanel(QWidget):
         self.ctx.logger.propose(Qso("", freq, self.mode, "599", "599"), f"LOG {self.mode} CONTACT")
 
     def tune(self) -> None:
-        if self.page.transmit(psk31.tone(self.page.freq, 5.0, self.page.amplitude())):
+        if self.page.transmit(psk31.tone(self.page.freq, 5.0, self.page.amplitude())):      # a plain tone: any radio
             self.write_line("[TUNE 5 s]")
 
     def tx_changed(self, active: bool) -> None:
@@ -217,6 +218,7 @@ class KeyboardPanel(QWidget):
 
 
 # ==========================================================================
+TX_LEVELS = (2, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100)   # the auto level moves in txlevel.LEVELS
 FOLLOW_AFTER_S = 20.0        # a decode list goes back to following its newest line this long after a press
 
 
@@ -591,6 +593,51 @@ class SlotPanel(QWidget):
 
 
 # ==========================================================================
+class DigiTune(QDialog):
+    """The usual frequency of the mode showing, band by band. Tapping one tunes the radio and closes the
+    window. Opened by tapping the mode's own button a second time."""
+
+    def __init__(self, page):
+        super().__init__(page, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.page, mode = page, page.mode
+        rig = page.ctx.rig
+        here = digifreq.nearest_band(mode, rig.state.freq if rig.connected else 0)
+        self.band_btns = {}
+        g = QGridLayout()
+        g.setSpacing(6)
+        for i, band in enumerate(digifreq.bands(mode)):
+            hz = digifreq.dial(mode, band, page._pitch(mode))
+            b = button(f"{band}   {hz / 1e6:.4f}", "primary" if band == here else "",
+                       on_click=lambda _=False, band=band: self._go(band))
+            self.band_btns[band] = b
+            g.addWidget(b, i // 3, i % 3)
+        words = ("These are the usual dial frequencies (upper sideband; the radio's data mode is chosen when it "
+                 "has one). The band the radio is on, or the nearest, is marked.")
+        if mode in digifreq.TONE_MODES and page.keyer_only():
+            words = ("These are the usual calling frequencies. This radio keys Morse itself, so it is put in its "
+                     "CW mode. The band the radio is on, or the nearest, is marked.")
+        elif mode in digifreq.TONE_MODES:
+            words += (f" Morse goes out here as a {page.freq:.0f} Hz tone, so the dial is set that much below "
+                      "the calling frequency.")
+        note = label(words, "note")
+        note.setWordWrap(True)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(8)
+        lay.addWidget(label(f"TUNE THE RADIO FOR {mode}", "title"))
+        lay.addLayout(g)
+        lay.addWidget(note)
+        lay.addWidget(button("CLOSE", on_click=self.reject))
+        win = page.window()
+        self.setMinimumWidth(min(560, win.width() - 60) if win else 560)
+
+    def _go(self, band: str) -> None:
+        if self.page.tune_band(band):
+            self.accept()
+
+
+# ==========================================================================
 class DigiPage(QWidget):
     def __init__(self, ctx):
         super().__init__()
@@ -604,6 +651,7 @@ class DigiPage(QWidget):
         self._tx_t0 = 0.0
         self._split_told = -1e9
         self._reminded = ""                      # the radio whose notes have been shown this connection
+        self._doubt_told = set()                 # kinds of signal this radio was cautioned about, this connection
 
         self.wf = Waterfall(ctx.colors, ctx.settings.get("theme"))
         self.wf.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -616,7 +664,7 @@ class DigiPage(QWidget):
         for m in MODES:
             b = button(m, "seg", checkable=True)
             b.setFixedWidth(46)                  # eight of them have to fit a 7-inch screen
-            b.clicked.connect(lambda _=False, m=m: self.set_mode(m))
+            b.clicked.connect(lambda _=False, m=m: self._mode_tapped(m))
             group.addButton(b)
             self.mode_btns[m] = b
             ctl.addWidget(b)
@@ -636,11 +684,12 @@ class DigiPage(QWidget):
         self.sig_lbl.setFixedWidth(190)
         ctl.addStretch(1)
         self.level = TouchCombo()
-        for pct in (5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100):
+        for pct in TX_LEVELS:
             self.level.addItem(f"TX {pct}%", pct)
-        self.level.select_data(ctx.settings.get("tx_level"))
         self.level.setFixedWidth(96)
-        self.level.activated.connect(lambda _: ctx.set("tx_level", self.level.currentData()))
+        self.level.setToolTip("Transmit sound level. It is kept with the radio that is connected.")
+        self._show_level()
+        self.level.activated.connect(lambda _: ctx.set_tx_level(self.level.currentData()))
         ctl.addWidget(self.level)
 
         from .panel_js8 import Js8Panel          # imported here: it needs SlotClock from this module
@@ -681,7 +730,8 @@ class DigiPage(QWidget):
         self.auto_level = txlevel.AutoLevel()
         self._swr_told = False
         ctx.rig.stateChanged.connect(self._meters)
-        ctx.rig.connectionChanged.connect(lambda *_: self.auto_level.reset())
+        ctx.rig.connectionChanged.connect(lambda *_: (self.auto_level.reset(), self._doubt_told.clear(),
+                                                      self._show_level()))
         ctx.audio.txChanged.connect(self._tx_changed)
         ctx.audio.runningChanged.connect(self._audio_state)
         # the reminder is given again after the radio has been disconnected (not on the "connected"
@@ -711,6 +761,77 @@ class DigiPage(QWidget):
         if self.mode == "PKT":
             return None                          # the simulated band has no packet stations: only what is sent comes back
         return simband.scene_for(self.mode, self.ctx.settings.get("callsign") or "")
+
+    # ---- the radio's frequency for a mode ------------------------------------------
+    def _mode_tapped(self, mode: str) -> None:
+        """A mode button. Tapped while it is already the mode: the window that tunes the radio to that
+        mode's usual frequency on a band. Otherwise the mode is changed; the radio is NOT moved by that
+        (it may have been tuned by hand for a reason), but the operator is told when it is somewhere the
+        mode is not usually worked, and how to get there."""
+        if mode == self.mode:
+            self.mode_btns[mode].setChecked(True)
+            self.tune_window()
+            return
+        self.set_mode(mode)
+        rig = self.ctx.rig
+        why = self.radio_cannot(mode)
+        if why:                                  # said when the mode is chosen, not only when SEND is pressed
+            self.ctx.error(why)
+            return
+        if (digifreq.bands(mode) and rig.connected and rig.cat and rig.state.freq > 0
+                and not digifreq.on_frequency(mode, rig.state.freq, self._pitch(mode))):
+            self.ctx.info(f"{mode}: the radio is on {rig.state.freq / 1e6:.4f} MHz. Tap {mode} again to "
+                          f"choose a band and go to the usual {mode} frequency.")
+
+    def _pitch(self, mode: str) -> float:
+        """The tone Morse is sent on here (the waterfall marker), which the dial has to allow for. None
+        on a radio that keys Morse itself (see `keyer_only`)."""
+        return self.freq if mode in digifreq.TONE_MODES and not self.keyer_only() else 0.0
+
+    def keyer_only(self) -> bool:
+        """The radio connected can send Morse only with its own keyer, in its CW mode. A QMX is one: sent
+        Morse as a tone in its digital mode it put out the first element and then nothing (it leaves
+        transmit at the first gap in the sound; seen with a second receiver on 2026-12-19), while its
+        keyer sent the same text perfectly."""
+        rig = self.ctx.rig
+        return bool(rig.connected and rig.preset is not None and rig.preset.model.full_audio and rig.keys_cw)
+
+    def tune_window(self) -> None:
+        if not digifreq.bands(self.mode):
+            return                               # SSTV and packet have tuning of their own on their panels
+        dlg = DigiTune(self)
+        dlg.exec()
+        dlg.deleteLater()
+
+    def tune_band(self, band: str) -> bool:
+        """Put the radio on the usual frequency of the mode showing, on `band`, in upper sideband (the
+        radio's data mode if it has one, so that it is the sound card it transmits)."""
+        rig, mode = self.ctx.rig, self.mode
+        hz = digifreq.dial(mode, band, self._pitch(mode))
+        if not hz:
+            return False
+        if not rig.connected or rig.preset is None:
+            self.ctx.error("Connect a radio first (RIG page).")
+            return False
+        if self.ctx.audio.tx_active or self.tx_pending or rig.state.ptt:
+            self.ctx.error("Transmitting: the radio is not moved until that is over.")
+            return False
+        want = Mode.DATA_U if rig.preset.model.data_modes else Mode.USB
+        by_keyer = mode in digifreq.TONE_MODES and self.keyer_only()
+        if by_keyer:
+            want = Mode.CW                       # real Morse from the radio's keyer, on the frequency itself
+        rig.set_freq(hz)
+        rig.set_mode(want)
+        self.ctx.settings.set("digi_band", band)
+        text = f"{mode}, {band}: {hz / 1e6:.4f} MHz {want.value}."
+        if by_keyer:
+            text += " This radio keys Morse itself, in its CW mode."
+        elif mode in digifreq.TONE_MODES:
+            text += f" Your {self.freq:.0f} Hz tone is then on {(hz + self.freq) / 1e6:.4f} MHz."
+        if not rig.cat:
+            text += " This radio is tuned by hand: set it there yourself."
+        self.ctx.info(text)
+        return True
 
     def set_mode(self, mode: str) -> None:
         self.stop_tx()
@@ -756,7 +877,12 @@ class DigiPage(QWidget):
         preset = self.ctx.rig.preset if self.ctx.rig.connected else None
         if preset is not None and preset.model.full_audio:
             return 1.0                           # a QMX makes no power from anything quieter (see RadioModel.full_audio)
-        return 0.9 * int(self.ctx.settings.get("tx_level")) / 100
+        return 0.9 * self.ctx.tx_level() / 100
+
+    def _show_level(self) -> None:
+        """The level box shows the connected radio's own level (the nearest step it has)."""
+        want = self.ctx.tx_level()
+        self.level.select_data(min(TX_LEVELS, key=lambda v: abs(v - want)))
 
     # ---- audio lifecycle: only runs while this page is on screen -------------------
     def showEvent(self, e):
@@ -825,10 +951,49 @@ class DigiPage(QWidget):
             self.sig_lbl.setText(self.panel.status(peak_db))
 
     # ---- transmit (shared by every mode) ----------------------------------------------
-    def transmit(self, samples, lead_ms: int = 250, fast: bool = False) -> bool:
+    def radio_cannot(self, kind: str) -> str:
+        """Why the radio connected cannot SEND this kind of signal ("" when it can, or when nothing says it
+        cannot). A QMX or QDX does not pass sound through: it measures the pitch of one tone and makes that
+        itself, at full power. So it cannot send a signal made by shaping loudness or phase (PSK31), nor
+        1200-baud packet (too quick for it, and it has no FM)."""
+        rig = self.ctx.rig
+        if not (rig.connected and rig.preset is not None and rig.preset.model.full_audio):
+            return ""
+        name = rig.preset.model.label
+        if kind == "PSK31":
+            return (f"The {name} cannot send PSK31: it makes one steady tone at a time and cannot shape its loudness "
+                    "or phase, which is what PSK31 is. Receiving PSK31 works. FT8, FT4, JS8, WSPR and Morse are "
+                    "the modes this radio sends.")
+        if kind == "PKT":
+            return (f"The {name} cannot send packet or APRS: 1200-baud packet changes tone too quickly for it and is "
+                    "sent in FM, which this radio does not have. Use a VHF / UHF FM radio for packet.")
+        return ""
+
+    def radio_may_not(self, kind: str) -> str:
+        """A caution for a kind of signal that this radio may not send properly and that has NOT been tried
+        on it. It is said once for each connection; the transmission still goes out."""
+        rig = self.ctx.rig
+        if not (rig.connected and rig.preset is not None and rig.preset.model.full_audio):
+            return ""
+        if kind in ("RTTY", "SSTV", "ALE"):
+            return (f"{kind} on the {rig.preset.model.label} has not been tried: this radio makes one tone at a time "
+                    "from the pitch it measures, and may not follow a signal that changes this quickly. If nobody "
+                    "copies you, that is the likely reason.")
+        return ""
+
+    def transmit(self, samples, lead_ms: int = 250, fast: bool = False, kind: str = "") -> bool:
         """Key the radio, wait lead_ms, play samples, unkey. False if it cannot start. `fast`:
-        the samples are at the sound card's own 48 kHz (9600-baud packet), not 12 kHz."""
+        the samples are at the sound card's own 48 kHz (9600-baud packet), not 12 kHz. `kind`: what is
+        being sent ("PSK31", "RTTY", "SSTV", "PKT", "ALE"), for radios that cannot send some of them."""
         rig, audio = self.ctx.rig, self.ctx.audio
+        why = self.radio_cannot(kind)
+        if why:
+            self.ctx.error(why)
+            return False
+        doubt = self.radio_may_not(kind)
+        if doubt and kind not in self._doubt_told:
+            self._doubt_told.add(kind)
+            self.ctx.info(doubt)
         if not rig.connected or not audio.running:
             self.ctx.error("Cannot transmit: connect a radio and wait for audio to start.")
             return False
@@ -889,10 +1054,10 @@ class DigiPage(QWidget):
             self._swr_told = False
         elif self.ctx.settings.get("tx_auto_level"):
             # the radio said how its ALC took that one: set the audio for the next accordingly
-            change = self.auto_level.finish(int(self.ctx.settings.get("tx_level")))
+            change = self.auto_level.finish(self.ctx.tx_level())
             if change is not None:
-                self.ctx.set("tx_level", change[0])
-                self.level.select_data(change[0])
+                self.ctx.set_tx_level(change[0])
+                self._show_level()
                 self.ctx.info(change[1])
         if not active:
             QTimer.singleShot(150, self._unkey)   # let the audio tail clear the transmitter

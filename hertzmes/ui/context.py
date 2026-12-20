@@ -204,6 +204,25 @@ class Ctx(QObject):
         except (OSError, ValueError):
             return None
 
+    # ---- transmit sound level: each radio's own -------------------------------------------
+    def tx_level(self) -> int:
+        """Percent. Radios want very different levels (a TM-V71A's data socket is in its limiter above a
+        few percent of what an FT-891 or a handheld takes), so the level belongs to the radio: the
+        connected radio's own if it has one, else the general setting."""
+        p = self.rig.preset if self.rig.connected else None
+        own = int(getattr(p, "tx_level", 0) or 0) if p is not None else 0
+        return own if own > 0 else int(self.settings.get("tx_level"))
+
+    def set_tx_level(self, percent: int) -> None:
+        """Kept with the connected radio; with none connected it is the general setting, which a radio
+        that has no level of its own yet starts from."""
+        p = self.rig.preset if self.rig.connected else None
+        if p is not None and self.presets.get(p.name) is not None:
+            p.tx_level = int(percent)                       # the manager's copy, should it be another object
+            self.presets.set_tx_level(p.name, int(percent))
+        else:
+            self.set("tx_level", int(percent))
+
     # ---- the radio: what is set up on connecting, and the callsign reminder --------------
     def _rig_setup(self, connected: bool, _name: str) -> None:
         self._speech = False

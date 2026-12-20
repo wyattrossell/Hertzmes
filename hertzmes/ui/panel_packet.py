@@ -331,7 +331,7 @@ class PacketPanel(QWidget):
         except ValueError as e:
             self.ctx.error(f"That cannot be sent as a packet: {e}")
             return False
-        return self.page.transmit(audio, fast=fast)
+        return self.page.transmit(audio, fast=fast, kind="PKT")
 
     def beacon(self) -> None:
         """This station's position, from the grid locator in SETUP (the middle of the square)."""

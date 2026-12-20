@@ -1147,6 +1147,45 @@ The encryption is standard AES-256-GCM; direct mail's keys are agreed with X2551
 HKDF-SHA256. None of it has been independently reviewed or certified for any government or
 military use.
 
+## DIGI: tuning the radio for a mode, and working FT8 / FT4 by touch
+
+Choosing a mode on the DIGI page does not move the radio. To put the radio where a mode is worked, **tap the
+mode's button a second time**: a window lists the usual frequency of that mode on each band, with the band
+the radio is on marked. Tap a band and the radio goes there in upper sideband (its data mode if it has
+one). FT8, FT4, JS8, PSK31, RTTY and CW have such a window; SSTV and packet tune from their own panels.
+When you change to a mode and the radio is somewhere that mode is not usually worked, a note says so.
+
+**The TX level belongs to the radio.** The TX box at the bottom of the DIGI page sets how loud the sound
+sent to the radio is. Radios want very different levels, so the level is kept with the radio that is
+connected (in its entry under SETUP > RADIOS) and comes back when that radio is connected again. A radio
+that has never had a level set starts from the last level chosen with no radio connected. A QMX or QDX
+always gets full level, whatever the box says.
+
+**When the radio cannot send a mode, you are told why.** Some radios cannot make every kind of signal. A QRP
+Labs QMX or QDX does not pass sound to its transmitter: it measures the pitch of one tone and makes that
+tone itself, at full power. So on such a radio PSK31 and packet are refused, with the reason, before
+anything is keyed (PSK31 is made by shaping the signal's strength; packet is for FM radios); Morse as a
+tone is refused in favour of the radio's own keyer (put the radio in CW mode: the tuning window does it);
+and RTTY, SSTV and ALE, which have not been tried on these radios, are sent with a caution the first
+time. Receiving every mode works on any radio.
+
+- The frequencies are the ones in common use (US practice), written from memory, not fetched: check an
+  unfamiliar one before relying on it. 60 m is left out.
+- Morse is sent here as a tone, so for CW the dial is set the tone's pitch below the calling frequency.
+- A radio with no CAT is told the frequency; set it by hand.
+
+In the FT8 / FT4 list:
+
+- The list follows the newest stations. It holds still only while you are scrolled up and have touched it
+  in the last 20 seconds.
+- **Double tap (or double click) a station** to answer it: the same as selecting it and pressing ANSWER.
+  Transmitting starts in the next period that station listens in.
+- The closing RR73 or 73 is sent once, the contact goes to the check-and-save window, and TX switches off.
+- A station that calls you is answered automatically only while you are calling CQ.
+
+A QRP Labs QMX or QDX is always sent full-scale sound, whatever TX LEVEL says: it makes no power at all
+from quieter sound (found on the air in December 2026).
+
 ## Digital modes: what has been verified
 
 - **FT8** decodes real off-air recordings (two are in `tests/data/ft8`, from the MIT-licensed
@@ -1824,9 +1863,16 @@ compared with GridTracker: reporting your own decodes to PSK Reporter, and its c
 
 ## SSTV
 
-DIGI > SSTV sends and receives pictures in Robot 36, Martin M1/M2 and Scottie S1/S2.
-Reception starts by itself on the mode header and saves each finished picture to
-`Documents\Hertzmes\sstv`; START RX NOW joins a transmission already under way.
+DIGI > SSTV sends and receives pictures in Robot 36, Martin M1/M2, Scottie S1/S2 and PD90 / PD120 / PD180.
+Reception starts by itself and saves each finished picture to `Documents\Hertzmes\sstv`.
+
+**The mode is found for you.** Every SSTV transmission begins with a short header that names its mode:
+Hertzmes reads it and receives in that mode. If the header was missed (you tuned in late, or it was lost in
+noise), the mode is recognised from the picture itself: each mode has its own line length, and after five
+lines in step Hertzmes names the mode and receives from there on (a note says the start was missed; the top
+of the picture is lost, about one to four seconds of it depending on the mode). Either way both mode boxes
+on the panel change to the mode being received, so an answer goes out in the mode the other station used.
+START RX NOW with a mode chosen by hand is still there for a signal too weak to be recognised.
 
 **Tuning.** AUTO TUNE puts the radio on the usual SSTV frequency for the band it is on (or
 the nearest band that has one), in the right mode. FREQUENCIES lists them all to choose

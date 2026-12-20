@@ -389,3 +389,60 @@ def test_auto_tune_goes_to_the_band_the_radio_is_on_or_the_nearest_that_has_one(
     assert auto(446_000_000, "10m/6m/2m/70cm", fm_only=True)[0] == "2 m"
     assert auto(145_800_000, "any")[0] == "2 m"
     assert sstv.covered("1 MHz - 6 GHz", "20 m", "USB") and not sstv.covered("2m/70cm", "20 m", "USB")
+
+
+# ---- the mode named from the line timing, when the header was missed ----------------------------
+@pytest.mark.parametrize("name", list(sstv.MODES))
+def test_a_picture_joined_part_way_is_recognised_by_its_line_timing(name):
+    m = sstv.MODES[name]
+    a = audio_for(name)
+    cut = int((0.91 + 20.4 * m.line_ms / 1000) * 12000)                 # well past the header, mid line
+    d, ev = decode(padded(a[cut:], lead=3000, sigma=0.01))
+    assert ("start", name) in ev and ("joined", name) in ev, [e for e in ev if e[0] != "line"][:4]
+    assert d.mode is m
+    lines = [e for e in ev if e[0] == "line"]
+    lost = m.height - len(lines) - 20 * m.rows                           # lines gone by before it was sure
+    assert lost <= (LOST := 9 * m.rows), (len(lines), lost)
+
+
+def test_a_mistuned_picture_joined_part_way_is_still_recognised():
+    a = audio_for("Scottie S2")
+    spec = np.fft.fft(a)
+    spec[len(spec) // 2:] = 0
+    moved = np.real(2 * np.fft.ifft(spec) * np.exp(2j * np.pi * 45 * np.arange(len(a)) / 12000))
+    cut = int(8.3 * 12000)
+    d, ev = decode(padded(moved[cut:].astype(np.float32), lead=0, sigma=0.01))
+    assert ("joined", "Scottie S2") in ev and abs(d._tune - 45) < 25
+
+
+def test_the_header_is_still_what_names_a_picture_heard_from_the_start():
+    d, ev = decode(padded(audio_for("Martin M2")))
+    assert ev[0] == ("start", "Martin M2") and not any(e[0] == "joined" for e in ev)
+
+
+def test_line_timing_can_be_switched_off():
+    a = audio_for("Robot 36")
+    d = sstv.Decoder()
+    d.auto = False
+    ev = []
+    for i in range(int(6 * 12000), len(a), 1024):
+        ev += d.feed(a[i:i + 1024])
+    assert ev == []
+
+
+def test_signals_near_the_sync_pitch_are_not_taken_for_a_picture():
+    """FT8 a few stations deep round 1200 Hz, and noise through a narrow filter there, gave a false
+    start every two seconds before the space between the pulses was looked at."""
+    rng = np.random.default_rng(1)
+    n = 12000 * 120
+    w = rng.normal(0, 0.2, n)
+    x = np.zeros(n)
+    for base in (1100, 1180, 1230, 1300, 1900):
+        fr = np.repeat(base + 6.25 * rng.integers(0, 8, n // 1920 + 1), 1920)[:n]
+        x += np.sin(2 * np.pi * np.cumsum(fr) / 12000)
+    spec = np.fft.rfft(w)
+    f = np.fft.rfftfreq(n, 1 / 12000)
+    spec[(f < 900) | (f > 1500)] = 0
+    for sound in ((0.1 * x + 0.3 * w), np.fft.irfft(spec, n)):
+        d, ev = decode(sound.astype(np.float32))
+        assert ev == []

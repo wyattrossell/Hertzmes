@@ -264,4 +264,7 @@ Checks of 8 and 9 December 2026 (each about half a minute unless said; all use s
   theme, transmissions across page changes, the radio taken away), then the same with a pretend QMX (the CAT emulator from
   the tests, the simulated band for its sound): WSPR bands in its DIGI mode, keyed by TX / RX, its keyer, split, a radio
   falling silent. About two minutes. Run this one before a session with a real radio.
+- `66_digi_tune.py`: the DIGI page's tuning window (the selected mode's button tapped again): bands and frequencies, the
+  radio's band marked, a band tunes the radio, Morse allows for its tone, no window for SSTV and packet, no radio.
+  A check that taps a mode button while that mode is already showing will now hang on this window: use `dp.set_mode()`.
 A failed assertion in these ends with exit code 139 (a crash on the way out), not 1: any code but 0 is a failure.

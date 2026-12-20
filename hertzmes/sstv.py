@@ -26,6 +26,9 @@ from .dsp import FS, lowpass_taps
 
 BLACK, WHITE, SYNC = 1500.0, 2300.0, 1200.0
 VIS_BIT = 0.030
+LINES_KEEP_S = 4.6           # sound kept while nothing is being received: five lines of the slowest mode
+LINES_PICTURE = 0.9          # share of the time between those pulses that must be picture (1500 Hz and up)
+LINES_NEED = 5               # sync pulses in a row, one line apart, that name a mode without its header
 
 
 @dataclass(frozen=True)
@@ -186,9 +189,11 @@ class Decoder:
     """Streaming SSTV receiver. feed() 12 kHz audio; read the picture from `image`."""
 
     def __init__(self):
+        self.auto = True                      # name the mode from the line timing when the header was missed
         self.reset()
 
     def reset(self) -> None:
+        self._lines_from = 0                  # absolute index the line-timing search has reached
         self.mode: Mode | None = None
         self.image: np.ndarray | None = None
         self.line = 0
@@ -240,10 +245,12 @@ class Decoder:
         events: list[tuple] = []
         if not self.active:
             self._find_vis(events)
+        if not self.active and self.auto:
+            self._find_lines(events)
         if self.active:
             self._decode_lines(events)
-        if not self.active:                    # keep only what a VIS search still needs
-            drop = max(0, len(self._f) - int(1.2 * FS))
+        if not self.active:                    # keep only what the searches still need
+            drop = max(0, len(self._f) - int((LINES_KEEP_S if self.auto else 1.2) * FS))
             if drop:
                 self._f = self._f[drop:]
                 self._base += drop
@@ -298,6 +305,59 @@ class Decoder:
         edge = float(i[low[0]] + 6) if len(low) else float(s0)
         self._begin(mode, self._base + edge + 10 * bit)
         events.append(("start", mode.name))
+
+    # -- no header: the mode from the line timing ------------------------------------------
+    def _find_lines(self, events: list) -> None:
+        """A transmission joined part-way has no header to read. Every mode sends a 1200 Hz sync pulse
+        once a line, and no two modes here have the same line length: LINES_NEED pulses in a row, each
+        of the mode's own length and one line apart, name the mode, and the picture is picked up from
+        the next line (as START does for a mode chosen by hand)."""
+        f = self._f
+        if self._base + len(f) - self._lines_from < int(0.5 * FS) or len(f) < int(0.7 * FS):
+            return                              # looked at twice a second, not on every block
+        self._lines_from = self._base + len(f)
+        box = 18                                # 1.5 ms
+        c = np.concatenate([[0.0], np.cumsum(f)])
+        sm = (c[box:] - c[:-box]) / box         # sm[i] = mean of f[i:i + box]
+        low = ((sm > 1090.0) & (sm < 1310.0)).astype(np.int8)
+        d = np.diff(np.concatenate([[0], low, [0]]))
+        starts, ends = np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]
+        widths = (ends - starts + box) * 1000.0 / FS            # ms, roughly the pulse itself
+        for mode in sorted(MODES.values(), key=lambda m: m.line_ms):
+            per = mode.line_ms * FS / 1000
+            fit = (widths > 0.55 * mode.sync_ms) & (widths < 1.7 * mode.sync_ms)
+            t = starts[fit]
+            if len(t) < LINES_NEED:
+                continue
+            tol = 12.0 + 0.001 * per            # 1 ms and a sound card 0.1 % off
+            for first in range(len(t) - LINES_NEED + 1):
+                chain = [int(t[first])]
+                for _ in range(LINES_NEED - 1):
+                    k = int(np.searchsorted(t, chain[-1] + per - tol))
+                    if k >= len(t) or t[k] > chain[-1] + per + tol:
+                        break
+                    chain.append(int(t[k]))
+                if len(chain) < LINES_NEED:
+                    continue
+                # the last LINES_NEED pulses fit this mode: how far off tune, then start at the next line
+                level = np.mean([np.mean(f[s + box:s + box + max(6, int(0.5 * mode.sync_ms * FS / 1000))])
+                                 for s in chain])
+                if abs(level - SYNC) > 90:
+                    continue
+                # between its pulses a picture is all picture: 1500 Hz and up. A signal that merely sits
+                # near 1200 Hz (FT8, RTTY, a carrier) gives pulses of the right length often enough.
+                wide = int(mode.sync_ms * FS / 1000)
+                between = np.concatenate([sm[a + wide + box:b - box] for a, b in zip(chain, chain[1:])])
+                between = between - (level - SYNC)
+                if np.mean((between > 1420.0) & (between < 2400.0)) < LINES_PICTURE:
+                    continue
+                last = chain[-1] + per          # the next pulse
+                self._begin(mode, self._base + last - mode.sync_at_ms * FS / 1000 - mode.prefix_ms * FS / 1000,
+                            manual=True)
+                self._tune = float(level - SYNC)
+                events.append(("start", mode.name))
+                events.append(("joined", mode.name))
+                return
 
     def _begin(self, mode: Mode, t0: float, manual: bool = False) -> None:
         self.mode, self.active, self.line, self._manual = mode, True, 0, manual

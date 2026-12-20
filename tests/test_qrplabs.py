@@ -102,7 +102,28 @@ def test_a_qmx_is_always_sent_full_scale_sound():
 
     def page(model, connected=True):
         rig = NS(connected=connected, preset=NS(model=models.get(model)))
-        return NS(ctx=NS(rig=rig, settings={"tx_level": 50}))
+        return NS(ctx=NS(rig=rig, tx_level=lambda: 50))
     assert DigiPage.amplitude(page("qrplabs-qmx")) == 1.0
     assert DigiPage.amplitude(page("yaesu-ft891")) == 0.45
     assert DigiPage.amplitude(page("qrplabs-qmx", connected=False)) == 0.45
+
+
+def test_what_a_qmx_cannot_send_is_refused_with_the_reason():
+    """A QMX makes one steady tone at a time: PSK31 and packet are refused before anything is keyed, the
+    modes nobody has tried on it get a caution, and other radios are told nothing."""
+    from types import SimpleNamespace as NS
+    from hertzmes.ui.pages_digi import DigiPage
+
+    def page(model, connected=True):
+        return NS(ctx=NS(rig=NS(connected=connected, preset=NS(model=models.get(model)))))
+    qmx, ft891 = page("qrplabs-qmx"), page("yaesu-ft891")
+    assert "cannot send PSK31" in DigiPage.radio_cannot(qmx, "PSK31") and "Receiving PSK31 works" in DigiPage.radio_cannot(qmx, "PSK31")
+    assert "cannot send packet" in DigiPage.radio_cannot(qmx, "PKT")
+    for kind in ("", "FT8", "RTTY", "SSTV", "ALE"):
+        assert DigiPage.radio_cannot(qmx, kind) == ""
+    for kind in ("RTTY", "SSTV", "ALE"):
+        assert "has not been tried" in DigiPage.radio_may_not(qmx, kind)
+    assert DigiPage.radio_may_not(qmx, "FT8") == "" and DigiPage.radio_may_not(qmx, "PSK31") == ""
+    for kind in ("PSK31", "PKT", "RTTY", "SSTV", "ALE", ""):
+        assert DigiPage.radio_cannot(ft891, kind) == "" and DigiPage.radio_may_not(ft891, kind) == ""
+        assert DigiPage.radio_cannot(page("qrplabs-qmx", connected=False), kind) == ""
