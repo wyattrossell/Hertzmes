@@ -19,7 +19,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QSizePolicy, QVBoxLayout, QWidget
 
-from .. import adsb, aprs_symbols, ax25, secure, smartbeacon, timesync, tracks
+from .. import adsb, aprs_sms, aprs_symbols, ax25, secure, smartbeacon, timesync, tracks
+from ..carrier import Carrier
 from ..rig import Mode
 from .aprs_ui import AprsDialog, AprsMessages, draw_symbol
 from .pages_scan import geo_bearing
@@ -184,6 +185,9 @@ class MapPage(QWidget):
         rw.setLayout(right)
         rw.setFixedWidth(270)
         self.sb = smartbeacon.SmartBeacon()
+        self._out: list = []                     # messages waiting for their acknowledgement (see _again)
+        self.carrier = Carrier()                 # is somebody sending a packet right now?
+        ctx.audio.monitors.append(self._listen)
         self._last_course: float | None = None
         self._arm = ""                           # "spot" or "object": what the next tap on the map is for
         self._objects: dict = {}                 # the objects this station put on the map: name -> [lat, lon, symbol, comment, sent]
@@ -193,6 +197,7 @@ class MapPage(QWidget):
         self.beat = QTimer(self)                 # once a second: is a beacon due?
         self.beat.timeout.connect(self._beat)
         ctx.aprsInbox.connect(self._inbox)
+        ctx.aprsAckWanted.connect(self._ack)
         ctx.rig.connectionChanged.connect(lambda *_: QTimer.singleShot(0, self._sync_sound))
 
         lay = QHBoxLayout(self)
@@ -331,7 +336,11 @@ class MapPage(QWidget):
         except ValueError as e:
             self.ctx.error(f"That cannot be sent as a packet: {e}")
             return False
-        return bool(digi.transmit(sound, kind="PKT"))
+        if not digi.transmit(sound, kind="PKT"):
+            return False
+        if info[:1] == b":":                     # a message or an acknowledgement: kept for looking at later
+            self.ctx.aprs_note(f"OUT radio    {frame}")
+        return True
 
     def send_position(self, quiet: bool = False) -> bool:
         """Send where this station is, once."""
@@ -373,10 +382,60 @@ class MapPage(QWidget):
                       + " It stops when you leave this page.")
         self._beat()
 
+    def _listen(self, block) -> None:            # the sound engine's thread
+        if self._sound_on:                       # only while this page has the radio's sound
+            self.carrier.feed(block)
+
+    # A message with a number is sent again until its acknowledgement comes: after 30 s, then 1, 2 and
+    # 4 minutes (five transmissions in seven and a half minutes), each one waiting for a moment when
+    # nothing is going out and nobody is heard sending a packet. Only while this page is showing.
+    AGAIN_S = (30.0, 60.0, 120.0, 240.0)
+    WAIT_S = 20.0           # how long the last one is given before the message is called unanswered
+
+    def _queue(self, to: str, info: bytes, msgid: str, sent: bool) -> None:
+        self._out.append({"to": to, "info": info, "msgid": msgid, "tries": 1 if sent else 0,
+                          "next": time.monotonic() + (self.AGAIN_S[0] if sent else 0.0)})
+
+    def _record(self, job):
+        for m in reversed(self.ctx.aprs_mail):
+            if m["dir"] == "out" and m["msgid"] == job["msgid"] and m["call"] == job["to"]:
+                return m
+        return None
+
+    def _again(self) -> None:
+        """Once a second: the next message that is due goes out again, if the channel is free."""
+        now = time.monotonic()
+        for job in list(self._out):
+            m = self._record(job)
+            if m is None or m["acked"]:
+                self._out.remove(job)
+            elif job["tries"] > len(self.AGAIN_S) and now >= job["next"]:
+                self._out.remove(job)
+                m["gave_up"] = True
+                self.ctx.error(f"No answer from {job['to']} to message {job['msgid']} after {job['tries']} tries. "
+                               "It is still in MESSAGES; send it again when the path is better.")
+                self.ctx.aprsInbox.emit()
+        due = next((j for j in self._out if now >= j["next"]), None)
+        rig, digi = self.ctx.rig, self.window().digi_page
+        if due is None or self.ctx.audio.tx_active or digi.tx_pending or (rig.connected and rig.state.ptt) \
+                or self.carrier.busy() or self.can_send():
+            return
+        if self._transmit(due["info"], quiet=True):
+            due["tries"] += 1
+            gaps = self.AGAIN_S
+            due["next"] = now + (gaps[due["tries"] - 1] if due["tries"] <= len(gaps) else self.WAIT_S)
+            m = self._record(due)
+            if m is not None:
+                m["tries"] = due["tries"]
+                self.ctx.aprsInbox.emit()
+
     def _beat(self) -> None:
-        """Once a second while the page shows: send the position if the beacon says it is time,
-        and the objects again when they are due."""
-        if not self.beacon_btn.isChecked() or not self.isVisible():
+        """Once a second while the page shows: a message again if one is due, the position if the
+        beacon says it is time, and the objects again when they are due."""
+        if not self.isVisible():
+            return
+        self._again()
+        if not self.beacon_btn.isChecked():
             return
         rig, digi = self.ctx.rig, self.window().digi_page
         if self.ctx.audio.tx_active or digi.tx_pending or (rig.connected and rig.state.ptt):
@@ -467,11 +526,38 @@ class MapPage(QWidget):
         except ValueError as e:
             self.ctx.error(f"That cannot be sent as a message: {e}")
             return False
-        if not self._transmit(info):
+        why = self.can_send()
+        if why:
+            self.ctx.error(why)
+            return False
+        rig, digi = self.ctx.rig, self.window().digi_page
+        wait = bool(self.ctx.audio.tx_active or digi.tx_pending or rig.state.ptt or self.carrier.busy())
+        if not wait and not self._transmit(info):
             return False
         self.ctx.aprs_sent(to, text, str(n))
-        self.ctx.info(f"Message {n} sent to {to}. It is marked in MESSAGES when they say they have it.")
+        self._queue(to, info, str(n), sent=not wait)
+        self.ctx.info(f"Message {n} to {to} " + ("waits for the channel to be free. " if wait else "sent. ")
+                      + "It is sent again until they say they have it (five times at most).")
         return True
+
+    def send_text(self, to: str, text: str) -> bool:
+        """A text to a mobile telephone, through the APRS text gateway. `to` is a number or one of
+        the operator's own names for one."""
+        try:
+            digits = aprs_sms.Phones(self.ctx.settings).find(to)
+            message = aprs_sms.compose(digits, text)
+            if self.ctx.protect_text(message) != message:
+                self.ctx.error("A text to a telephone has to go in clear: the gateway cannot read anything else. "
+                               "Switch encryption and signing off on the SECURE page for this one.")
+                return False
+        except (ValueError, secure.SecureError) as e:
+            self.ctx.error(str(e))
+            return False
+        return self.send_message(aprs_sms.GATEWAY, message)
+
+    def ask_texts(self) -> bool:
+        """Ask the gateway for the texts that came while this station was not on the air."""
+        return self.send_message(aprs_sms.GATEWAY, aprs_sms.MISSED)
 
     def _chosen_call(self) -> str:
         key = self.map.chosen or ""
@@ -502,12 +588,22 @@ class MapPage(QWidget):
         if mail and mail[-1]["dir"] == "in" and not mail[-1].get("counted"):
             mail[-1]["counted"] = True
             self._unread += 1
-            m = mail[-1]
-            # say we have it, if the operator switched that on (it is a transmission)
-            if m["msgid"] and m["via"] == "radio" and self.ctx.settings.get("aprs_ack") and self.isVisible() \
-                    and not self.can_send():
-                QTimer.singleShot(1500, lambda: self._transmit(ax25.ack_info(m["call"], m["msgid"]), quiet=True))
         self._show_msg_btn()
+
+    ACK_GAP_S = 20          # the same message by radio and by the internet feed, moments apart, gets one answer
+
+    def _ack(self, call: str, msgid: str) -> None:
+        """Say by radio that a numbered message arrived, if the operator switched that on (it is a
+        transmission). Whichever way the message came: the answer goes out on the air, and an
+        internet gateway that hears it passes it on. A message sent again is answered again."""
+        if not self.ctx.settings.get("aprs_ack") or not self.isVisible() or self.can_send():
+            return
+        now = time.monotonic()
+        self._acked = {k: t for k, t in getattr(self, "_acked", {}).items() if now - t < self.ACK_GAP_S}
+        if (call, msgid) in self._acked:
+            return
+        self._acked[(call, msgid)] = now
+        QTimer.singleShot(1500, lambda: self._transmit(ax25.ack_info(call, msgid), quiet=True))
 
     def _my_aprs(self) -> None:
         dlg = AprsDialog(self.window(), self)

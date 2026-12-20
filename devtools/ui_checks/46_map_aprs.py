@@ -284,6 +284,108 @@ heard("W4ABC-9>APRS::N0ABC-9  :On my way{7")             # sent again until ackn
 assert len([x for x in ctx.aprs_mail if x["dir"] == "in"]) == 1 and len(beeps) == 1
 heard("W4ABC-9>APRS::K9ZZZ    :not for us{8")
 assert len(ctx.aprs_mail) == 2
+# AUTO ACK in MY APRS: off until asked for; on, a numbered message is answered by radio, also one that came
+# by the internet feed, and a copy moments later gets no second answer
+n = len(sent)
+time.sleep(0.1)
+pump(1.8)
+assert len(sent) == n and not ctx.settings.get("aprs_ack"), "nothing was acknowledged while it was off"
+
+
+def ack_on(dlg):
+    seen["ack"] = (dlg.ack.text(), dlg.ack.height(), dlg.height() <= win.height())
+    dlg.ack.click()
+    seen["ack_on"] = dlg.ack.text()
+    dlg.accept()
+
+
+in_dialog(AprsDialog, ack_on)
+mp.aprs_btn.click()
+assert seen["ack"] == ("AUTO ACK: OFF", seen["ack"][1], True) and seen["ack"][1] >= 44, seen["ack"]
+assert seen["ack_on"] == "AUTO ACK: ON" and ctx.settings.get("aprs_ack") is True
+ctx.aprs_heard(ax25.parse_aprs(ax25.parse_tnc2("W4ABC-9>APRS::N0ABC-9  :Are you there{9")), via="internet")
+ctx.aprs_heard(ax25.parse_aprs(ax25.parse_tnc2("W4ABC-9>APRS::N0ABC-9  :Are you there{9")))
+until(lambda: len(sent) == n + 1, 5, "the acknowledgement goes out")
+frame, rep = last_packet()
+assert rep.kind == "ack" and rep.addressee == "W4ABC-9" and rep.msgid == "9", rep
+pump(1.8)
+assert len(sent) == n + 1, "one answer for the two copies"
+ctx.settings.set("aprs_ack", False)
+
+# ---- TEXT A PHONE: the number is put right, the room is counted, and the answer is shown as a text -------------------------
+from hertzmes.ui.aprs_ui import TextDialog
+
+
+def write_text(t):
+    seen["text_fits"] = t.width() <= win.width() and t.height() <= win.height()
+    for b in (t.send_btn, t.missed_btn):
+        assert b.height() >= 44
+    t.to.setText("555-0123")
+    seen["short"] = t.goes.text()
+    t.to.setText("+1 (606) 555-0123")
+    t.name.setText("Dana")
+    t.text.setText("x" * 60)
+    seen["long"] = (t.cap.text(), t.goes.text())
+    t.text.setText("I\u2019m late \u2014 back at 5")
+    seen["goes"] = (t.cap.text(), t.goes.text())
+    t.grab().save(os.path.join(out, "text_a_phone.png"))
+    t.send_btn.click()
+
+
+def text_it(dlg):
+    in_dialog(TextDialog, write_text, 200)
+    dlg.text_btn.click()
+    seen["rows"] = [dlg.list.item(i).text() for i in range(dlg.list.count())]
+    dlg.accept()
+
+
+in_dialog(AprsMessages, text_it)
+mp.msg_btn.click()
+frame, rep = last_packet()
+print("sent:", frame, flush=True)
+assert seen["text_fits"] and "That is 7 digits" in seen["short"], seen
+assert seen["long"] == ("THE TEXT (60 OF 55 LETTERS)", "Too long by 5. Shorten it, or send it as two texts."), seen["long"]
+assert seen["goes"] == ("THE TEXT (20 OF 55 LETTERS)", "Goes out as:  @6065550123 I'm late - back at 5"), seen["goes"]
+assert rep.kind == "message" and rep.addressee == "SMS" and rep.text == "@6065550123 I'm late - back at 5" and rep.msgid
+assert "TEXT TO Dana (606-555-0123): I'm late - back at 5  (not at the gateway yet)" in seen["rows"][0], seen["rows"]
+# not acknowledged: it goes out again by itself, waits while a packet is heard, and stops at the acknowledgement
+n = len(sent)
+job = mp._out[-1]
+assert job["to"] == "SMS" and job["tries"] == 1 and len(mp._out) == 1, mp._out
+mp.carrier._until = time.monotonic() + 2.5                # somebody is sending
+job["next"] = 0.0
+pump(1.8)
+assert len(sent) == n, "it waited for the channel"
+until(lambda: len(sent) == n + 1, 5, "the text goes out a second time")
+frame2, rep2 = last_packet()
+assert rep2.text == rep.text and rep2.msgid == rep.msgid and job["tries"] == 2
+assert "sent 2 times" in AprsMessages._waiting(ctx.aprs_mail[-1], "not at the gateway yet")
+heard(f"SMS>APRS::N0ABC-9  :ack{rep.msgid}")
+job["next"] = 0.0
+pump(1.6)
+assert len(sent) == n + 1 and not mp._out and ctx.aprs_mail[-1]["acked"], "acknowledged: nothing more goes out"
+heard("SMS>APRS::N0ABC-9  :@6065550123 Ok see you then{41")
+assert told("Text from the telephone Dana (606-555-0123): Ok see you then")
+
+
+def answer_it(dlg):
+    seen["rows"] = [dlg.list.item(i).text() for i in range(dlg.list.count())]
+    dlg.list.setCurrentRow(0)
+    in_dialog(TextDialog, lambda t: (seen.__setitem__("reply", (t.to.text(), t.name.text())), t.missed_btn.click()), 200)
+    dlg.reply_btn.click()
+    dlg.accept()
+
+
+in_dialog(AprsMessages, answer_it)
+mp.msg_btn.click()
+frame, rep = last_packet()
+assert "TEXT FROM Dana (606-555-0123): Ok see you then" in seen["rows"][0], seen["rows"]
+assert seen["reply"] == ("6065550123", "Dana") and rep.addressee == "SMS" and rep.text == "APRSM", (seen["reply"], rep)
+# never answered: after the last try it is given up, and says so
+job = mp._out[-1]
+job["tries"], job["next"] = len(mp.AGAIN_S) + 1, 0.0
+until(lambda: not mp._out, 3, "given up")
+assert told("No answer from SMS to message", "error") and ctx.aprs_mail[-1].get("gave_up")
 
 # ---- an object for an event: put on the map with a tap, sent, and taken off again -------------------------------------------
 in_dialog(AprsDialog, lambda dlg: dlg.object_btn.click())

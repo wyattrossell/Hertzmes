@@ -99,7 +99,8 @@ def test_the_information_is_kept_whatever_it_holds():
     with pytest.raises(ValueError):
         f.encode()
     assert parse_aprs(parse_tnc2("N0ABC>APRS:")).kind == "other"
-    assert parse_aprs(parse_tnc2("N0ABC>APRS:}K1ABC>APRS,TCPIP,N0ABC*:>inside")).kind == "other"
+    r = parse_aprs(parse_tnc2("N0ABC>APRS:}K1ABC>APRS,TCPIP,N0ABC*:>inside"))      # a packet inside a packet is opened
+    assert (r.kind, r.source, r.gate, r.text) == ("status", "K1ABC", "N0ABC", "inside")
 
 
 def test_an_object_written_here_is_read_from_a_feed_line():
@@ -155,3 +156,73 @@ def test_the_table_and_the_choices_hang_together():
     for symbol, name in choices:
         assert symbol[0] == "/" and aprs_symbols.describe(symbol) == name
         ax25.position_info(1.0, 1.0, symbol)             # every choice can be sent
+
+
+# ---- whose message is it: whole callsigns, suffix and all (KN4VFF-3 to KN4VFF did not arrive, 2026-12-20) ----
+def _station(callsign, ssid=""):
+    from types import SimpleNamespace as NS
+    from hertzmes.ui.context import Ctx
+    said = []
+    me = NS(settings={"callsign": callsign, "aprs_ssid": ssid}, aprs_mail=[], _aprs_seen={}, same_aprs=Ctx.same_aprs,
+            inspect=lambda text: None, play_alert=lambda kind: None, info=said.append,
+            nicknames=NS(named=lambda call: call), aprsInbox=NS(emit=lambda: None), acks=[])
+    me.aprsAckWanted = NS(emit=lambda call, msgid: me.acks.append((call, msgid)))
+    me.notes = []
+    me.aprs_note = me.notes.append
+    me.aprs_call = lambda: Ctx.aprs_call(me)
+    return me, said, lambda line: Ctx.aprs_heard(me, ax25.parse_aprs(ax25.parse_tnc2(line)))
+
+
+def test_a_message_from_the_operators_other_station_arrives_and_one_for_it_is_not_taken():
+    me, said, hear = _station("N0ABC")
+    assert hear("N0ABC-3>APRS,WIDE1-1::N0ABC    :hello from the telephone{7")       # same callsign, another station
+    assert me.aprs_mail[-1]["call"] == "N0ABC-3" and "hello from the telephone" in said[-1]
+    assert not hear("K1ABC>APRS::N0ABC-3  :for the telephone, not for this station{8")
+    assert not hear("N0ABC>APRS,K4DIG*::N0ABC    :my own, repeated back{9")
+    assert hear("K1ABC>APRS::N0ABC-0  :dash nought is the plain callsign{10")
+    assert len(me.aprs_mail) == 2
+    # each numbered message for this station asks for its answer, and asks again when it is repeated
+    assert me.acks == [("N0ABC-3", "7"), ("K1ABC", "10")]
+    assert not hear("N0ABC-3>APRS,WIDE1-1::N0ABC    :hello from the telephone{7")
+    assert me.acks[-1] == ("N0ABC-3", "7") and len(me.acks) == 3 and len(me.aprs_mail) == 2
+    # an acknowledgement counts only from the station the message went to
+    me.aprs_mail.append({"when": 0, "dir": "out", "call": "N0ABC-3", "text": "x", "msgid": "42", "via": "radio",
+                         "acked": False})
+    hear("N0ABC-5>APRS::N0ABC    :ack42")
+    assert not me.aprs_mail[-1]["acked"]
+    hear("N0ABC-3>APRS::N0ABC    :ack42")
+    assert me.aprs_mail[-1]["acked"]
+    # a station that sends under a suffix is that station, not the plain callsign
+    me, said, hear = _station("N0ABC", "-9")
+    assert not hear("K1ABC>APRS::N0ABC    :for the plain callsign{1")
+    assert hear("K1ABC>APRS::N0ABC-9  :for this one{2")
+
+
+def test_a_message_put_on_the_air_by_a_gateway_is_opened_and_reply_acks_are_understood():
+    # the telephone's message, as an internet gateway transmits it: a packet inside a packet
+    me, said, hear = _station("N0ABC")
+    assert hear("K4GATE-10>APRS,WIDE1-1:}N0ABC-3>APDR16,TCPIP,K4GATE-10*::N0ABC    :from the internet{12")
+    assert me.aprs_mail[-1]["call"] == "N0ABC-3" and me.acks == [("N0ABC-3", "12")]
+    assert "via gateway K4GATE-10" in me.notes[-1]
+    me.aprs_mail.append({"when": 0, "dir": "out", "call": "N0ABC-3", "text": "x", "msgid": "7", "via": "radio",
+                         "acked": False})
+    hear("K4GATE-10>APRS:}N0ABC-3>APDR16,TCPIP,K4GATE-10*::N0ABC    :ack7")
+    assert me.aprs_mail[-1]["acked"]
+    rep = ax25.parse_aprs(ax25.parse_tnc2("K4GATE-10>APRS:}W4XYZ>APRS,TCPIP,K4GATE-10*:!3710.00N/08402.00W-home"))
+    assert rep.kind == "position" and rep.source == "W4XYZ" and rep.gate == "K4GATE-10"
+    assert ax25.parse_aprs(ax25.parse_tnc2("K4GATE-10>APRS:}not a packet")).kind == "other"
+    # reply-acks, as a handheld with APRS built in sends them: the number field is repeated whole in the
+    # answer, and "}07" says it has our message 07
+    me, said, hear = _station("N0ABC")
+    me.aprs_mail.append({"when": 0, "dir": "out", "call": "N0ABC-7", "text": "x", "msgid": "07", "via": "radio",
+                         "acked": False})
+    assert hear("N0ABC-7>APK004::N0ABC    :first{AB}")
+    assert me.acks[-1] == ("N0ABC-7", "AB}") and not me.aprs_mail[0]["acked"]
+    assert hear("N0ABC-7>APK004::N0ABC    :second{AC}07")
+    assert me.acks[-1] == ("N0ABC-7", "AC}07") and me.aprs_mail[0]["acked"] and me.aprs_mail[-1]["text"] == "second"
+    assert not hear("N0ABC-7>APK004::N0ABC    :second{AC}07")              # the same message again, whatever follows
+    assert ax25.ack_info("N0ABC-7", "AC}07") == b":N0ABC-7  :ackAC}07"
+    me.aprs_mail.append({"when": 0, "dir": "out", "call": "N0ABC-7", "text": "y", "msgid": "8", "via": "radio",
+                         "acked": False})
+    hear("N0ABC-7>APK004::N0ABC    :ack8}AC")                              # an answer in the old style to a new number
+    assert me.aprs_mail[-1]["acked"]

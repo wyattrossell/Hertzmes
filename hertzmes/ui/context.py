@@ -8,7 +8,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from .. import (alertsound, aprsis, capture, decoders, direct, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
+from .. import (alertsound, aprs_sms, aprsis, capture, decoders, direct, dxcc, eventlog, gateway, idtimer, lotw, sdr, secure, sigstore, timesync, tracker,
                 tracks, wsjtx)
 from .. import audio as sound_devices
 from .. import winsound
@@ -50,6 +50,7 @@ class Ctx(QObject):
     airTable = Signal(object)             # the aircraft in range, about once a second (from the decoder's thread)
     pictureDone = Signal(str, str)        # a weather picture was made (path) or not ("", why), from its thread
     aprsInbox = Signal()                  # an APRS message for this station arrived, or one sent was acknowledged
+    aprsAckWanted = Signal(str, str)      # sender, number: a numbered message for this station was heard (also a repeat)
     aprsNet = Signal(object, str)         # a report from the APRS internet feed (from its own thread), and its state text
     soundChoice = Signal(str, object, object)   # Windows uses a radio's device as its own: direction, that device, the choices
 
@@ -541,30 +542,48 @@ class Ctx(QObject):
         ssid = (self.settings.get("aprs_ssid") or "").strip()
         return call + ssid if call and "-" not in call else call
 
+    @staticmethod
+    def same_aprs(call) -> str:
+        """A callsign as APRS compares it: capitals, and K1ABC-0 is K1ABC."""
+        call = (call or "").upper().strip()
+        return call[:-2] if call.endswith("-0") else call
+
     def aprs_heard(self, rep, via: str = "radio") -> bool:
         """A packet without a position (a message or its acknowledgement), from any decoder or
         the internet feed. True when it is a new message for this station."""
-        me = (self.settings.get("callsign") or "").upper().strip().split("-")[0]
-        to = (rep.addressee or "").upper().split("-")[0]
-        frm = (rep.source or "").upper()
-        if not me or to != me or frm.split("-")[0] == me:
+        # Whole callsigns, suffix and all: KN4VFF-3 (the operator's telephone, say) is another
+        # station than KN4VFF, and a message between the two is a message like any other.
+        me = self.same_aprs(self.aprs_call())
+        to = self.same_aprs(rep.addressee)
+        frm = self.same_aprs(rep.source)
+        if not me or to != me or frm == me:
             return False
         now = timesync.now()
-        if rep.kind in ("ack", "rej"):
+        self.aprs_note(f"IN  {via:<8} {frm}>{to} " + (f"{rep.kind}{rep.msgid}" if rep.kind != "message" else
+                       f"{rep.text!r} number={rep.echo or '-'}") + (f" via gateway {rep.gate}" if rep.gate else ""))
+
+        def have(number: str, kind: str = "ack") -> None:
             for m in self.aprs_mail:
-                if m["dir"] == "out" and m["msgid"] == rep.msgid and m["call"].split("-")[0] == frm.split("-")[0] \
+                if m["dir"] == "out" and m["msgid"] == number and self.same_aprs(m["call"]) == frm \
                         and not m["acked"]:
                     m["acked"] = True
-                    self.info(f"{frm} has your message {rep.msgid}." if rep.kind == "ack" else
-                              f"{frm} refused your message {rep.msgid}.")
+                    self.info(f"{frm} has your message {number}." if kind == "ack" else
+                              f"{frm} refused your message {number}.")
                     self.aprsInbox.emit()
+
+        if rep.kind in ("ack", "rej"):
+            have(rep.msgid, rep.kind)
             return False
         if rep.kind != "message":
             return False
+        if rep.reply_ack:                        # "{AB}07": it has our 07, said inside its own message
+            have(rep.reply_ack)
         key = (frm, rep.msgid or rep.text)
         self._aprs_seen = {k: t for k, t in self._aprs_seen.items() if now - t < 600}
         again = key in self._aprs_seen           # the sender repeats it until it hears an acknowledgement
         self._aprs_seen[key] = now
+        if rep.msgid:                            # a repeat wants its answer as well: the first may have been lost
+            self.aprsAckWanted.emit(frm, rep.echo or rep.msgid)     # the number field repeated exactly
         if again:
             return False
         text = rep.text or ""
@@ -575,10 +594,25 @@ class Ctx(QObject):
                                "via": via, "acked": False})
         del self.aprs_mail[:-200]
         self.play_alert("message")
-        self.info(f"APRS message from {self.nicknames.named(frm)}: {text}"
-                  + (" (by the internet feed)" if via != "radio" else ""))
+        phone = aprs_sms.parse(text) if aprs_sms.is_gateway(frm) else None
+        if phone:
+            who = aprs_sms.Phones(self.settings).named(phone[0])
+            self.info(f"Text from the telephone {who}: {phone[1]}")
+        else:
+            self.info(f"APRS message from {self.nicknames.named(frm)}: {text}"
+                      + (" (by the internet feed)" if via != "radio" else ""))
         self.aprsInbox.emit()
         return True
+
+    def aprs_note(self, text: str) -> None:
+        """One line in aprs_messages.log (data folder): every message and acknowledgement to or
+        from this station, as it was understood, so that what another make of radio or program
+        really sends can be looked at afterwards."""
+        log = getattr(self, "_aprs_log", None)
+        if log is None:
+            from .. import config
+            log = self._aprs_log = eventlog.EventLog(config.data_dir() / "aprs_messages.log")
+        log.write(text)
 
     def aprs_sent(self, to: str, text: str, msgid: str) -> None:
         self.aprs_mail.append({"when": timesync.now(), "dir": "out", "call": to.upper(), "text": text,

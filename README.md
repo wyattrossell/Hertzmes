@@ -146,8 +146,26 @@ tuned by hand, or none connected) shows RADIO FREQ UNKNOWN in that colour.
 - MY APRS also sets what follows your callsign (-9 a car, -7 a handheld), your symbol, the words sent
   with your position, and the path.
 - MESSAGES sends an APRS message to the station chosen on the map and lists what came in and what went
-  out, marked when the other station says it has it. A message for you raises a banner and a sound
-  whatever page is showing.
+  out, marked when the other station says it has it. Until then it is sent again by itself: after
+  30 seconds, then 1, 2 and 4 minutes, each time waiting until nobody is heard sending a packet, and
+  only while the MAP page is showing; after five tries it is marked as unanswered. A message for you
+  raises a banner and a sound
+  whatever page is showing. A callsign with another suffix is another station: KN4VFF-3 on a telephone
+  and KN4VFF here can write to each other.
+- AUTO ACK (in MY APRS, off until you switch it on) answers each numbered message for you with the
+  acknowledgement its sender waits for. The answer is a transmission and goes out by radio while the MAP
+  page is showing and the radio is on the APRS frequency, also for a message that came by the internet
+  feed; the sender sees it when a station or gateway hears it. A message sent again is answered again.
+- TEXT A PHONE (in MESSAGES) sends a text to a mobile telephone through the APRS text gateway, the
+  station `SMS` (aprs.wiki, run by NA7Q). Type the number any way you like, or a name you gave it
+  before: the window puts it in the gateway's form, counts the letters that fit (55 for a ten-digit
+  number), swaps what a packet cannot carry and shows exactly what will go out. The telephone's
+  number has to be signed up at aprs.wiki first. An answer comes back from `SMS` and is listed as
+  TEXT FROM that number or name; the telephone writes it as `@YOURCALL words` (with the suffix you
+  send under). REPLY on it opens the window again; GET TEXTS I MISSED asks the gateway for what came
+  while you were off the air. Switch AUTO ACK on, or the gateway sends each answer three times.
+  Everything goes in clear, an internet gateway has to hear you, and it is not for emergencies.
+  Names for numbers stay on this computer.
 - PUT AN OBJECT ON THE MAP (in MY APRS), then a tap, sends a named marker (CHECKPT 1, AID STN) to every
   APRS map at an event; it is sent again every ten minutes while BEACON is on; choose it and REMOVE
   OBJECT takes it off everyone's map.

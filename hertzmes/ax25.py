@@ -357,6 +357,9 @@ class Report:
     messaging: bool = False         # the station says it can take messages
     addressee: str = ""
     msgid: str = ""
+    echo: str = ""                  # a message's whole number field ("12", "AB}" or "AB}07"): what its ack repeats
+    reply_ack: str = ""             # the "07" of "{AB}07": the sender has this station's message 07
+    gate: str = ""                  # the station that put it on the air from the internet (a third-party packet)
     name: str = ""                  # of an object or item
     alive: bool = True              # False when the object or item is being removed
     mice: str = ""                  # the Mic-E status ("En Route", "Emergency", ...)
@@ -604,13 +607,18 @@ def _message(rep: Report, text: str) -> Report:
     if not m:
         raise ValueError("not a message")
     rep.addressee, body = m.group(1).strip(), m.group(2)
-    reply = re.fullmatch(r"(ack|rej)([A-Za-z0-9]{1,5})(\}[A-Za-z0-9]{0,2})?", body)
+    # Reply-acks (aprs.org/aprs11/replyacks.txt): a number field "{MM}AA" is message MM and also says
+    # "I have your AA"; "{MM}" alone says the sender understands these. The ack repeats the whole
+    # field ("ackMM}AA"), and an ack is matched by its MM whatever follows.
+    reply = re.fullmatch(r"(ack|rej)([A-Za-z0-9]{1,5})(\}[A-Za-z0-9]{0,2})?\s*", body)
     if reply:
         rep.kind, rep.msgid, rep.text = reply.group(1), reply.group(2), ""
         return rep
-    numbered = re.fullmatch(r"(.*)\{([A-Za-z0-9]{1,5})(\}[A-Za-z0-9]{0,2})?", body, re.S)
+    numbered = re.fullmatch(r"(.*)\{([A-Za-z0-9]{1,5})(?:(\})([A-Za-z0-9]{0,2}))?\s*", body, re.S)
     if numbered:
         body, rep.msgid = numbered.group(1), numbered.group(2)
+        rep.reply_ack = numbered.group(4) or ""
+        rep.echo = rep.msgid + (numbered.group(3) or "") + rep.reply_ack
     rep.kind = "bulletin" if rep.addressee.startswith("BLN") else "message"
     rep.text = body
     return rep
@@ -667,6 +675,13 @@ def parse_aprs(frame: Frame) -> Report:
     try:
         if frame.control & 0xEF != UI or frame.pid != NO_LAYER_3:
             raise ValueError("not an APRS frame")       # a connection between two stations, say
+        if text.startswith("}"):                        # a packet from the internet, put on the air by a gateway:
+            inner = parse_tnc2(text[1:])                # }FROM>TO,TCPIP,GATEWAY*:the packet as it was written
+            rep = parse_aprs(inner)
+            if rep.kind == "other" and not rep.gate:
+                raise ValueError("nothing known inside")
+            rep.gate = rep.gate or frame.source
+            return rep
         return _parse(Report(source=frame.source), frame.dest, text)
     except (ValueError, IndexError):
         return Report(source=frame.source, text=text)
@@ -700,7 +715,7 @@ def _addressee(name: str) -> bytes:
 
 
 def _msgid(msgid: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9]{1,5}", msgid):
+    if not re.fullmatch(r"[A-Za-z0-9]{1,5}(\}[A-Za-z0-9]{0,2})?", msgid):
         raise ValueError("a message number is one to five letters or digits")
     return msgid
 
@@ -767,7 +782,7 @@ def parse_tnc2(line: str) -> Frame:
     refuses more than MAX_INFO bytes of information. The information is taken byte for byte
     when the line was read as Latin-1, and as UTF-8 when it holds characters Latin-1 lacks:
     either way `parse_aprs` shows the text the sender wrote. A third-party packet (`}` and
-    another packet inside) is not opened: it comes back from `parse_aprs` as "other"."""
+    another packet inside) is opened by `parse_aprs`, which reports the packet inside."""
     text = line.rstrip("\r\n")
     if not text.strip() or text.startswith("#"):
         raise ValueError("a comment or an empty line, not a packet")

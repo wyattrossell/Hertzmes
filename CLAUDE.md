@@ -1791,6 +1791,98 @@ occasion.) The HackRF was not connected.
   05 quiet. LEFT AT 05 on band A for the repeater search: THE DATA SOCKET'S SOUND IS GATED BY THE SQUELCH,
   so weak packets are lost at 05. Band B's was 0A, untouched.
 
+### APRS messages between the user's own stations, and AUTO ACK in MY APRS (2026-12-20)
+
+The user's telephone app is KN4VFF-3, Hertzmes is KN4VFF: "I have not been able to send a message in either
+direction." Then, with the fix and the internet feed on: the message from the telephone arrived, "but i could
+not acknowledge it from the ARPS screen. Lets place a button inside My APRS that toggle auto-ACK." And: "When I
+send the packet from KN4VFF-1 I received it instantly" (so the user changed SENT AS to -1 for that trial, and
+Hertzmes to telephone works, by their account; which way it travelled was not said).
+- THE FAULT: `Ctx.aprs_heard` compared callsigns without their suffix, so a message from KN4VFF-3 to KN4VFF was
+  thrown away as the station's own (and one addressed to KN4VFF-3 would have been taken). `Ctx.same_aprs`
+  compares whole callsigns (-0 is the plain callsign); `panel_packet.py` uses it too.
+- MY APRS has a fifth row: A MESSAGE FOR ME ARRIVES > AUTO ACK: ON / OFF (`AprsDialog.ack`, the same `aprs_ack`
+  setting as DIGI > PKT's button; still off until asked for).
+- `Ctx.aprsAckWanted(sender, number)` is emitted for every numbered message for this station, ALSO A REPEAT
+  (the first answer may have been lost) and also one that came by the internet feed. `MapPage._ack` sends the
+  acknowledgement BY RADIO when the switch is on, the MAP page is showing and `can_send()` allows it; the same
+  message again within `ACK_GAP_S` (20 s: the radio and the feed deliver it moments apart) gets no second
+  answer. MY CHOICE, told to the user: a message that came by the internet is answered on the air too (nothing
+  is ever sent into the internet feed: that would need a passcode), so the telephone only sees it when a
+  gateway hears the answer. Before, only a message heard by radio was answered, and only its first copy.
+- Test in `tests/test_aprs_extras.py`; check `46` presses the button and sees one answer for two copies.
+  NOT SEEN ON THE AIR: the user's own copy held the radio.
+
+### TEXT A PHONE: texts to and from a mobile telephone by APRS (built 2026-12-20; the user has since texted both ways through it)
+
+The user: "I also want to be able to send a text message to a cell phone using APRS. Lets add this to the APRS
+message pop-up. It should help with formatting the message so that it is successful as possible. Make sure that
+we also develope the ability to receive text back through this method."
+- SMSGTE IS GONE (shut for spam and new rules; smsgte.org now redirects to an unrelated foreign site: never
+  fetch or name it). Its successor is the APRS station `SMS`, run by NA7Q. Everything is from its how-to page
+  (https://aprs.wiki/howto/, read that day through the web-fetch agent): to `SMS` the text `@9876543210 words`
+  (10 digits US / Canada with NO leading 1, 11 Australia, 12 UK); an answer comes from `SMS` as
+  `@9876543210 words`; the telephone writes `@CALL-SSID words` to the gateway's number; `APRSM` asks for
+  missed texts; aliases `#alias #add name number` (NOT built: names are kept here instead). A number must be
+  opted in at aprs.wiki (whether the ham's own must be too is second-hand). The gateway repeats an answer up
+  to three times until acknowledged. Its terms forbid bots without permission: nothing here sends by itself.
+  THE SERVICE REGISTRY (services.aprslive.com) LISTED `SMS` AS "Down" on 2026-12-12 and 2026-12-20: whether it
+  works today is NOT known. The longest text is not stated: one APRS message (67 bytes) is assumed.
+- `hertzmes/aprs_sms.py` (no Qt): `GATEWAY`, `MISSED`, `number`, `pretty`, `plain` (ASCII, no { | ~), `room`,
+  `compose`, `parse`, `lost_in`, `is_gateway`, `Phones` (setting `aprs_phones`, number -> name, never sent).
+- `aprs_ui.TextDialog` (TEXT A PHONE in the MESSAGES window; GET TEXTS I MISSED; SEND TEXT), rows TEXT TO /
+  TEXT FROM, REPLY on a text opens it with the number; `MapPage.send_text` / `ask_texts` (through
+  `send_message`, so `protect_text`, and refused if that would change the text); banner "Text from the
+  telephone ...".
+- Tests `tests/test_aprs_sms.py` (5), check `46`.
+
+### APRS messages are sent again until acknowledged (built 2026-12-20)
+
+The user, after "we have had a successful transmission via text back and forth" (SO THE `SMS` GATEWAY WORKS,
+both ways, by their account, whatever the registry said): "If a message says: (not at the gateway yet) does
+that message just sit or will the program attempt to continue to send it ... I would think the message would
+queue as the program waits for an opening to transmit." It had been sent once and left (my earlier choice).
+- `MapPage._out` / `_queue` / `_again` (from `_beat`, once a second while the MAP page shows): a numbered
+  message goes out again after `AGAIN_S` = 30 s, 1, 2 and 4 minutes (five transmissions in all, MY CHOICE of
+  numbers), then `WAIT_S` 20 s more and it is given up with a banner and marked NO ANSWER AFTER 5 TRIES. Each
+  try waits until nothing is being sent and `MapPage.carrier` (`carrier.Carrier`, fed from
+  `ctx.audio.monitors` while the page has the sound) hears no packet; the first try waits the same way
+  ("waits for the channel to be free"). An acknowledgement ends it. Rows say "sent n times".
+- Leaving the MAP page pauses the queue; it goes on when the page is back. Kept in memory only.
+- Position beacons, objects and acknowledgements are NOT held back by the carrier check (as before).
+- Check `46` covers waiting, the second try, the acknowledgement and giving up. NOT SEEN ON THE AIR.
+
+### APRS acknowledgements with other equipment: two gaps closed, and a log (2026-12-20)
+
+The user: "Text message is working great. the APRS messaging is still kinda weird. The acknowledgement between
+radio system is buggie at best ... it seems that acknowledgement is not standardized maybe. How should we best
+test this. I can use my app and another small radio I have with its own internal APRS function." (Which app and
+which radio were not said.) Found by reading the parser, NOT yet confirmed as what they saw:
+- THIRD-PARTY PACKETS WERE NOT OPENED. A gateway puts a packet from the internet on the air as
+  `GATE>APRS,PATH:}FROM>TO,TCPIP,GATE*:packet` (aprs-is.net/IGateDetails.aspx, read that day); `parse_aprs`
+  called that "other", so a telephone's message or acknowledgement heard BY RADIO was dropped. Now opened:
+  the report is the inner packet's, with `Report.gate` = the gateway. (Positions gated to the air appear on the
+  map too.) An old test that held the former rule was changed.
+- REPLY-ACKS (aprs.org/aprs11/replyacks.txt, read that day): a number field `{MM}AA` = message MM and "I have
+  your AA"; `{MM}` = "I understand these". `Report.echo` (the whole field) and `Report.reply_ack` (AA). The
+  acknowledgement now repeats the field whole (`ackMM}AA`, as that page's step 4 says; before it was `ackMM`),
+  and a message's AA marks our message AA as received. `ackMM}AA` coming in was already matched by MM.
+  Hertzmes still numbers its own messages plainly (1 to 999) and attaches no reply-ack of its own.
+- `aprs_messages.log` in the data folder (`Ctx.aprs_note`, an `eventlog.EventLog`): one line for every message
+  or acknowledgement to or from this station (IN radio / internet, with the number field and the gateway;
+  OUT with the whole frame). READ IT FIRST after the user's next trial.
+- Tests in `tests/test_aprs_extras.py`. 1,683 tests: all passed but the old direct-mail modem flake.
+  Check 46 once ended with exit code 127 after its work (as noted on 2026-12-03) and passed when run again.
+- THE USER'S TRIAL AFTERWARDS: "everything is working ... everything is being acknoledged now" (telephone app,
+  a small radio with APRS built in, texts; the log shows acknowledgements read through several gateways). One
+  text arrived on the telephone three times, once as "Test 1617": the log shows ONE transmission (number 17),
+  acknowledged in two seconds. So a relay altered the packet (the `{` lost) and the copies were no longer alike
+  for the network's duplicate check; the `SMS` gateway does not go by the number. Suggested: a shorter PATH.
+  The log holds the telephone numbers texted: never copy one into this file or the repository.
+- All of this section and the three above it were committed and pushed together at the user's word.
+- Still possible causes not looked at: the acknowledgement goes out only while the MAP page shows and the
+  radio is on the APRS frequency; an answer to a message that came by the internet goes out by radio only.
+
 ### FIND REPEATERS with the TM-V71A itself (built that night; no SDR needed)
 
 The finder of 2026-11-24 needs an SDR and the HackRF was not connected, so a second way was built:

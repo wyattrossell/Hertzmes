@@ -8,7 +8,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QVBoxLayout
 
-from .. import aprs_symbols
+from .. import aprs_sms, aprs_symbols
 from .widgets import FormDialog, TouchCombo, button, confirm, field, label, touch_scroll
 
 SSIDS = (("", "NONE (A STATION AT HOME)"), ("-9", "-9  A CAR OR TRUCK"), ("-7", "-7  A HANDHELD"),
@@ -106,6 +106,10 @@ class AprsDialog(QDialog):
         for km in (50, 100, 150, 300, 500):
             self.km.addItem(f"{km} km ROUND ME", km)
         self.km.select_data(int(s.get("aprsis_km") or 150))
+        self.ack = button("", checkable=True)    # answering is a transmission: off unless asked for
+        self.ack.setChecked(bool(s.get("aprs_ack")))
+        self.ack.toggled.connect(self._ack)
+        self._ack(self.ack.isChecked())
         g = QGridLayout()
         g.setHorizontalSpacing(8)
         g.setVerticalSpacing(8)
@@ -120,6 +124,7 @@ class AprsDialog(QDialog):
         g.addLayout(field("STATIONS BEYOND RADIO RANGE", self.feed), 3, 0)
         g.addLayout(field("HOW FAR", self.km), 3, 1)
         g.addLayout(field("FOR AN EVENT (CHECKPOINT, AID STATION)", self.object_btn), 3, 2)
+        g.addLayout(field("A MESSAGE FOR ME ARRIVES", self.ack), 4, 0)
         for col in range(3):                     # three equal columns, whatever the longest entry of a box is
             g.setColumnStretch(col, 1)
             g.setColumnMinimumWidth(col, 150)
@@ -178,6 +183,10 @@ class AprsDialog(QDialog):
         if self.keep():
             self.page.tune_aprs()
 
+    def _ack(self, on: bool) -> None:
+        self.ack.setText("AUTO ACK: ON" if on else "AUTO ACK: OFF")
+        self.ctx.settings.set("aprs_ack", bool(on))
+
     def _feed(self) -> None:
         on = self.feed.isChecked()
         if on and not confirm(self, FEED_NOTE, "SWITCH ON", danger=False):
@@ -204,7 +213,8 @@ class AprsMessages(QDialog):
         self.list.setMinimumHeight(180)
         lay.addWidget(self.list, 1)
         note = label("Sent through the radio on the RIG page, on the APRS frequency: anyone can read them. A "
-                     "message is marked when the other station says it has it.", "note")
+                     "message is sent again (after 30 s, then 1, 2 and 4 minutes, when the channel is free and "
+                     "the MAP page is showing) until the other station says it has it.", "note")
         note.setWordWrap(True)
         lay.addWidget(note)
         row = QHBoxLayout()
@@ -212,7 +222,9 @@ class AprsMessages(QDialog):
         row.addWidget(button("CLOSE", on_click=self.accept))
         self.reply_btn = button("REPLY", on_click=self._reply)
         self.new_btn = button(f"MESSAGE TO {to}" if to else "NEW MESSAGE", "primary", on_click=self._new)
+        self.text_btn = button("TEXT A PHONE", on_click=lambda: self._text(""))
         row.addWidget(self.reply_btn)
+        row.addWidget(self.text_btn)
         row.addWidget(self.new_btn)
         lay.addLayout(row)
         win = parent.window() if parent else None
@@ -228,12 +240,28 @@ class AprsMessages(QDialog):
         self.rows = list(reversed(self.ctx.aprs_mail))
         for m in self.rows:
             when = time.strftime("%H:%M", time.gmtime(m["when"]))
-            if m["dir"] == "in":
+            phone = aprs_sms.parse(m["text"]) if aprs_sms.is_gateway(m["call"]) else None
+            m["phone"] = phone[0] if phone else ""
+            who = aprs_sms.Phones(self.ctx.settings).named(phone[0]) if phone else ""
+            if m["dir"] == "in" and phone:
+                text = f"{when}  TEXT FROM {who}: {phone[1]}"
+            elif m["dir"] == "in":
                 text = f"{when}  FROM {m['call']}: {m['text']}" + ("  (internet)" if m["via"] != "radio" else "")
+            elif phone:                          # "they have it" here is the gateway, not the telephone
+                text = f"{when}  TEXT TO {who}: {phone[1]}  " + ("(THE GATEWAY HAS IT)" if m["acked"] else
+                                                                 self._waiting(m, "not at the gateway yet"))
             else:
-                text = f"{when}  TO {m['call']}: {m['text']}  " + ("(THEY HAVE IT)" if m["acked"] else "(not acknowledged yet)")
+                text = f"{when}  TO {m['call']}: {m['text']}  " + ("(THEY HAVE IT)" if m["acked"] else
+                                                                   self._waiting(m, "not acknowledged yet"))
             self.list.addItem(text)
         self.reply_btn.setEnabled(any(m["dir"] == "in" for m in self.rows))
+
+    @staticmethod
+    def _waiting(m, words: str) -> str:
+        tries = int(m.get("tries") or 1)
+        if m.get("gave_up"):
+            return f"(NO ANSWER AFTER {tries} TRIES)"
+        return f"({words}, sent {tries} times)" if tries > 1 else f"({words})"
 
     def _ask(self, to: str) -> None:
         fields = [("to", "TO (CALLSIGN)", to, False), ("text", "MESSAGE (67 LETTERS AT MOST)", "", False)]
@@ -247,5 +275,104 @@ class AprsMessages(QDialog):
     def _reply(self) -> None:
         row = self.list.currentRow()
         m = self.rows[row] if 0 <= row < len(self.rows) else next((m for m in self.rows if m["dir"] == "in"), None)
-        if m is not None:
+        if m is not None and m.get("phone"):     # a text from a telephone is answered as a text
+            self._text(m["phone"])
+        elif m is not None:
             self._ask(m["call"])
+
+    def _text(self, to: str) -> None:
+        if TextDialog(self.window(), self.page, to).exec() == QDialog.Accepted:
+            self._fill()
+
+
+class TextDialog(QDialog):
+    """A text to a mobile telephone through the APRS text gateway: the number is put in the form the
+    gateway takes, the room left is counted, and what will really go out is shown."""
+
+    def __init__(self, parent, page, to: str = ""):
+        super().__init__(parent, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setWindowModality(Qt.WindowModal)
+        self.page, self.ctx = page, page.ctx
+        self.phones = aprs_sms.Phones(self.ctx.settings)
+        self.to = QLineEdit(to)
+        self.name = QLineEdit(self.phones.name(to) if to else "")
+        self.name.setMaxLength(20)
+        self.text = QLineEdit()
+        self.goes = label("", "note")
+        self.goes.setWordWrap(True)
+        me = self.ctx.aprs_call() or "your callsign"
+        note = label(f"The telephone's number has to be signed up first at {aprs_sms.OPT_IN} (its owner does that "
+                     "once; so should yours). It goes by radio to the gateway station SMS, in clear, for anyone to "
+                     f"read. To write back, the telephone answers that text beginning @{me} and a space. Switch "
+                     "MY APRS > AUTO ACK on, or the gateway sends each answer three times. Not for emergencies.",
+                     "note")
+        note.setWordWrap(True)
+        g = QGridLayout()
+        g.setHorizontalSpacing(8)
+        g.setVerticalSpacing(6)
+        g.addLayout(field("TELEPHONE NUMBER (AREA CODE FIRST) OR A NAME KEPT HERE", self.to), 0, 0)
+        g.addLayout(field("NAME FOR IT (KEPT HERE, NOT SENT)", self.name), 0, 1)
+        self.cap = label("THE TEXT", "caption")
+        g.addWidget(self.cap, 1, 0, 1, 2)
+        g.addWidget(self.text, 2, 0, 1, 2)
+        g.setColumnStretch(0, 3)
+        g.setColumnStretch(1, 2)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(button("CANCEL", on_click=self.reject))
+        self.missed_btn = button("GET TEXTS I MISSED", on_click=self._missed)
+        self.send_btn = button("SEND TEXT", "primary", on_click=self._send)
+        row.addWidget(self.missed_btn)
+        row.addWidget(self.send_btn)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(6)
+        lay.addWidget(label("TEXT A PHONE BY APRS", "title"))
+        lay.addLayout(g)
+        lay.addWidget(self.goes)
+        lay.addWidget(note)
+        lay.addLayout(row)
+        win = parent.window() if parent else None
+        self.setMinimumWidth(min(760, win.width() - 40) if win else 760)
+        self.to.textChanged.connect(self._look)
+        self.text.textChanged.connect(self._look)
+        self._look()
+
+    def _number(self) -> str:
+        return self.phones.find(self.to.text())
+
+    def _look(self) -> None:
+        """Say what will go out, or what is wrong, as it is typed."""
+        try:
+            digits = self._number()
+        except ValueError as e:
+            self.cap.setText("THE TEXT")
+            self.goes.setText(str(e) if self.to.text().strip() else "Type the number: 6065550123 or 606-555-0123.")
+            return
+        room = aprs_sms.room(digits)
+        words = aprs_sms.plain(self.text.text())
+        self.text.setMaxLength(room + 40)
+        self.cap.setText(f"THE TEXT ({len(words)} OF {room} LETTERS)")
+        gone = aprs_sms.lost_in(self.text.text())
+        if len(words) > room:
+            self.goes.setText(f"Too long by {len(words) - room}. Shorten it, or send it as two texts.")
+        elif not words:
+            self.goes.setText(f"To {self.phones.named(digits)}.")
+        else:
+            self.goes.setText(f"Goes out as:  @{digits} {words}"
+                              + (f"   (left out, a packet cannot carry them: {gone})" if gone else ""))
+
+    def _send(self) -> None:
+        try:
+            digits = self._number()
+        except ValueError as e:
+            self.ctx.error(str(e))
+            return
+        if self.page.send_text(digits, self.text.text()):
+            if self.name.text().strip() or self.phones.name(digits):
+                self.phones.keep(digits, self.name.text())
+            self.accept()
+
+    def _missed(self) -> None:
+        if self.page.ask_texts():
+            self.accept()

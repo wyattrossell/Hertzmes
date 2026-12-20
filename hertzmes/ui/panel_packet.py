@@ -273,7 +273,7 @@ class PacketPanel(QWidget):
             if mine:
                 self.ctx.info("Your packet went up to the space station and came back down: it was repeated.")
         self._digipeat(frame)
-        if rep.kind == "message" and me and (rep.addressee or "").upper().split("-")[0] == me.split("-")[0] and not mine:
+        if rep.kind == "message" and me and self.ctx.same_aprs(rep.addressee) == self.ctx.same_aprs(me) and not mine:
             finding = self.ctx.inspect(rep.text or "")
             if finding and finding.opened:
                 self.write(f"      >> {'DECRYPTED' if finding.kind == 'decrypted' else 'AUTHENTIC'}: {finding.text}")
