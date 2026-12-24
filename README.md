@@ -1833,6 +1833,14 @@ shows the source next to the time (PC, NTP, GPS, SIG, MAN):
 - GPS: reads a serial or USB GPS receiver (NMEA). Time is used only once the receiver has
   a fix. Typically within a few tenths of a second, which is enough for FT8 and JS8.
   USE GPS GRID sets the station locator from the same fix.
+  GPS SOURCE chooses where the receiver is read from: SERIAL PORT (the program opens the
+  port itself, as always on Windows), GPSD SERVICE (on a Linux computer where the gpsd
+  service owns the receiver: the program asks gpsd at GPSD ADDRESS, normally
+  127.0.0.1:2947, and opens no serial port), or AUTOMATIC (gpsd if one answers when the GPS
+  is started, otherwise the serial port; the choice on Linux until you change it). From
+  gpsd the line under the buttons also shows the kind of fix, the satellites and the HDOP.
+  If gpsd is not running, stops or goes quiet, the position is dropped and the program
+  keeps trying by itself. Tried only against a pretend gpsd, never a real one.
 - DECODED SIGNALS: lines the clock up with the FT8/FT4/JS8 stations being heard. Works
   with no internet and no GPS, as long as the band is open.
 - Manual +/- buttons for nudging by ear.

@@ -2092,6 +2092,46 @@ NEVER GO INTO THE REPOSITORY (RepeaterBook's rules; the repository is public): t
   bytes). Text mode turned six LF files into CRLF and made every line look changed; put right before commit.
   Most files are LF, eleven are CRLF (`git ls-files --eol`): keep each as it is.
 
+## gpsd as a second GPS source (built 2026-12-24, ONLY EVER MET A PRETEND GPSD)
+
+The user is building a custom OS for an ARM handheld (Debian 13, ARM64, built-in u-blox GPS, gpsd owning its
+port) and pasted a task written for that: gpsd beside the serial NMEA reader. Also for that project:
+`packaging/HERTZMES_OS_REQUIREMENTS.md` (what an OS image must provide; its section 10 "GPS" describes both
+sources and says gpsd is the supported one where gpsd runs).
+- `timesync.py`: `GpsFix` gained `mode`, `alt_m`, `sats_used`, `sats_seen`, `hdop`, `sats` (all unknown from
+  the serial reader); `GpsdReader(host, port, on_offset, on_status, on_fix)` (standard library only; sends
+  `GPSD_WATCH`; TPV and SKY; anything else and anything not JSON passed over; no fix / closed / refused /
+  nothing for `QUIET_S` 10 s = an invalid fix told once, then tried again after 1 s doubling to 30 s; never
+  raises), `gps_source()` ("" = auto on Linux, serial elsewhere), `gpsd_addr()`, `gpsd_answers()` (needs
+  gpsd's VERSION greeting), `choose_gps_source()`, `tpv_fix`, `sky_into`, `fix_words`.
+- Settings `gps_source` ("" | auto | serial | gpsd) and `gpsd_addr` (127.0.0.1:2947).
+- `time_ui.py`: `TimeManager.start_gps` goes by the setting (serial exactly as before; gpsd opens no serial
+  port; auto looks for a gpsd on a thread and comes back by signal), `gps_kind`, `_on_gps_fix` (a lost gpsd
+  fix clears `gps_fix` / `gps_speed` / `gps_course`); `TimeTab.source` and `.gpsd` (GPS SOURCE, GPSD ADDRESS)
+  in a new row; it fits 853x533. With GPS as the time source at start-up, gpsd / auto need no `gps_port`.
+- MY CHOICES, in the report to the user: in automatic the choice is made once per start of the GPS (a gpsd
+  that was chosen is retried for ever, never swapped for the serial port in mid run); the clock correction
+  from gpsd is used as the serial one is (largest of the last eight differences; it reads late by gpsd's
+  delivery delay); nothing uses altitude or the satellite list yet (they are only in the fix and the status
+  line; `context.py` still gives altitude 0 to the satellite maths).
+- AS BEFORE, and unlike what the task assumed: Hertzmes never sets the system clock (only its own offset);
+  THE GPS RUNS ONLY WHILE GPS IS THE TIME SOURCE (choosing another time source stops it, and with it the
+  position); the serial reader never reports a lost fix.
+- Tests `tests/test_gpsd.py` (18, with `FakeGpsd`), check `70_gpsd.py`. 1,715 tests: all pass (the one
+  failure in the full run was a wrong expectation in the new test, corrected). Checks 01, 27, 70 pass.
+- ARM LINUX PACKAGE AND THE UPDATER (the same day, at the user's word): target `linux-aarch64` in
+  `devtools/build_setup.py` (python-build-standalone `aarch64-unknown-linux-gnu`; the PySide6 wheel there is
+  `manylinux_2_39`, so glibc 2.39 or newer: Debian 13, Ubuntu 24.04, NOT Raspberry Pi OS bookworm).
+  `install.sh` now refuses on the wrong processor before touching anything (`@ARCH@`). `updates.kind()`:
+  Linux aarch64 / arm64 -> `linux-aarch64.tar.gz`, x86_64 / amd64 -> `linux-x86_64.tar.gz`, any other
+  processor -> a name no release has (nothing offered). A RELEASE NOW HAS SIX FILES. Tried in an EMULATED ARM
+  Ubuntu 24.04 container (Docker Desktop, started and stopped by me): install, SELFTEST OK 25 pages, the Intel
+  package refused. NEVER ON REAL ARM HARDWARE. `setup/linux` holds both Linux packages rebuilt as 0.2.0 WITH
+  the uncommitted gpsd work in them: they are NOT the files of release v0.2.0. Publishing them wants a new
+  version number (and the three files that spell the version out): the user had not said which.
+- NOT COMMITTED when written. Also uncommitted: the user's deletion of `Elk yagi antenna mount.stl` (asked
+  whether it is meant; no answer yet: do not commit it without their word).
+
 ## SCAN and ALE changed places (2026-12-10)
 
 The user: "I want to swap two tabs. I want to swap scan and ALE." The rail is now RIG, DIGI, ALE, MSG, LOG, SAT,

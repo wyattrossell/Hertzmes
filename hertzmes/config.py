@@ -165,6 +165,8 @@ DEFAULTS: dict[str, Any] = {
     "time_offset": 0.0,
     "gps_port": "",
     "gps_baud": 9600,
+    "gps_source": "",         # auto | serial | gpsd ("" = this system's default: auto on Linux, serial elsewhere)
+    "gpsd_addr": "127.0.0.1:2947",   # where the gpsd service listens, for the gpsd source
     "log_services": {},      # online logbook accounts (secrets are kept in secrets.json)
     "last_export_ts": 0,
     "lotw_last_qsl": "",     # LoTW's own time stamp of the newest confirmation fetched (sent back next time)

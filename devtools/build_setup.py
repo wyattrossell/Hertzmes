@@ -8,6 +8,7 @@ What comes out (about 150 to 200 MB each):
     setup/windows/Hertzmes-<version>-Setup.exe         double-click: installs, desktop + Start menu icon
     setup/windows/Hertzmes-<version>-windows-x64.zip   the same as a folder: unzip, run Install.cmd
     setup/linux/Hertzmes-<version>-linux-x86_64.tar.gz unpack, run ./install.sh
+    setup/linux/Hertzmes-<version>-linux-aarch64.tar.gz the same, for 64-bit ARM
     setup/mac/Hertzmes-<version>-macos-arm64.tar.gz    Apple silicon: unpack, open "Install Hertzmes.command"
     setup/mac/Hertzmes-<version>-macos-x86_64.tar.gz   Intel Macs
 
@@ -55,6 +56,12 @@ TARGETS = {
     "linux-x86_64": dict(triple="x86_64-unknown-linux-gnu", folder="linux",
                          tags=["manylinux2014_x86_64", "manylinux_2_17_x86_64", "manylinux_2_28_x86_64",
                                "manylinux_2_34_x86_64"]),
+    # 64-bit ARM Linux (a Raspberry Pi 4 / 5 class board, an ARM handheld). The newest tag decides the
+    # oldest system it runs on: whatever the wheels pip picks ask for (setup/README.md says which).
+    "linux-aarch64": dict(triple="aarch64-unknown-linux-gnu", folder="linux",
+                          tags=["manylinux2014_aarch64", "manylinux_2_17_aarch64", "manylinux_2_28_aarch64",
+                                "manylinux_2_31_aarch64", "manylinux_2_34_aarch64", "manylinux_2_35_aarch64",
+                                "manylinux_2_39_aarch64"]),
     "macos-arm64": dict(triple="aarch64-apple-darwin", tags=MAC_ARM, folder="mac"),
     "macos-x86_64": dict(triple="x86_64-apple-darwin", tags=MAC_X86, folder="mac"),
 }
@@ -172,6 +179,15 @@ INSTALL_SH = r'''#!/bin/sh
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 dest="${HERTZMES_INSTALL_DIR:-$HOME/.local/share/hertzmes}"
+want="@ARCH@"
+have=$(uname -m)
+[ "$have" = "arm64" ] && have=aarch64
+[ "$have" = "amd64" ] && have=x86_64
+if [ "$have" != "$want" ]; then
+    echo "This package is for $want computers and this one is $have: nothing was installed."
+    echo "Fetch Hertzmes-@VERSION@-linux-$have.tar.gz from the project's releases page, if there is one."
+    exit 1
+fi
 echo "Installing Hertzmes @VERSION@ in $dest ..."
 mkdir -p "$dest"
 rm -rf "$dest/python" "$dest/app" "$dest/site-packages"
@@ -218,6 +234,7 @@ if "$dest/hertzmes" --selftest >/dev/null 2>"$dest/selftest.log"; then
     echo "Done. Start it with the Hertzmes icon (desktop or applications menu), or: $dest/hertzmes"
 else
     echo "Installed, but it did not start here. The reason is in $dest/selftest.log"
+    echo "On an ARM computer it needs glibc 2.39 or newer (Debian 13, Ubuntu 24.04; see: ldd --version)."
     echo "Most often a system library is missing. On Debian / Ubuntu:"
     echo "  sudo apt install libportaudio2 libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libfontconfig1 libdbus-1-3 libglib2.0-0 libgssapi-krb5-2"
 fi
@@ -469,7 +486,8 @@ def build_unix(name: str, t: dict, ver: str) -> list:
         (stage / "hertzmes.icns").write_bytes(icns(ROOT / "hertzmes" / "art" / "icon.png"))
     else:
         script = "install.sh"
-        (stage / script).write_text(text(INSTALL_SH, ver), encoding="utf-8", newline="\n")
+        (stage / script).write_text(text(INSTALL_SH, ver).replace("@ARCH@", name.split("-", 1)[1]),
+                                    encoding="utf-8", newline="\n")
     to = out / f"Hertzmes-{ver}-{name}.tar.gz"
     say("  writing", to.name)
     tar_tree(stage, to, top=f"Hertzmes-{ver}-{name}", runnable=(script,))

@@ -273,4 +273,7 @@ Checks of 8 and 9 December 2026 (each about half a minute unless said; all use s
 - `69_update_prompt.py`: the window for a newer version (against a stand-in for GitHub; the installer is never run):
   REMIND ME TOMORROW / IN A WEEK, not during a transmission, a file with the wrong checksum refused, INSTALL NOW
   fetches, starts the installer and closes the program, a copy run from the project folder is only told.
+- `70_gpsd.py`: SETUP > TIME with the gpsd GPS source (a pretend gpsd on a local socket): the GPS SOURCE box and
+  the address fit 853x533, gpsd used with no serial port chosen, fix and satellites shown, a gpsd that hangs up
+  means no position, AUTOMATIC takes a gpsd that answers.
 A failed assertion in these ends with exit code 139 (a crash on the way out), not 1: any code but 0 is a failure.

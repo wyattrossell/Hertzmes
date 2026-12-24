@@ -83,7 +83,8 @@ def _release(git, body=b"pretend installer " * 4000, name="Hertzmes-9.1.0-Setup.
     asset = {"name": name, "browser_download_url": base + name, "size": len(body) if size is None else size,
              "digest": "sha256:" + (digest or hashlib.sha256(body).hexdigest())}
     others = [{"name": f"Hertzmes-9.1.0-{end}", "browser_download_url": base + "x", "size": 1}
-              for end in ("windows-x64.zip", "linux-x86_64.tar.gz", "macos-arm64.tar.gz", "macos-x86_64.tar.gz")]
+              for end in ("windows-x64.zip", "linux-x86_64.tar.gz", "linux-aarch64.tar.gz", "macos-arm64.tar.gz",
+                          "macos-x86_64.tar.gz")]
     _Git.answer = (200, {"tag_name": "v9.1.0", "html_url": "https://github.com/wyattrossell/Hertzmes/releases",
                          "assets": [asset] + others})
     return base, body
@@ -92,9 +93,13 @@ def _release(git, body=b"pretend installer " * 4000, name="Hertzmes-9.1.0-Setup.
 def test_each_kind_of_computer_gets_its_own_installer(git):
     _release(git)
     rel = updates.latest(git)
-    assert len(rel.assets) == 5
+    assert len(rel.assets) == 6
     assert updates.asset_for(rel, "win32", "AMD64").name == "Hertzmes-9.1.0-Setup.exe"
     assert updates.asset_for(rel, "linux", "x86_64").name.endswith("linux-x86_64.tar.gz")
+    assert updates.asset_for(rel, "linux", "aarch64").name.endswith("linux-aarch64.tar.gz")
+    assert updates.asset_for(rel, "linux", "arm64").name.endswith("linux-aarch64.tar.gz")
+    assert updates.asset_for(rel, "linux", "armv7l") is None          # nothing that cannot run there is offered
+    assert updates.asset_for(rel, "linux", "riscv64") is None
     assert updates.asset_for(rel, "darwin", "arm64").name.endswith("macos-arm64.tar.gz")
     assert updates.asset_for(rel, "darwin", "x86_64").name.endswith("macos-x86_64.tar.gz")
     assert updates.asset_for(updates.Release("v9", "u"), "win32") is None
@@ -165,7 +170,7 @@ def test_the_program_asks_at_every_start_unless_put_off(git, tmp_path, monkeypat
         _release(git)
         assert ctx.check_updates() is True
         spin(5, lambda: found)
-        assert found and found[0].version == "9.1.0" and len(found[0].assets) == 5
+        assert found and found[0].version == "9.1.0" and len(found[0].assets) == 6
         assert ctx.check_updates() is True                     # and again at the next start
         spin(5, lambda: len(found) == 2)
         assert len(found) == 2

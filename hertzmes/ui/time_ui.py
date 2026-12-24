@@ -6,7 +6,7 @@ import threading
 import time
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from .. import timesync
 from ..geo import latlon_to_grid
@@ -17,6 +17,7 @@ from .widgets import TouchCombo, button, field, label
 SOURCE_NAMES = {"system": "COMPUTER CLOCK", "ntp": "INTERNET TIME", "gps": "GPS",
                 "signals": "DECODED SIGNALS", "manual": "MANUAL", "rotator": "ROTATOR GPS"}
 SOURCE_TAGS = {"system": "PC", "ntp": "NTP", "gps": "GPS", "signals": "SIG", "manual": "MAN", "rotator": "ROT"}
+GPS_SOURCE_NAMES = {"auto": "AUTOMATIC", "serial": "SERIAL PORT", "gpsd": "GPSD SERVICE"}
 
 
 class TimeManager(QObject):
@@ -24,6 +25,8 @@ class TimeManager(QObject):
     _ntp_done = Signal(object)                 # (offset, servers) or Exception
     _gps_offset = Signal(float, object)
     _gps_status = Signal(str)
+    _gps_fix = Signal(object)                  # every fix a gpsd reports, and an invalid one when it is lost
+    _gps_pick = Signal(str, int)               # automatic source: what was found, and for which start
 
     def __init__(self, ctx):
         super().__init__()
@@ -35,13 +38,18 @@ class TimeManager(QObject):
         self.gps_course: float | None = None
         self.last_dts: list[float] = []        # timing of FT8/FT4 decodes in the last 90 s
         self._dt_log: list[tuple[float, float]] = []
-        self._gps: timesync.GpsReader | None = None
+        self._gps = None                       # a timesync.GpsReader or GpsdReader: the same calls
+        self.gps_kind = ""                     # "serial" or "gpsd" while one runs
+        self._gps_start = 0                    # counts starts and stops, so a late answer is dropped
+        self.gpsd_answers = timesync.gpsd_answers      # tests put a stand-in here
         self._rot_offsets: list[float] = []      # the last few clock offsets from the rotator's GPS
         self._ntp_busy = False
         self._quiet = False
         self._ntp_done.connect(self._on_ntp)
         self._gps_offset.connect(self._on_gps)
         self._gps_status.connect(self._set_status)
+        self._gps_fix.connect(self._on_gps_fix)
+        self._gps_pick.connect(self._on_gps_pick)
 
     def _set_status(self, text: str) -> None:
         self.status = text
@@ -60,7 +68,7 @@ class TimeManager(QObject):
         source = s.get("time_source") or "system"
         if source == "ntp":
             self.sync_ntp(quiet=True)
-        elif source == "gps" and s.get("gps_port"):
+        elif source == "gps" and (s.get("gps_port") or self.gps_source() != "serial"):
             self.start_gps(s.get("gps_port"), int(s.get("gps_baud") or 9600))
         elif source in ("manual", "signals"):
             clock.set(float(s.get("time_offset") or 0), source)
@@ -102,21 +110,86 @@ class TimeManager(QObject):
                          f"({n} server{'s' if n != 1 else ''}).")
 
     def start_gps(self, port: str, baud: int) -> None:
+        """Start following the GPS, from the source the `gps_source` setting names: the
+        receiver's serial port, the gpsd service, or (automatic) gpsd if one answers and the
+        serial port if not. With gpsd no serial port is opened at all."""
         self.stop_gps()
-        if not port:
+        s = self.ctx.settings
+        source = self.gps_source()
+        if source == "serial" and not port:
             self.ctx.error("Choose the GPS receiver's serial port first.")
             return
-        self.ctx.settings.set("gps_port", port)
-        self.ctx.settings.set("gps_baud", baud)
-        self.ctx.settings.set("time_source", "gps")
+        if port:
+            s.set("gps_port", port)
+            s.set("gps_baud", baud)
+        s.set("time_source", "gps")
+        if source == "serial":
+            self._start_serial(port, baud)
+        elif source == "gpsd":
+            self._start_gpsd()
+        else:
+            # asking whether a gpsd answers may take a moment: never on the screen's thread
+            host, tcp = timesync.gpsd_addr(s.get("gpsd_addr"))
+            start = self._gps_start
+            self._set_status(f"GPS: looking for gpsd at {host}:{tcp}...")
+
+            def look():
+                kind = timesync.choose_gps_source("auto", host, tcp, self.gpsd_answers)
+                self._gps_pick.emit(kind, start)
+
+            threading.Thread(target=look, name="gps-pick", daemon=True).start()
+
+    def gps_source(self) -> str:
+        return timesync.gps_source(self.ctx.settings.get("gps_source"))
+
+    def _start_serial(self, port: str, baud: int) -> None:
+        self.gps_kind = "serial"
         self._gps = timesync.GpsReader(lambda: SerialTransport(port, baud),
                                        self._gps_offset.emit, self._gps_status.emit)
         self._gps.start()
 
+    def _start_gpsd(self) -> None:
+        host, tcp = timesync.gpsd_addr(self.ctx.settings.get("gpsd_addr"))
+        self.gps_kind = "gpsd"
+        self._gps = timesync.GpsdReader(host, tcp, self._gps_offset.emit, self._gps_status.emit,
+                                        self._gps_fix.emit)
+        self._gps.start()
+
+    def _on_gps_pick(self, kind: str, start: int) -> None:
+        if start != self._gps_start or self._gps is not None:
+            return                               # stopped or started again while it was looking
+        s = self.ctx.settings
+        if kind == "gpsd":
+            self._start_gpsd()
+        elif s.get("gps_port"):
+            self._start_serial(s.get("gps_port"), int(s.get("gps_baud") or 9600))
+        else:
+            host, tcp = timesync.gpsd_addr(s.get("gpsd_addr"))
+            self._set_status(f"GPS: no gpsd answers at {host}:{tcp} and no serial port is chosen.")
+
+    def _on_gps_fix(self, fix) -> None:
+        """A gpsd's report of the fix. The position is kept as it comes; when the fix is
+        lost the position is forgotten, so that nothing goes on using a stale one."""
+        if self.gps_kind != "gpsd":
+            return                               # a report still on its way from a reader since stopped
+        if fix.valid and fix.lat is not None and fix.lon is not None:
+            had = self.gps_fix is not None
+            self._place(fix.lat, fix.lon, fix.speed_kmh, fix.course, bool(self.ctx.settings.get("gps_position")),
+                        "the GPS receiver")
+            if not had:
+                self.changed.emit()
+        elif self.gps_fix is not None:
+            self.gps_fix, self.gps_speed, self.gps_course = None, None, None
+            self.changed.emit()
+
     def stop_gps(self) -> None:
+        self._gps_start += 1
         if self._gps is not None:
             self._gps.stop()
             self._gps = None
+        if self.gps_kind == "gpsd":
+            self.gps_fix, self.gps_speed, self.gps_course = None, None, None
+        self.gps_kind = ""
 
     def _place(self, lat: float, lon: float, speed, course, follow: bool, who: str) -> None:
         """A receiver's position: kept for the pages that want it exactly, and, if the grid is
@@ -169,6 +242,9 @@ class TimeManager(QObject):
                         "the GPS receiver")
         self.status = f"GPS time: computer clock is {offset:+.2f} s off." + \
                       ("" if fix.valid else " (no position fix yet)")
+        if self.gps_kind == "gpsd":
+            words = timesync.fix_words(fix)
+            self.status += " From gpsd" + (f": {words}." if words else ".")
         self.changed.emit()
 
     def nudge(self, delta: float) -> None:
@@ -222,6 +298,15 @@ class TimeTab(QWidget):
         for b in (4800, 9600, 19200, 38400, 57600, 115200):
             self.baud.addItem(str(b), b)
         self.baud.select_data(int(ctx.settings.get("gps_baud") or 9600))
+        # where the GPS is read from: its serial port, the gpsd service, or whichever is there
+        self.source = TouchCombo()
+        for key in timesync.GPS_SOURCES:
+            self.source.addItem(GPS_SOURCE_NAMES[key], key)
+        self.source.select_data(self.tm.gps_source())
+        self.source.currentIndexChanged.connect(self._source_chosen)
+        self.gpsd = QLineEdit(str(ctx.settings.get("gpsd_addr") or timesync.GPSD_ADDR))
+        self.gpsd.setPlaceholderText(timesync.GPSD_ADDR)
+        self.gpsd.editingFinished.connect(self._gpsd_typed)
         # the station's grid square follows the GPS receiver's position while this is on
         self.grid_btn = button("GRID FROM GPS", checkable=True)
         self.grid_btn.setChecked(bool(ctx.settings.get("gps_position")))
@@ -240,12 +325,14 @@ class TimeTab(QWidget):
         g.addLayout(field("GPS BAUD", self.baud), 0, 2)
         g.addWidget(button("REFRESH PORTS", on_click=lambda: fill_ports(
             self.port, self.port.currentData() or "", blank="(select port)")), 0, 3, alignment=Qt.AlignBottom)
+        g.addLayout(field("GPS SOURCE", self.source), 1, 0, 1, 2)
+        g.addLayout(field("GPSD ADDRESS (HOST:PORT)", self.gpsd), 1, 2, 1, 2)
         nl = QVBoxLayout()
         nl.setSpacing(2)
         nl.addWidget(label("ADJUST BY HAND", "caption"))
         nl.addLayout(nudge)
-        g.addLayout(nl, 1, 0, 1, 3)
-        g.addWidget(self.grid_btn, 1, 3, alignment=Qt.AlignBottom)
+        g.addLayout(nl, 2, 0, 1, 3)
+        g.addWidget(self.grid_btn, 2, 3, alignment=Qt.AlignBottom)
 
         top = QHBoxLayout()
         top.addWidget(self.utc)
@@ -264,10 +351,42 @@ class TimeTab(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh)
         self.timer.start(500)
+        self._show_source()
         self._refresh()
 
     def _gps(self):
         self.tm.start_gps(self.port.currentData() or "", self.baud.currentData())
+
+    def _source_chosen(self, _index=0):
+        """Another GPS source: stored, and used at once if the GPS is what sets the clock."""
+        self.ctx.settings.set("gps_source", self.source.currentData())
+        self._show_source()
+        self._again()
+
+    def _gpsd_typed(self):
+        host, tcp = timesync.gpsd_addr(self.gpsd.text())
+        text = f"{host}:{tcp}"
+        self.gpsd.setText(text)
+        if text != (self.ctx.settings.get("gpsd_addr") or timesync.GPSD_ADDR):
+            self.ctx.settings.set("gpsd_addr", text)
+            self._again()
+
+    def _again(self):
+        if timesync.clock.source == "gps" or self.tm.gps_kind or self.ctx.settings.get("time_source") == "gps":
+            port = self.port.currentData() or ""
+            if port or self.tm.gps_source() != "serial":
+                self.tm.start_gps(port, self.baud.currentData())
+            else:
+                self.tm.stop_gps()
+                self.tm._set_status("GPS: choose the receiver's serial port, then press GPS.")
+
+    def _show_source(self):
+        """The serial boxes matter for the serial port (and as automatic's second choice);
+        the address only for gpsd."""
+        source = self.tm.gps_source()
+        self.port.setEnabled(source != "gpsd")
+        self.baud.setEnabled(source != "gpsd")
+        self.gpsd.setEnabled(source != "serial")
 
     def _use_grid(self, on: bool):
         self.ctx.settings.set("gps_position", bool(on))
@@ -289,5 +408,5 @@ class TimeTab(QWidget):
         self.grid_btn.setText(f"GRID FROM GPS {self.tm.gps_grid[:6]}" if self.tm.gps_grid else "GRID FROM GPS")
         self.note.setText(self.tm.status or
                           "COMPUTER CLOCK trusts Windows. INTERNET TIME checks time servers "
-                          "directly. GPS reads a receiver's serial data. DECODED SIGNALS lines "
+                          "directly. GPS reads a receiver's serial data, or asks the gpsd service. DECODED SIGNALS lines "
                           "up with FT8 stations already on the band and needs no internet.")

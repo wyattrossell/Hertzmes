@@ -130,7 +130,13 @@ def kind(system: str = "", machine: str = "") -> str:
         return "Setup.exe"
     if system == "darwin":
         return "macos-arm64.tar.gz" if machine in ("arm64", "aarch64") else "macos-x86_64.tar.gz"
-    return "linux-x86_64.tar.gz"
+    if machine in ("aarch64", "arm64"):
+        return "linux-aarch64.tar.gz"
+    if machine in ("x86_64", "amd64"):
+        return "linux-x86_64.tar.gz"
+    # any other processor (32-bit ARM, RISC-V...): a name no release file has, so that a package
+    # that cannot run there is never offered
+    return f"linux-{machine or 'unknown'}.tar.gz"
 
 
 def asset_for(release, system: str = "", machine: str = ""):
